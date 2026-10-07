@@ -13,11 +13,11 @@ type Eraser = "erase" | "lasso-erase";
  * one ("draw", "erase", which rubs out the ink under it, or "lasso-erase", which rubs out all the ink inside the loop
  * it traces) has a point for each the pointer passed; a shape has two, where its drag started and where it is (or
  * ended); a text has one, its top left, whose width is its font size, and is turned by `angle` (in radians) about it. */
-type Stroke = { type: Exclude<Tool, "pan" | "select" | "comment">; color: string; points: (Point & { width: number })[]; text?: string; angle?: number };
+export type Stroke = { type: Exclude<Tool, "pan" | "select" | "comment">; color: string; points: (Point & { width: number })[]; text?: string; angle?: number };
 /** A sticky-note comment pinned to a point on the image or a PDF's page (counted from 0), in its pixels. */
-type Comment = Point & { id: string; text: string; isExpanded: boolean; page: number };
+export type Comment = Point & { id: string; text: string; isExpanded: boolean; page: number };
 /** `GET`/`PUT /api/notes/image/{name}/markup` (MediaMarkup in backend/schemas.py): the sidecar beside the file. */
-type MediaMarkup = { strokes: (Stroke & { page?: number })[]; comments: Comment[] };
+export type MediaMarkup = { strokes: (Stroke & { page?: number })[]; comments: Comment[] };
 /** A text being typed: where it goes, in image pixels, its font size, in them too, its ink and what's typed so far. */
 type TextEntry = Point & { size: number; color: string; value: string };
 /** A box, in image pixels. */
@@ -78,7 +78,7 @@ const HANDLE_CURSORS: Record<Handle, string> = {
 export const isPdfUrl = (url: string) => /\.pdf$/i.test(new URL(url, window.location.href).pathname);
 
 /** A stored file's markup sidecar's URL (in the same space), or null for a file that isn't stored in one. */
-function markupUrlOf(src: string): string | null {
+export function markupUrlOf(src: string): string | null {
   const url = new URL(src, window.location.href);
   if (url.origin !== window.location.origin || !/^\/api\/notes\/image\/[^/]+$/.test(url.pathname)) return null;
   return `${url.pathname}/markup${url.search}`;
@@ -101,7 +101,7 @@ function snapshot(byPage: Map<number, Stroke[]>, comments: Comment[]): MediaMark
 }
 
 /** A sidecar's strokes, by the page they're on. */
-function strokesByPage(markup: MediaMarkup): Map<number, Stroke[]> {
+export function strokesByPage(markup: MediaMarkup): Map<number, Stroke[]> {
   const byPage = new Map<number, Stroke[]>();
   for (const { page = 0, ...stroke } of markup.strokes) byPage.set(page, [...(byPage.get(page) ?? []), stroke]);
   return byPage;
@@ -177,9 +177,10 @@ export default function MediaLightbox({
   // The tool Shift swapped for the eraser, while it's held.
   const shiftFrom = useRef<Tool | null>(null);
   // The strokes the select tool picked (those of them still in `strokes`), the lasso picking them as it's drawn, the
-  // drag transforming them, and the handle the pointer is over.
+  // drag transforming them, and the handle the pointer is over. An eraser's stroke is never picked: it's a cutout,
+  // fixed where it was rubbed, not ink to move.
   const [selected, setSelected] = useState<Set<Stroke>>(() => new Set());
-  const selection = strokes.filter((s) => selected.has(s));
+  const selection = strokes.filter((s) => selected.has(s) && !isEraser(s.type));
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
   const selecting = useRef<{ pointerId: number; points: Point[] } | null>(null);
@@ -694,9 +695,10 @@ export default function MediaLightbox({
     const lassoing = selecting.current;
     if (lassoing?.pointerId === e.pointerId) {
       selecting.current = null;
-      // A lasso picks the strokes it mostly encloses; one that encloses nothing (a click) just clears its outline.
+      // A lasso picks the ink it wholly encloses, never an eraser's cutout; one that encloses nothing (a click) just
+      // clears its outline.
       if (lassoing.points.length < 3) return redraw();
-      setSelected(new Set(strokes.filter((s) => lassoed(s, lassoing.points))));
+      setSelected(new Set(strokes.filter((s) => !isEraser(s.type) && lassoed(s, lassoing.points))));
       return;
     }
     const current = drawing.current;
@@ -810,10 +812,10 @@ export default function MediaLightbox({
               aria-pressed={ink === c.value}
               onClick={() => {
                 setInk(c.value);
-                // Ink is for drawing: picking one recolours the selection (but not its erasers), or else swaps Move,
-                // Select or an eraser for the pen, but keeps a shape or text.
+                // Ink is for drawing: picking one recolours the selection, or else swaps Move, Select or an eraser for
+                // the pen, but keeps a shape or text.
                 if (tool === "select" && selection.length) {
-                  replaceStrokes(new Map(selection.filter((s) => !isEraser(s.type)).map((s) => [s, { ...s, color: c.value }])));
+                  replaceStrokes(new Map(selection.map((s) => [s, { ...s, color: c.value }])));
                 } else if (tool === "pan" || tool === "select" || isEraser(tool)) setTool("draw");
               }}
               className={`h-6 w-6 rounded-full border-2 ${ink === c.value ? "border-text-primary" : "border-transparent"}`}
@@ -1031,7 +1033,7 @@ const TOOLS: { tool: Tool; label: string; icon: string; dashed?: boolean }[] = [
 ];
 
 /** Draw whole strokes, in image pixels. */
-function drawStrokes(context: CanvasRenderingContext2D, strokes: Stroke[]) {
+export function drawStrokes(context: CanvasRenderingContext2D, strokes: Stroke[]) {
   for (const stroke of strokes) {
     if (isShape(stroke.type)) drawShape(context, stroke);
     else if (stroke.type === "lasso-erase") drawLasso(context, stroke);
@@ -1228,10 +1230,9 @@ function insideLoop({ x, y }: Point, loop: Point[]): boolean {
   return inside;
 }
 
-/** Whether a lasso's loop picks a stroke: whether it encloses at least half of its outline. */
+/** Whether a lasso's loop picks a stroke: whether it encloses all of its outline (an ellipse's traced finely). */
 function lassoed(stroke: Stroke, loop: Point[]): boolean {
-  const points = outline(stroke);
-  return points.filter((p) => insideLoop(p, loop)).length * 2 >= points.length;
+  return outline(stroke, 48).every((p) => insideLoop(p, loop));
 }
 
 /** The box around strokes' ink. */
@@ -1367,7 +1368,7 @@ function Segment({
  * and zooms, but scaled back to stay the same size on screen. Collapsed, it's an icon, which a click opens to a
  * sticky note: written in and saved (which collapses it again) while `editable`, else just read.
  */
-function CommentPin({
+export function CommentPin({
   comment,
   zoom,
   editable,

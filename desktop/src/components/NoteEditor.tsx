@@ -24,6 +24,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useMemo, useCallback, typ
 
 import { errorDetail, message } from "../lib/api";
 import type { TaskItem as TaskRow } from "../lib/tasks";
+import MarkupOverlay from "./MarkupOverlay";
 import MediaLightbox, { ExpandButton, isPdfUrl } from "./MediaLightbox";
 import { LinkPanel, panelPosition, TaskPanel, type PanelDraft } from "./refPanels";
 import { pillContent, ReferencePill, taskHref, type RefPillAttrs } from "./referencePill";
@@ -474,8 +475,10 @@ const ResizableImage = SizedImage.extend<ImageOptions>({
   addNodeView() {
     return ReactNodeViewRenderer(ImageView, {
       className: "note-image",
-      // The handles' drags and the expand button's clicks are the view's own, not a node drag or a click for the editor.
-      stopEvent: ({ event }) => event.target instanceof Element && !!event.target.closest("[data-resize-handle], [data-image-expand]"),
+      // The handles' drags and the expand button's and markup pins' clicks are the view's own, not a node drag or a
+      // click for the editor.
+      stopEvent: ({ event }) =>
+        event.target instanceof Element && !!event.target.closest("[data-resize-handle], [data-image-expand], [data-markup-overlay]"),
     });
   },
 });
@@ -484,7 +487,8 @@ const ResizableImage = SizedImage.extend<ImageOptions>({
  * An image laid out like a Confluence one: centered at its width (a percentage of the text column, full by default)
  * and, when selected, with a handle on each side. Dragging one resizes it symmetrically, snapping to the layout
  * columns that fit the page and to its full width, which show as guide lines over it while it's dragged. Double-click
- * it, or its expand button on hover, to open it fullscreen, where it can be marked up while the note is editable.
+ * it, or its expand button on hover, to open it fullscreen, where it can be marked up while the note is editable;
+ * the markup shows over it inline.
  */
 function ImageView({ node, selected, editor, updateAttributes }: NodeViewProps) {
   const { src, alt, title } = node.attrs as { src: string; alt: string | null; title: string | null };
@@ -494,7 +498,10 @@ function ImageView({ node, selected, editor, updateAttributes }: NodeViewProps) 
   const [snaps, setSnaps] = useState<number[]>([]);
   const columnRef = useRef<HTMLSpanElement>(null);
   const imageRef = useRef<HTMLSpanElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
   const [expanded, setExpanded] = useState(false);
+  // Bumped as the lightbox closes, so the inline markup picks up what was saved in it.
+  const [markupVersion, setMarkupVersion] = useState(0);
   const shown = dragWidth ?? width;
 
   function startResize(event: ReactPointerEvent, side: -1 | 1) {
@@ -536,6 +543,7 @@ function ImageView({ node, selected, editor, updateAttributes }: NodeViewProps) 
       </span>
       <span ref={imageRef} className="note-media group relative block" style={{ "--media-scale": shown / 100 } as CSSProperties}>
         <img
+          ref={imgRef}
           src={src}
           alt={alt ?? ""}
           title={title ?? undefined}
@@ -543,6 +551,7 @@ function ImageView({ node, selected, editor, updateAttributes }: NodeViewProps) 
           onDoubleClick={() => setExpanded(true)}
           className={selected ? "outline outline-2 outline-accent" : undefined}
         />
+        <MarkupOverlay src={src} image={imgRef} version={markupVersion} />
         {dragWidth === null && <ExpandButton onClick={() => setExpanded(true)} />}
         {selected && editor.isEditable && (
           <>
@@ -553,7 +562,16 @@ function ImageView({ node, selected, editor, updateAttributes }: NodeViewProps) 
         {dragWidth !== null && <span className="media-width-label">{widthLabel(dragWidth)}</span>}
       </span>
       {expanded && (
-        <MediaLightbox src={src} alt={alt} title={title} onClose={() => setExpanded(false)} editable={editor.isEditable} />
+        <MediaLightbox
+          src={src}
+          alt={alt}
+          title={title}
+          onClose={() => {
+            setExpanded(false);
+            setMarkupVersion((v) => v + 1);
+          }}
+          editable={editor.isEditable}
+        />
       )}
     </NodeViewWrapper>
   );

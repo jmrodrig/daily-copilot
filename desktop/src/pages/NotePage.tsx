@@ -10,6 +10,7 @@ import { getJson, message, sendJson } from "../lib/api";
 import { useSpace } from "../lib/space";
 import { useTitle } from "../lib/title";
 import { isOverdue, STATUS_LABELS, taskIdFromHref, useTaskChanges, useTaskPanel, type TaskItem } from "../lib/tasks";
+import MarkupOverlay from "../components/MarkupOverlay";
 import MediaLightbox, { ExpandButton, isPdfUrl } from "../components/MediaLightbox";
 import NoteEditor from "../components/NoteEditor";
 import { PillIcon, refKind } from "../components/referencePill";
@@ -387,14 +388,16 @@ function NoteTags({ tags, onChange, disabled }: { tags: string[]; onChange: (tag
 
 /**
  * A published note's image, in a box laid out as the image would be (taking its `note-media` class and width) with
- * an expand button on hover. Clicking it opens it fullscreen, read-only.
+ * an expand button on hover and its markup over it. Clicking it opens it fullscreen, read-only.
  */
 function NoteImage({ node: _node, className, style, src, alt, title, ...props }: ComponentProps<"img"> & { node?: unknown }) {
   const [expanded, setExpanded] = useState(false);
+  const imageRef = useRef<HTMLImageElement>(null);
   if (!src) return <img alt={alt} title={title} {...props} />;
   return (
     <span className={`note-figure group ${className ?? ""}`} style={style}>
-      <img src={src} alt={alt ?? ""} title={title} {...props} onClick={() => setExpanded(true)} className="cursor-zoom-in" />
+      <img ref={imageRef} src={src} alt={alt ?? ""} title={title} {...props} onClick={() => setExpanded(true)} className="cursor-zoom-in" />
+      <MarkupOverlay src={src} image={imageRef} />
       <ExpandButton onClick={() => setExpanded(true)} />
       {expanded && <MediaLightbox src={src} alt={alt} title={title} onClose={() => setExpanded(false)} />}
     </span>
