@@ -27,6 +27,7 @@ import agent
 import file_layer
 import database
 import local_files
+import model_catalog
 import spaces
 import voice
 from database import get_db, init_db
@@ -131,6 +132,25 @@ def models() -> list[str]:
     """The models the Co-pilot chat can answer with (e.g. `claude-opus-4-6`, `gemini-2.5-pro`), the configured
     default first."""
     return agent.list_models()
+
+
+@app.post("/api/models/refresh")
+def refresh_models_endpoint(
+    probe: bool = True,
+    include_legacy: bool = False,
+    include_credits: bool = False,
+) -> dict[str, Any]:
+    """Discover available Claude CLI and Gemini API models, update the hot-reloaded catalog, and return the summary."""
+    result = model_catalog.refresh_models(
+        probe=probe,
+        include_legacy=include_legacy,
+        include_credits=include_credits,
+        default_claude_models=agent.CLAUDE_CLI_MODELS,
+        default_gemini_models=agent.GEMINI_API_MODELS,
+        retired_gemini_api=tuple(agent.RETIRED_GEMINI_API_MODELS),
+    )
+    result["models"] = agent.list_models()
+    return result
 
 
 _URL_TIMEOUT_SECONDS = 5

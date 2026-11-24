@@ -117,8 +117,8 @@ const MAX_THREADS = 50;
 const TITLE_LENGTH = 60;
 const NO_ENTRIES: Entry[] = [];
 
-// The model picker's sections: Claude models run on the local `claude` CLI and Gemini ones on the local `gemini`
-// CLI, both signed in with the user's account (no API key).
+// The model picker's sections: Claude models run on the local `claude` CLI (signed in with the user's account, no
+// API key); Gemini models run on the Gemini API via LiteLLM (`COPILOT_GEMINI_API_KEY`).
 const isClaudeModel = (name: string) => name.startsWith("claude-");
 const MODEL_GROUPS: { label: string; badge: string; matches: (name: string) => boolean }[] = [
   { label: "Claude Agent", badge: "Local CLI · No API", matches: isClaudeModel },
@@ -582,6 +582,9 @@ export default function CopilotChat({
   const [models, setModels] = useState<string[]>([]);
   const [modelMenu, setModelMenu] = useState(false);
   const modelButtonRef = useRef<HTMLButtonElement>(null);
+  // POST /api/models/refresh in flight, and how the last one went (shown in the model picker).
+  const [refreshingModels, setRefreshingModels] = useState(false);
+  const [refreshNote, setRefreshNote] = useState<string | null>(null);
   const [effort, setEffort] = useState<Effort>(storedEffort);
   const [effortMenu, setEffortMenu] = useState(false);
   const effortButtonRef = useRef<HTMLButtonElement>(null);
@@ -754,6 +757,31 @@ export default function CopilotChat({
   function pickModel(next: string) {
     setModel(next);
     localStorage.setItem(MODEL_KEY, next);
+  }
+
+  /** Rediscover the available models (POST /api/models/refresh); a picked model no longer offered falls back. */
+  async function refreshModels() {
+    setRefreshingModels(true);
+    setRefreshNote(null);
+    try {
+      const res = await sendJson<{ models: string[]; claude?: { warnings?: string[] }; gemini?: { warnings?: string[] } }>(
+        "POST",
+        "/api/models/refresh",
+      );
+      const list = res.models ?? [];
+      setModels(list);
+      setModel((picked) => {
+        if (picked && list.includes(picked)) return picked;
+        localStorage.removeItem(MODEL_KEY);
+        return list[0] ?? null;
+      });
+      const warnings = (res.claude?.warnings?.length ?? 0) + (res.gemini?.warnings?.length ?? 0);
+      setRefreshNote(warnings ? `Updated (${warnings} warning${warnings === 1 ? "" : "s"})` : "Updated");
+    } catch (err) {
+      setRefreshNote(`Refresh failed: ${message(err)}`);
+    } finally {
+      setRefreshingModels(false);
+    }
   }
 
   function pickEffort(next: Effort) {
@@ -1356,11 +1384,36 @@ export default function CopilotChat({
           <Popover
             anchor={modelButtonRef}
             open={modelMenu}
-            onClose={() => setModelMenu(false)}
+            onClose={() => {
+              setModelMenu(false);
+              setRefreshNote(null);
+            }}
             label="Select model"
             role="listbox"
             className="w-64 max-h-80 overflow-y-auto"
           >
+            <div className="flex items-center justify-between gap-2 border-b border-border-default px-2.5 py-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Models</span>
+              <button
+                type="button"
+                onClick={() => void refreshModels()}
+                disabled={refreshingModels || sending}
+                aria-label="Refresh available models"
+                title="Refresh available models"
+                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-text-muted transition-colors hover:bg-surface-hover hover:text-text-primary disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent"
+              >
+                <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 ${refreshingModels ? "animate-spin" : ""}`} aria-hidden="true">
+                  <path d="M13.5 8a5.5 5.5 0 1 1-1.61-3.89" />
+                  <path d="M13.5 2.5v3h-3" />
+                </svg>
+                <span>{refreshingModels ? "Refreshing" : "Refresh"}</span>
+              </button>
+            </div>
+            {refreshNote && (
+              <p className="truncate border-b border-border-default px-2.5 py-1 text-[10px] text-text-muted" title={refreshNote} role="status">
+                {refreshNote}
+              </p>
+            )}
             {MODEL_GROUPS.map((group, index) => {
               const names = models.filter(group.matches);
               if (!names.length) return null;
@@ -1386,6 +1439,7 @@ export default function CopilotChat({
                           onClick={() => {
                             pickModel(name);
                             setModelMenu(false);
+                            setRefreshNote(null);
                           }}
                           className={`flex w-full items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors ${
                             isSelected ? "bg-accent/20 font-medium text-accent-soft" : "text-text-primary hover:bg-surface-hover"

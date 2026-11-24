@@ -233,22 +233,78 @@ call returns 502.
 Optional `model` picks the model and `reasoning_effort` (`"low"`, `"medium"` or
 `"high"`) how hard it thinks; left out, the model uses its own default. A model that
 does not support an effort level answers without one (the Gemini CLI takes none).
-`GET /api/models` lists the configured model, the Claude CLI models and the Gemini CLI
-models; nothing is fetched from the Gemini API.
+`GET /api/models` lists the configured model, the Claude CLI models and the Gemini API
+models from the model catalog (see [Refreshing the model list](#refreshing-the-model-list));
+nothing is fetched from the Gemini API.
 
 The agent can also research online: `search_web` (DuckDuckGo results: title, URL,
 snippet) and `fetch_web_page` (the readable text of an http(s) page, up to 20,000
 characters).
 
+### Chat models
+
+The picker offers the Claude CLI models (run on the local `claude` CLI, no API key) and
+the Gemini API models (run on litellm with `COPILOT_GEMINI_API_KEY`). Built-in defaults:
+
+| Provider   | Models                                                                                 |
+|------------|----------------------------------------------------------------------------------------|
+| Claude CLI | `claude-opus-5-5` (`opus`), `claude-sonnet-5-5` (`sonnet`), `claude-haiku-5-5` (`haiku`), `claude-opus-4-6`, `claude-sonnet-4-6` |
+| Gemini API | `gemini-4-neon`, `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-3.1-pro-preview`        |
+
+Retired models keep working when saved in a chat or set as `COPILOT_CHAT_MODEL`: they
+run on their replacement and are not listed. `gemini-3.8-flash` and `gemini-3.5-flash`
+run as `gemini-4-hydrogen`; `claude-haiku-4-5` as `claude-haiku-5-5`.
+
+#### Refreshing the model list
+
+The lists above can be refreshed from what is available now, with no backend restart:
+
+```powershell
+python scripts/refresh_models.py --dry-run   # preview (from the repo root or backend/)
+python scripts/refresh_models.py             # write backend/data/models_catalog.json
+python scripts/refresh_models.py --reset     # back to the built-in defaults
+```
+
+or with the **Refresh** button in the Co-pilot chat's model picker, which calls
+`POST /api/models/refresh` (query options `probe`, `include_legacy`, `include_credits`)
+and returns the summary with the new `models` list.
+
+The refresh writes `<data_dir>/models_catalog.json` (git-ignored) atomically. The backend
+re-reads it whenever it changes, so `GET /api/models`, `POST /api/chat` and
+`POST /api/chat/stream` use it at once; a missing or broken catalog means the built-in
+defaults.
+
+- **Gemini:** lists the Gemini API's models (`COPILOT_GEMINI_API_KEY`), keeps chat models
+  only (no TTS, image, live/audio, embedding, robotics, computer-use, `-latest` or
+  experimental ones, nor duplicate previews and dated snapshots), keeps the newest
+  generation plus the previous generation's Pro when the newest has none, and drops the
+  retired ones. Each model is then probed with a tiny `generateContent` call: models the
+  API lists but no longer serves (a 404), timeouts, and aliases redirected to another
+  listed model are dropped. The API key never appears in output or in the catalog.
+- **Claude:** reads the Claude CLI's own catalog cache (`~/.claude/cache/model-catalog/`,
+  or `$CLAUDE_CONFIG_DIR`), synced first with one tiny `claude -p` call when it is missing
+  or stale. Its `main` section is the picker; older (`overflow`) models still route to the
+  CLI when picked by name. Models billed with usage credits are left out. With no cache,
+  the `opus`, `sonnet` and `haiku` aliases are probed instead.
+- A provider that finds nothing (no API key, no CLI, every probe failed) keeps its
+  current models and reports a warning.
+
+Script options: `--gemini-only` / `--claude-only`, `--no-probe` (no live probes or CLI
+sync), `--force` (sync the Claude catalog even if fresh), `--include-legacy` (older
+generations and Claude overflow models in the picker), `--include-credits`,
+`--probe-timeout <seconds>` (default 15), `--exclude <model>` (repeatable), `--json`. It
+exits 1 only when every requested provider failed.
+
 ### Local CLI models (no API key)
 
-Every model in the chat's picker runs on a local CLI signed in with the user's own
-account, never on an API key.
+The Claude models in the picker run on a local CLI signed in with the user's own
+account, never on an API key. The Gemini CLI models below are still accepted when named
+(e.g. as `COPILOT_CHAT_MODEL`), but the picker offers the Gemini API ones.
 
 #### Claude CLI
 
-`claude-opus-5-5`, `claude-sonnet-5-5` (the CLI's `opus` and `sonnet` aliases),
-`claude-opus-4-6`, `claude-sonnet-4-6` and `claude-haiku-4-5` run the turn on the local
+The Claude CLI models (see [Chat models](#chat-models), plus any the model catalog lists)
+run the turn on the local
 `claude` CLI (Claude Code), signed in with the user's Claude subscription; no API key is
 used (`ANTHROPIC_API_KEY` is removed from its environment) and `COPILOT_GEMINI_API_KEY`
 is not needed. The CLI gets the system prompt, the space's open tasks and the
@@ -262,9 +318,9 @@ from the reply and lists it in `tool_calls`. Without `claude` on the `PATH`,
 
 #### Gemini CLI
 
-`gemini-3.1-pro-preview`, `gemini-3-pro-preview`, `gemini-3.8-flash`, `gemini-3.5-flash`,
-`gemini-3.5-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash` and `gemini-2.5-flash-lite`
-(also with a `gemini/` prefix) run the turn on the local `gemini` CLI
+`gemini-3-pro-preview`, `gemini-2.5-pro`, `gemini-2.5-flash` and `gemini-2.5-flash-lite`
+(also with a `gemini/` prefix; the retired `gemini-3.5-flash-lite` runs as
+`gemini-2.5-flash-lite`) run the turn on the local `gemini` CLI
 (`@google/gemini-cli`), signed in with the user's Google account: `GEMINI_API_KEY` and
 `GOOGLE_API_KEY` are removed from its environment and `GOOGLE_GENAI_USE_GCA=true` forces
 the Google login. It gets the same prompt on stdin and runs as
