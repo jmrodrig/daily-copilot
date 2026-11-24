@@ -525,7 +525,8 @@ def test_list_models_lists_the_cli_models(client, monkeypatch):
     assert response.status_code == 200
     # The configured one first, then the Claude CLI models, then the Gemini API ones.
     assert response.json() == ["test-model", *agent.CLAUDE_CLI_MODELS, *agent.GEMINI_API_MODELS]
-    assert response.json()[1:3] == ["claude-opus-5-5", "claude-sonnet-5-5"]
+    assert response.json()[1:4] == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+    assert response.json()[-4:] == ["gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.1-pro-preview"]
 
 
 def test_list_models_without_api_key_and_a_cli_default(settings):
@@ -537,6 +538,60 @@ def test_list_models_without_api_key_and_a_cli_default(settings):
     assert models == ["gemini-2.5-pro", *agent.CLAUDE_CLI_MODELS, *[m for m in agent.GEMINI_API_MODELS if m != "gemini-2.5-pro"]]
 
 
+def test_default_model_tables():
+    assert agent.CLAUDE_CLI_MODELS == {
+        "claude-opus-5-5": "opus",
+        "claude-sonnet-5-5": "sonnet",
+        "claude-haiku-5-5": "haiku",
+        "claude-opus-4-6": "claude-opus-4-6",
+        "claude-sonnet-4-6": "claude-sonnet-4-6",
+    }
+    assert agent.GEMINI_API_MODELS == {
+        "gemini-4-neon": "gemini/gemini-4-neon",
+        "gemini-4-argon": "gemini/gemini-4-argon",
+        "gemini-4-hydrogen": "gemini/gemini-4-hydrogen",
+        "gemini-3.1-pro-preview": "gemini/gemini-3.1-pro-preview",
+    }
+    assert agent.RETIRED_GEMINI_API_MODELS == {"gemini-3.8-flash": "gemini-4-hydrogen", "gemini-3.5-flash": "gemini-4-hydrogen"}
+    assert agent.RETIRED_CLAUDE_CLI_MODELS == {"claude-haiku-4-5": "claude-haiku-5-5"}
+    # The Gemini CLI tables are untouched.
+    assert "gemini-2.5-pro" in agent.GEMINI_CLI_MODELS
+    assert agent.RETIRED_GEMINI_CLI_MODELS == {"gemini-3.5-flash-lite": "gemini-2.5-flash-lite"}
+
+
+def test_retired_gemini_api_models_alias_to_gemini_4_hydrogen(settings):
+    models = agent.list_models(settings)
+
+    assert "gemini-3.8-flash" not in models and "gemini-3.5-flash" not in models
+    assert agent.bare_model_name("gemini-3.8-flash") == "gemini-4-hydrogen"
+    assert agent.bare_model_name("gemini/gemini-3.5-flash") == "gemini-4-hydrogen"
+    assert agent.chat_model_id("gemini-3.8-flash", settings) == "gemini/gemini-4-hydrogen"
+    assert agent.chat_model_id("gemini/gemini-3.5-flash", settings) == "gemini/gemini-4-hydrogen"
+    assert not agent.is_claude_cli_model("gemini-3.8-flash")
+    assert not agent.is_gemini_cli_model("gemini-3.8-flash")
+
+
+def test_a_retired_configured_default_is_listed_as_its_replacement(settings):
+    settings.chat_model = "gemini/gemini-3.8-flash"
+
+    models = agent.list_models(settings)
+
+    assert models[0] == "gemini-4-hydrogen"
+    assert "gemini-3.8-flash" not in models
+    assert models.count("gemini-4-hydrogen") == 1
+
+
+def test_retired_claude_haiku_4_5_aliases_to_haiku_5_5(settings):
+    models = agent.list_models(settings)
+
+    assert "claude-haiku-4-5" not in models
+    assert "claude-haiku-5-5" in models
+    assert agent.bare_model_name("claude-haiku-4-5") == "claude-haiku-5-5"
+    assert agent.bare_model_name("claude/claude-haiku-4-5") == "claude-haiku-5-5"
+    assert agent.is_claude_cli_model("claude-haiku-4-5")
+    assert agent.is_claude_cli_model("claude-haiku-5-5")
+
+
 def test_default_chat_model_is_claude_opus_5_5():
     assert Settings(_env_file=None).chat_model == "claude-opus-5-5"
 
@@ -546,6 +601,7 @@ def test_bare_model_name():
     assert agent.bare_model_name("claude/claude-opus-5-5") == "claude-opus-5-5"
     assert agent.bare_model_name("models/gemini-3-pro-preview") == "gemini-3-pro-preview"
     assert agent.bare_model_name("gemini/models/gemini-2.5-flash") == "gemini-2.5-flash"
+    assert agent.bare_model_name("gemini/gemini-4-neon") == "gemini-4-neon"
     assert agent.bare_model_name(None) == ""
 
 
@@ -759,8 +815,10 @@ def cli_chat(client, text, mode="ask_first", model_name="claude-opus-4-6", **ext
 def test_is_claude_cli_model():
     assert agent.is_claude_cli_model("claude-opus-5-5")
     assert agent.is_claude_cli_model("claude-opus-4-6")
-    assert agent.is_claude_cli_model("claude/claude-haiku-4-5")
+    assert agent.is_claude_cli_model("claude-haiku-5-5")
+    assert agent.is_claude_cli_model("claude/claude-haiku-4-5")  # retired: runs on claude-haiku-5-5
     assert agent.is_claude_cli_model("models/claude-sonnet-4-6")
+    assert not agent.is_claude_cli_model("gemini-4-neon")
     assert not agent.is_claude_cli_model("gemini-2.5-pro")
     assert not agent.is_claude_cli_model("claude-unknown")
     assert not agent.is_claude_cli_model(None)
@@ -802,13 +860,33 @@ def test_claude_cli_needs_no_api_key(client, settings, model, cli, notes_dir):
 
 
 def test_claude_cli_is_used_as_the_configured_default(client, settings, model, cli):
-    settings.chat_model = "claude-haiku-4-5"
+    settings.chat_model = "claude-haiku-5-5"
     cli.script.append(cli_result("Hi"))
 
     assert client.post("/api/chat", json={"messages": [{"role": "user", "content": "Hi"}]}).json()["reply"] == "Hi"
     cmd = cli.runs[0]["cmd"]
     assert cmd[cmd.index("--model") + 1] == "haiku"
     assert "--effort" not in cmd
+
+
+def test_a_retired_claude_default_runs_on_its_replacement(client, settings, model, cli):
+    settings.chat_model = "claude-haiku-4-5"
+    cli.script.append(cli_result("Hi"))
+
+    assert client.post("/api/chat", json={"messages": [{"role": "user", "content": "Hi"}]}).json()["reply"] == "Hi"
+    cmd = cli.runs[0]["cmd"]
+    assert cmd[cmd.index("--model") + 1] == "haiku"
+    assert model.calls == []
+
+
+@pytest.mark.parametrize("picked", ["claude-opus-4-6", "claude-sonnet-4-6"])
+def test_claude_4_6_models_still_run_on_the_cli(client, model, cli, picked):
+    cli.script.append(cli_result("ok"))
+
+    assert cli_chat(client, "Hi", model_name=picked).status_code == 200
+    cmd = cli.runs[0]["cmd"]
+    assert cmd[cmd.index("--model") + 1] == picked
+    assert model.calls == []
 
 
 def test_claude_cli_prompt_has_tasks_history_and_rag_folders(client, cli, tmp_path):
@@ -968,6 +1046,8 @@ def test_is_gemini_cli_model():
     assert agent.is_gemini_cli_model("gemini-3-pro-preview")
     assert not agent.is_gemini_cli_model("gemini/gemini-3.1-pro-preview")
     assert not agent.is_gemini_cli_model("gemini-3.8-flash")
+    assert not agent.is_gemini_cli_model("gemini-4-hydrogen")
+    assert not agent.is_gemini_cli_model("gemini/gemini-4-neon")
     assert agent.is_gemini_cli_model("models/gemini-3.5-flash-lite")
     assert not agent.is_gemini_cli_model("gemini-2.0-flash")
     assert not agent.is_gemini_cli_model("claude-opus-5-5")

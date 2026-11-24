@@ -21,6 +21,8 @@ above. Models named in `CLAUDE_CLI_MODELS` and `GEMINI_CLI_MODELS` don't go thro
 local `claude` CLI (Claude Code, signed in with the user's subscription) or the local `gemini` CLI (signed in with
 the user's Google account), never with an API key, using the CLI's own file and web tools. Both write notes by
 putting `<write_note path="...">` blocks in their reply (see `_run_claude_cli` and `_run_gemini_cli`).
+`CLAUDE_CLI_MODELS` and `GEMINI_API_MODELS` are the built-in defaults: a refreshed `<data_dir>/models_catalog.json`
+(see `model_catalog`) replaces them, read again on every call so a refresh needs no restart.
 
 Context injected into the system prompt (see `space_context`):
 
@@ -61,6 +63,7 @@ from sqlalchemy import func, or_, select
 import database
 import file_layer
 import local_files
+import model_catalog
 import read_spreadsheet
 import spaces
 from config import Settings, get_settings
@@ -79,22 +82,34 @@ REFERENCE_LIMIT = 40_000  # characters of Reference Data notes put into the syst
 CONTEXT_TASK_LIMIT = 50  # project tasks put into the system prompt
 
 # Claude models run on the local `claude` CLI (the user's Claude subscription, no API key): chat name -> CLI model.
+# The built-in defaults; `<data_dir>/models_catalog.json` (see `model_catalog`) replaces them when refreshed.
 CLAUDE_CLI_MODELS: dict[str, str] = {
     "claude-opus-5-5": "opus",
     "claude-sonnet-5-5": "sonnet",
+    "claude-haiku-5-5": "haiku",
     "claude-opus-4-6": "claude-opus-4-6",
     "claude-sonnet-4-6": "claude-sonnet-4-6",
-    "claude-haiku-4-5": "haiku",
+}
+# Claude models no longer offered, and the model a saved pick of one now runs on.
+RETIRED_CLAUDE_CLI_MODELS: dict[str, str] = {
+    "claude-haiku-4-5": "claude-haiku-5-5",
 }
 CLAUDE_CLI_TOOLS = "Read,Glob,Grep,WebSearch,WebFetch"
 CLAUDE_CLI_TIMEOUT_SECONDS = 900
 CLI_TASK_LIMIT = 200  # open tasks put into the CLI prompt
 
 # Gemini models run on the Gemini API via litellm (`COPILOT_GEMINI_API_KEY`): chat name -> litellm model.
+# The built-in defaults; `<data_dir>/models_catalog.json` (see `model_catalog`) replaces them when refreshed.
 GEMINI_API_MODELS: dict[str, str] = {
-    "gemini-3.8-flash": "gemini/gemini-3.8-flash",
-    "gemini-3.5-flash": "gemini/gemini-3.5-flash",
+    "gemini-4-neon": "gemini/gemini-4-neon",
+    "gemini-4-argon": "gemini/gemini-4-argon",
+    "gemini-4-hydrogen": "gemini/gemini-4-hydrogen",
     "gemini-3.1-pro-preview": "gemini/gemini-3.1-pro-preview",
+}
+# Gemini API models no longer served, and the model a saved pick of one now runs on.
+RETIRED_GEMINI_API_MODELS: dict[str, str] = {
+    "gemini-3.8-flash": "gemini-4-hydrogen",
+    "gemini-3.5-flash": "gemini-4-hydrogen",
 }
 
 # Gemini models run on the local `gemini` CLI (the user's Google sign-in, no API key): chat name -> CLI model.
@@ -885,43 +900,66 @@ class _Turn:
 # --- Models -------------------------------------------------------------------
 
 
-def bare_model_name(model: str | None) -> str:
+def _claude_cli_models(settings: Settings | None = None) -> dict[str, str]:
+    """The Claude CLI models the picker offers: the refreshed model catalog's, else `CLAUDE_CLI_MODELS`."""
+    return model_catalog.active_claude_cli_models(CLAUDE_CLI_MODELS, settings)
+
+
+def _all_claude_cli_models(settings: Settings | None = None) -> dict[str, str]:
+    """Every model that runs on the Claude CLI: the built-in ones and the catalog's older and active ones."""
+    return model_catalog.all_claude_cli_models(CLAUDE_CLI_MODELS, settings)
+
+
+def _gemini_api_models(settings: Settings | None = None) -> dict[str, str]:
+    """The Gemini API models the picker offers: the refreshed model catalog's, else `GEMINI_API_MODELS`."""
+    return model_catalog.active_gemini_api_models(GEMINI_API_MODELS, settings)
+
+
+def bare_model_name(model: str | None, *, settings: Settings | None = None) -> str:
     """A model name without its provider prefixes (`gemini/`, `claude/`, `models/`), e.g. `gemini-2.5-pro`. A
-    retired Gemini model is named as the one that replaces it (`RETIRED_GEMINI_CLI_MODELS`)."""
+    retired model is named as the one that replaces it (`RETIRED_GEMINI_CLI_MODELS`, `RETIRED_GEMINI_API_MODELS`,
+    `RETIRED_CLAUDE_CLI_MODELS`), unless the model catalog offers it again (refreshed with `--include-legacy`)."""
     name = (model or "").strip()
     while name.startswith(("gemini/", "claude/", "models/")):
         name = name.split("/", 1)[1]
-    return RETIRED_GEMINI_CLI_MODELS.get(name, name)
+    if name in _gemini_api_models(settings) or name in _claude_cli_models(settings):
+        return name
+    for retired in (RETIRED_GEMINI_CLI_MODELS, RETIRED_GEMINI_API_MODELS, RETIRED_CLAUDE_CLI_MODELS):
+        if name in retired:
+            return retired[name]
+    return name
 
 
-def is_claude_cli_model(model: str | None) -> bool:
+def is_claude_cli_model(model: str | None, *, settings: Settings | None = None) -> bool:
     """Whether `model` (e.g. `claude-opus-5-5` or `claude/claude-opus-4-6`) runs on the local Claude CLI."""
-    return bare_model_name(model) in CLAUDE_CLI_MODELS
+    return bare_model_name(model, settings=settings) in _all_claude_cli_models(settings)
 
 
-def is_gemini_cli_model(model: str | None) -> bool:
+def is_gemini_cli_model(model: str | None, *, settings: Settings | None = None) -> bool:
     """Whether `model` (e.g. `gemini-2.5-pro` or `gemini/gemini-2.5-pro`) runs on the local Gemini CLI. Retired
-    Gemini models do too, on the model that replaces them. `GEMINI_API_MODELS` never do: they run on litellm."""
-    bare = bare_model_name(model)
-    return bare in GEMINI_CLI_MODELS and bare not in GEMINI_API_MODELS
+    Gemini models do too, on the model that replaces them. Gemini API models never do: they run on litellm."""
+    bare = bare_model_name(model, settings=settings)
+    return bare in GEMINI_CLI_MODELS and bare not in _gemini_api_models(settings)
 
 
 def list_models(settings: Settings | None = None) -> list[str]:
     """The models the chat can use (bare names): the configured one first, then the Claude CLI models (run on the
-    local `claude` CLI), then the Gemini API ones (run on litellm, needing `COPILOT_GEMINI_API_KEY` to answer)."""
+    local `claude` CLI), then the Gemini API ones (run on litellm, needing `COPILOT_GEMINI_API_KEY` to answer).
+    Read from the model catalog on every call, so a refresh shows at once (no restart)."""
     settings = settings or get_settings()
-    configured = bare_model_name(settings.chat_model)
-    return list(dict.fromkeys([configured, *CLAUDE_CLI_MODELS, *GEMINI_API_MODELS]))
+    configured = bare_model_name(settings.chat_model, settings=settings)
+    return list(dict.fromkeys([configured, *_claude_cli_models(settings), *_gemini_api_models(settings)]))
 
 
 def chat_model_id(model: str | None, settings: Settings) -> str:
     """The litellm model string for a model picked in the chat that runs on neither CLI (a Gemini API one), or
-    the configured default. A `GEMINI_API_MODELS` one is named as litellm knows it."""
+    the configured default. A Gemini API one is named as litellm knows it."""
     if not model or not model.strip():
         model = settings.chat_model
-    bare = bare_model_name(model)
-    if bare in GEMINI_API_MODELS:
-        return GEMINI_API_MODELS[bare]
+    bare = bare_model_name(model, settings=settings)
+    gemini_models = _gemini_api_models(settings)
+    if bare in gemini_models:
+        return gemini_models[bare]
     bare = bare.removeprefix("models/")
     return bare if bare.startswith("gemini/") else f"gemini/{bare}"
 
@@ -1118,12 +1156,19 @@ def _cli_folders(turn: "_Turn") -> list[str]:
     return [folder for folder in rag_folders if Path(folder).is_dir()]
 
 
-def _cli_command(claude_bin: str, model: str, turn: "_Turn", reasoning_effort: str | None) -> list[str]:
+def _cli_command(
+    claude_bin: str,
+    model: str,
+    turn: "_Turn",
+    reasoning_effort: str | None,
+    *,
+    settings: Settings | None = None,
+) -> list[str]:
     cmd = [
         claude_bin,
         "-p",
         "--model",
-        CLAUDE_CLI_MODELS[model],
+        _all_claude_cli_models(settings).get(model, model),
         "--output-format",
         "stream-json",
         "--verbose",
@@ -1387,8 +1432,9 @@ def _run_claude_cli(
     note_path: str | None,
     model: str,
     reasoning_effort: str | None,
+    settings: Settings | None = None,
 ) -> ChatResponse:
-    """Answer on the local `claude` CLI (`model` is a `CLAUDE_CLI_MODELS` key), which uses the user's signed-in
+    """Answer on the local `claude` CLI (`model` is a Claude CLI model, see `_all_claude_cli_models`), which uses the user's signed-in
     Claude subscription: no API key needed. The prompt goes on stdin, as on Windows `claude` is a `.cmd` run by
     cmd.exe, whose command line is limited to 8,191 characters and can't hold newlines."""
     claude_bin = shutil.which("claude")
@@ -1398,7 +1444,7 @@ def _run_claude_cli(
     prompt = _cli_prompt(messages, mode, turn, space_id, note_path)
     try:
         process = subprocess.run(
-            _cli_command(claude_bin, model, turn, reasoning_effort),
+            _cli_command(claude_bin, model, turn, reasoning_effort, settings=settings),
             input=prompt,
             capture_output=True,
             text=True,
@@ -1426,6 +1472,7 @@ def _stream_claude_cli(
     model: str,
     reasoning_effort: str | None,
     cancel: StreamCancel,
+    settings: Settings | None = None,
 ) -> Iterator[Event]:
     """`_run_claude_cli`, yielding the CLI's thoughts, tool calls and text as it outputs them."""
     claude_bin = shutil.which("claude")
@@ -1435,7 +1482,7 @@ def _stream_claude_cli(
     prompt = _cli_prompt(messages, mode, turn, space_id, note_path)
     state = _StreamState()
     lines = _cli_lines(
-        _cli_command(claude_bin, model, turn, reasoning_effort),
+        _cli_command(claude_bin, model, turn, reasoning_effort, settings=settings),
         prompt,
         cwd=turn.root,
         env=_claude_env(),
@@ -1687,18 +1734,23 @@ def run_chat(
     supported."""
     settings = settings or get_settings()
     chosen = model.strip() if model and model.strip() else settings.chat_model
-    if is_claude_cli_model(chosen):
+    if is_claude_cli_model(chosen, settings=settings):
         return _run_claude_cli(
             messages,
             AccessMode(access_mode),
             space_id=space_id,
             note_path=note_path,
-            model=bare_model_name(chosen),
+            model=bare_model_name(chosen, settings=settings),
             reasoning_effort=reasoning_effort,
+            settings=settings,
         )
-    if is_gemini_cli_model(chosen):
+    if is_gemini_cli_model(chosen, settings=settings):
         return _run_gemini_cli(
-            messages, AccessMode(access_mode), space_id=space_id, note_path=note_path, model=bare_model_name(chosen)
+            messages,
+            AccessMode(access_mode),
+            space_id=space_id,
+            note_path=note_path,
+            model=bare_model_name(chosen, settings=settings),
         )
     return _drain(
         _litellm_turn(
@@ -1838,20 +1890,26 @@ def stream_chat(
     cancel = cancel or StreamCancel()
     mode = AccessMode(access_mode)
     chosen = model.strip() if model and model.strip() else settings.chat_model
-    if is_claude_cli_model(chosen):
+    if is_claude_cli_model(chosen, settings=settings):
         yield from _stream_claude_cli(
             messages,
             mode,
             space_id=space_id,
             note_path=note_path,
-            model=bare_model_name(chosen),
+            model=bare_model_name(chosen, settings=settings),
             reasoning_effort=reasoning_effort,
             cancel=cancel,
+            settings=settings,
         )
         return
-    if is_gemini_cli_model(chosen):
+    if is_gemini_cli_model(chosen, settings=settings):
         yield from _stream_gemini_cli(
-            messages, mode, space_id=space_id, note_path=note_path, model=bare_model_name(chosen), cancel=cancel
+            messages,
+            mode,
+            space_id=space_id,
+            note_path=note_path,
+            model=bare_model_name(chosen, settings=settings),
+            cancel=cancel,
         )
         return
     response = yield from _litellm_turn(
