@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import time
 import urllib.parse
 import urllib.request
 from urllib.parse import quote
@@ -42,6 +43,7 @@ from schemas import (
     CaptureResponse,
     ChatHistoryPayload,
     ChatHistoryResponse,
+    ChatThreadLinksUpdate,
     ChatRequest,
     ChatResponse,
     CheckInRequest,
@@ -740,24 +742,47 @@ def chat_stream(request: ChatRequest, db: Session = Depends(get_db)) -> Streamin
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
-@app.get("/api/chat/history")
-def get_chat_history(
-    space_id: int = Query(default=spaces.DEFAULT_SPACE_ID), db: Session = Depends(get_db)
-) -> ChatHistoryResponse:
-    """The saved conversations of a space for cross-device sync."""
-    _space_id_or_404(db, space_id)
+def _norm_note_path(path: str) -> str:
+    """A note path as stored in a conversation's `linkedNotes`: posix, relative to content/."""
+    return path.strip().lstrip("/").replace("\\", "/")
+
+
+def _read_chat_history(space_id: int) -> dict[str, Any] | None:
+    """The saved `chat_history.json` of a space, or None when it is missing or invalid."""
     history_file = spaces.space_dir(space_id) / "chat_history.json"
     if not history_file.is_file():
-        return ChatHistoryResponse(space_id=space_id, threads=[], active_id=None)
+        return None
     try:
         data = json.loads(history_file.read_text(encoding="utf-8"))
-        return ChatHistoryResponse(
-            space_id=space_id,
-            threads=data.get("threads", []) if isinstance(data, dict) and isinstance(data.get("threads"), list) else [],
-            active_id=data.get("active_id") if isinstance(data, dict) else None,
-        )
-    except Exception:
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _linked_to(thread: Any, note_path: str) -> bool:
+    links = thread.get("linkedNotes") if isinstance(thread, dict) else None
+    return isinstance(links, list) and any(isinstance(p, str) and _norm_note_path(p) == note_path for p in links)
+
+
+@app.get("/api/chat/history")
+def get_chat_history(
+    space_id: int = Query(default=spaces.DEFAULT_SPACE_ID),
+    note_path: str | None = None,
+    db: Session = Depends(get_db),
+) -> ChatHistoryResponse:
+    """The saved conversations of a space for cross-device sync; with `note_path`, only those linked to that note."""
+    _space_id_or_404(db, space_id)
+    data = _read_chat_history(space_id)
+    if data is None:
         return ChatHistoryResponse(space_id=space_id, threads=[], active_id=None)
+    threads = data.get("threads") if isinstance(data.get("threads"), list) else []
+    if note_path is not None and note_path.strip():
+        wanted = _norm_note_path(note_path)
+        threads = [t for t in threads if _linked_to(t, wanted)]
+    active_id = data.get("active_id")
+    return ChatHistoryResponse(
+        space_id=space_id, threads=threads, active_id=active_id if isinstance(active_id, str) else None
+    )
 
 
 @app.put("/api/chat/history")
@@ -776,6 +801,37 @@ def put_chat_history(payload: ChatHistoryPayload, db: Session = Depends(get_db))
     tmp_file.write_text(content, encoding="utf-8")
     os.replace(tmp_file, history_file)
     return ChatHistoryResponse(space_id=payload.space_id, threads=payload.threads, active_id=payload.active_id)
+
+
+@app.patch("/api/chat/history/{thread_id}/links")
+def update_chat_thread_links(
+    thread_id: str, payload: ChatThreadLinksUpdate, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    """Replace the notes a saved conversation is linked to (each must be an existing note of the space)."""
+    root = spaces.content_dir(_space_id_or_404(db, payload.space_id))
+    cleaned: list[str] = []
+    for raw in payload.linked_notes:
+        path = _link_path(root, _norm_note_path(raw)) if isinstance(raw, str) and raw.strip() else None
+        if path is not None and path not in cleaned:
+            cleaned.append(path)
+    data = _read_chat_history(payload.space_id)
+    threads = data.get("threads") if data is not None else None
+    thread = next(
+        (t for t in threads if isinstance(t, dict) and t.get("id") == thread_id), None
+    ) if isinstance(threads, list) else None
+    if data is None or thread is None:
+        raise HTTPException(status_code=404, detail=f"No conversation {thread_id}")
+    thread["linkedNotes"] = cleaned
+    try:
+        previous = int(thread.get("updatedAt") or 0)
+    except (TypeError, ValueError):
+        previous = 0
+    thread["updatedAt"] = max(int(time.time() * 1000), previous + 1)
+    s_dir = spaces.space_dir(payload.space_id)
+    tmp_file = s_dir / f"chat_history.{secrets.token_hex(4)}.tmp"
+    tmp_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp_file, s_dir / "chat_history.json")
+    return thread
 
 
 PROMPTS_SOURCE = "settings"

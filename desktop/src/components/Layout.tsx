@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, typ
 import { Outlet } from "react-router-dom";
 
 import { CHAT_PROMPT } from "../lib/api";
+import { CHAT_OPEN_THREAD, CHAT_START_LINKED } from "../lib/chat";
 import { useTaskPanel } from "../lib/tasks";
 import CopilotChat from "./CopilotChat";
 import Sidebar, { AssistantButton, IconButton, ListeningDot } from "./Sidebar";
@@ -97,11 +98,15 @@ export default function Layout() {
     localStorage.setItem(WIDTHS_KEY, JSON.stringify(widths));
   }, [widths]);
 
-  // A question written into the chat from elsewhere (a listen widget's "Summarize Meeting") opens it to be seen.
+  // A question written into the chat from elsewhere (a listen widget's "Summarize Meeting"), or a conversation opened
+  // or started from a note's linked conversations, opens the chat to be seen.
   useEffect(() => {
     const open = () => setChatOpen(true);
-    window.addEventListener(CHAT_PROMPT, open);
-    return () => window.removeEventListener(CHAT_PROMPT, open);
+    const events = [CHAT_PROMPT, CHAT_OPEN_THREAD, CHAT_START_LINKED];
+    for (const event of events) window.addEventListener(event, open);
+    return () => {
+      for (const event of events) window.removeEventListener(event, open);
+    };
   }, [setChatOpen]);
 
   // Shrink the open panes (the chat first, then the task, then the page tree) when the window is too narrow for them

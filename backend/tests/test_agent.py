@@ -647,6 +647,26 @@ def test_space_context_without_rag_folders(client):
     assert "Local Folders" not in agent.space_context(1)[1]
 
 
+def test_space_context_without_the_open_note_leaves_out_its_tasks(client, notes_dir):
+    # Phase 19 (#34): excluding the open note from the chat sends `note_path: None`.
+    (notes_dir / "C7801").mkdir()
+    (notes_dir / "C7801" / "Hull.md").write_text("# Hull\n", encoding="utf-8")
+    meta = client.put("/api/folders/meta", json={"space_id": 1, "path": "C7801", "is_project": True}).json()
+    project_task = {"space_id": 1, "title": "Fair the hull", "project_id": meta["project_id"]}
+    assert client.post("/api/tasks", json=project_task).status_code == 201
+    linked_task = {"space_id": 1, "title": "Check the keel bolts", "note_path": "C7801/Hull.md"}
+    assert client.post("/api/tasks", json=linked_task).status_code == 201
+
+    _, with_note = agent.space_context(1, note_path="C7801/Hull.md")
+    _, without_note = agent.space_context(1, note_path=None)
+
+    assert "The open note is in the project folder `C7801`" in with_note
+    assert "Fair the hull" in with_note
+    assert "Tasks linked to the open note" in with_note and "Check the keel bolts" in with_note
+    assert "open note" not in without_note
+    assert "Fair the hull" not in without_note and "Check the keel bolts" not in without_note
+
+
 # --- Web research ---------------------------------------------------------------
 
 

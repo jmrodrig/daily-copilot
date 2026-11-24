@@ -20,6 +20,21 @@ import "katex/dist/katex.min.css";
 
 import { CHAT_PROMPT, errorDetail, getJson, message, PROMPTS_CHANGED, sendJson, uploadFile, type SavedPrompt } from "../lib/api";
 import { isLocalHref, openLocalFile } from "../lib/localFiles";
+import {
+  CHAT_HISTORY_UPDATED,
+  CHAT_NOTE_RELOCATED,
+  CHAT_OPEN_THREAD,
+  CHAT_SET_THREAD_LINK,
+  CHAT_START_LINKED,
+  normalizeLinkedPath,
+  notifyChatHistoryUpdated,
+  relocateLinkedPaths,
+  useChatEvent,
+  type ChatNoteRelocatedDetail,
+  type ChatOpenThreadDetail,
+  type ChatSetThreadLinkDetail,
+  type ChatStartLinkedDetail,
+} from "../lib/chat";
 import { notifyNoteUpdated } from "../lib/notes";
 import { notePath, useSpace } from "../lib/space";
 import MediaLightbox, { isPdfUrl } from "./MediaLightbox";
@@ -85,8 +100,15 @@ type Entry =
   // `attachments` is missing from questions saved before files could be attached.
   | { role: "user"; content: string; prompt: UsedPrompt | null; context: string | null; attachments?: ChatAttachment[] }
   | { role: "assistant"; content: string; edits: Edit[]; written: string[]; toolCalls: ToolCall[] };
-/** A conversation, kept in the space's chat history. */
-type ChatThread = { id: string; title: string; createdAt: number; updatedAt: number; entries: Entry[] };
+/** A conversation, kept in the space's chat history; `linkedNotes` are the notes it's linked to (paths in content/). */
+type ChatThread = {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  entries: Entry[];
+  linkedNotes?: string[];
+};
 /** A space's conversations (most recent first) and the one open, null for a blank new chat. */
 type ChatHistory = { spaceId: number; threads: ChatThread[]; activeId: string | null };
 
@@ -140,10 +162,29 @@ function storedMode(): AccessMode {
   return MODES.some((m) => m.value === value) ? (value as AccessMode) : "ask_first";
 }
 
-/** Most recent first, keeping the latest `MAX_THREADS`. */
+const isLinked = (thread: ChatThread) => (thread.linkedNotes?.length ?? 0) > 0;
+
+/** Most recent first, keeping the latest `MAX_THREADS` unlinked ones and every one linked to a note. */
 function sortThreads(threads: ChatThread[]): ChatThread[] {
-  return [...threads].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_THREADS);
+  let unlinked = 0;
+  return [...threads]
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .filter((thread) => isLinked(thread) || ++unlinked <= MAX_THREADS);
 }
+
+/** A thread's linked note paths, cleaned (relative to content/, forward slashes) and without repeats. */
+function cleanLinkedNotes(paths: unknown): string[] {
+  if (!Array.isArray(paths)) return [];
+  const out: string[] = [];
+  for (const p of paths) {
+    const clean = typeof p === "string" ? normalizeLinkedPath(p) : "";
+    if (clean && !out.includes(clean)) out.push(clean);
+  }
+  return out;
+}
+
+/** A note path's name, as a chip or badge shows it. */
+const noteStem = (path: string) => (path.split("/").pop() ?? path).replace(/\.md$/i, "") || path;
 
 type ChatHistoryResponse = {
   space_id: number;
@@ -153,8 +194,10 @@ type ChatHistoryResponse = {
 
 /** Ensure an edit left "Saving…" when the page closed is reset to "Waiting for approval". */
 function sanitizeThread(thread: ChatThread): ChatThread {
+  const { linkedNotes, ...rest } = thread;
   return {
-    ...thread,
+    ...rest,
+    ...(Array.isArray(linkedNotes) && { linkedNotes: cleanLinkedNotes(linkedNotes) }),
     entries: (thread.entries || []).map((entry) =>
       entry.role === "assistant"
         ? {
@@ -240,31 +283,36 @@ function relativeTime(time: number): string {
   return new Date(time).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-/** What the chat shows as its context, the hint sent to the model with each question, and the open note. */
-function pageContext(location: Location, spaceId: number): { label: string; hint: string | null; notePath: string | null } {
+/**
+ * What the chat shows as its context, the hint sent to the model with each question, and the open note: `isNote` on
+ * a note (or template) page, with `noteName` its name (a template's isn't sent as `notePath`).
+ */
+type PageContext = { label: string; hint: string | null; notePath: string | null; isNote: boolean; noteName: string | null };
+
+function pageContext(location: Location, spaceId: number): PageContext {
   const { pathname } = location;
-  if (pathname === "/") return { label: "Today", hint: "the Today page (the day's schedule)", notePath: null };
+  const page = (label: string, hint: string | null): PageContext => ({ label, hint, notePath: null, isNote: false, noteName: null });
+  if (pathname === "/") return page("Today", "the Today page (the day's schedule)");
   if (pathname === "/note") {
     const params = new URLSearchParams(location.search);
     const path = params.get("path") ?? "";
     const name = path.split("/").pop()?.replace(/\.md$/i, "") || "Note";
     if (params.get("root") === "templates") {
-      return { label: `${name} template`, hint: path ? `the note template ${path} (not a note)` : null, notePath: null };
+      const label = `${name} template`;
+      return { label, hint: path ? `the note template ${path} (not a note)` : null, notePath: null, isNote: !!path, noteName: label };
     }
     const inSpace = Number(params.get("space") ?? spaceId) === spaceId;
-    return { label: name, hint: path ? `the note ${path}` : null, notePath: path && inSpace ? path : null };
+    return { label: name, hint: path ? `the note ${path}` : null, notePath: path && inSpace ? path : null, isNote: !!path, noteName: name };
   }
   if (pathname.startsWith("/tasks/")) {
     const view = pathname.slice("/tasks/".length);
     const label = `Tasks · ${view.charAt(0).toUpperCase()}${view.slice(1)}`;
-    return { label, hint: `the ${view} view of the task database`, notePath: null };
+    return page(label, `the ${view} view of the task database`);
   }
-  if (pathname.startsWith("/views/")) {
-    return { label: "Tasks · Saved view", hint: "a saved view of the task database", notePath: null };
-  }
+  if (pathname.startsWith("/views/")) return page("Tasks · Saved view", "a saved view of the task database");
   if (pathname.startsWith("/plan/")) {
     const code = decodeURIComponent(pathname.slice("/plan/".length));
-    return { label: `${code} plan`, hint: `the ${code} Gantt plan`, notePath: null };
+    return page(`${code} plan`, `the ${code} Gantt plan`);
   }
   const labels: Record<string, string> = {
     "/triage": "Triage",
@@ -273,14 +321,24 @@ function pageContext(location: Location, spaceId: number): { label: string; hint
     "/graph": "Notes graph",
     "/people": "People",
   };
-  return { label: labels[pathname] ?? "Wiki", hint: null, notePath: null };
+  return page(labels[pathname] ?? "Wiki", null);
 }
 
-/** The page's context plus the task open in the task panel (`?taskId=`), if any. */
-function withTask(context: ReturnType<typeof pageContext>, location: Location): ReturnType<typeof pageContext> {
-  const taskId = Number(new URLSearchParams(location.search).get("taskId")) || null;
-  if (taskId === null) return context;
-  const task = `task #${taskId} (open in the task panel)`;
+/** The task open in the task panel (`?taskId=`), if any. */
+function openTaskId(location: Location): number | null {
+  return Number(new URLSearchParams(location.search).get("taskId")) || null;
+}
+
+/**
+ * The page's context plus the task open in the task panel, if any. With `excludeNote`, an open note is left out (not
+ * sent as `note_path`, nor hinted at), keeping the task.
+ */
+function chatContext(context: PageContext, taskId: number | null, excludeNote: boolean): PageContext {
+  const task = taskId === null ? null : `task #${taskId} (open in the task panel)`;
+  if (context.isNote && excludeNote) {
+    return { ...context, label: taskId !== null ? `Task #${taskId}` : "General", hint: task, notePath: null };
+  }
+  if (task === null) return context;
   return { ...context, label: `${context.label} · Task #${taskId}`, hint: context.hint ? `${context.hint}, with ${task}` : task };
 }
 
@@ -570,6 +628,19 @@ export default function CopilotChat({
   const [history, setHistory] = useState<ChatHistory>(() => storedHistory(spaceId));
   const [historyMenu, setHistoryMenu] = useState(false);
   const historyButtonRef = useRef<HTMLButtonElement>(null);
+  // The history as last rendered, for handlers that check it before changing it.
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  // A change to conversations linked to notes: pushed straight away (not after the debounce), then told to note pages.
+  const pushNowRef = useRef(false);
+  // The notes a blank new chat will be linked to once its first question is sent.
+  const [pendingLinkedNotes, setPendingLinkedNotes] = useState<string[]>([]);
+  // The "All" or "This note" filter of the chat history, and the note-linking popover (with the space's notes).
+  const [historyFilter, setHistoryFilter] = useState<"all" | "note">("all");
+  const [linkMenu, setLinkMenu] = useState(false);
+  const linkButtonRef = useRef<HTMLButtonElement>(null);
+  const [spaceNotes, setSpaceNotes] = useState<{ path: string; title: string }[] | null>(null);
+  const [noteQuery, setNoteQuery] = useState("");
   const activeThread = history.threads.find((t) => t.id === history.activeId) ?? null;
   const entries = activeThread?.entries ?? NO_ENTRIES;
   const [input, setInput] = useState("");
@@ -607,7 +678,11 @@ export default function CopilotChat({
   const fileInputRef = useRef<HTMLInputElement>(null);
   // The attachment opened in the lightbox.
   const [openedAttachment, setOpenedAttachment] = useState<ChatAttachment | null>(null);
-  const context =withTask(pageContext(location, spaceId), location);
+  // The open note can be left out of the chat's context (kept so across pages while the chat stays mounted).
+  const [excludeOpenNote, setExcludeOpenNote] = useState(false);
+  const taskId = openTaskId(location);
+  const rawContext = pageContext(location, spaceId);
+  const context = chatContext(rawContext, taskId, excludeOpenNote);
 
   // Remote sync: merge local history with backend, debounce PUT on local changes, refetch on focus.
   const lastRemoteSnapshotRef = useRef<string>("");
@@ -700,6 +775,8 @@ export default function CopilotChat({
     if (syncTimeoutRef.current !== null) window.clearTimeout(syncTimeoutRef.current);
     lastRemoteSnapshotRef.current = "";
     setHistory((prev) => (prev.spaceId === spaceId ? prev : storedHistory(spaceId)));
+    setPendingLinkedNotes([]);
+    setSpaceNotes(null);
     setError(null);
     void pullRemoteHistory(spaceId);
   }, [spaceId, pullRemoteHistory]);
@@ -711,11 +788,21 @@ export default function CopilotChat({
       threads: history.threads,
       active_id: history.activeId,
     });
+    const now = pushNowRef.current;
+    pushNowRef.current = false;
     if (snapshot !== lastRemoteSnapshotRef.current) {
       if (syncTimeoutRef.current !== null) window.clearTimeout(syncTimeoutRef.current);
-      syncTimeoutRef.current = window.setTimeout(() => {
-        void pushRemoteHistory(history);
-      }, 1000);
+      syncTimeoutRef.current = null;
+      if (now) {
+        // A link changed: saved now, so a note page listing its conversations doesn't load them before it is.
+        void pushRemoteHistory(history).then(() => notifyChatHistoryUpdated(history.spaceId));
+      } else {
+        syncTimeoutRef.current = window.setTimeout(() => {
+          void pushRemoteHistory(history);
+        }, 1000);
+      }
+    } else if (now) {
+      notifyChatHistoryUpdated(history.spaceId);
     }
   }, [history, pushRemoteHistory]);
 
@@ -881,16 +968,31 @@ export default function CopilotChat({
     return prompt ? { command: prompt.command, instruction: prompt.instruction, rest: (match[2] ?? "").trim() } : null;
   }
 
-  /** Opens a new conversation with its first turns; returns its id. */
-  function startThread(first: Entry[]): string {
+  /** Whether the conversation `id` is linked to a note: its changes are then pushed (and told) straight away. */
+  const linkedThread = (id: string) => !!historyRef.current.threads.find((t) => t.id === id && isLinked(t));
+
+  /** Opens a new conversation with its first turns (linked to `linkedNotes`, if any); returns its id. */
+  function startThread(first: Entry[], linkedNotes: string[] = []): string {
     const now = Date.now();
-    const thread: ChatThread = { id: newThreadId(), title: threadTitle(first), createdAt: now, updatedAt: now, entries: first };
+    const thread: ChatThread = {
+      id: newThreadId(),
+      title: threadTitle(first),
+      createdAt: now,
+      updatedAt: now,
+      entries: first,
+      ...(linkedNotes.length > 0 && { linkedNotes }),
+    };
+    if (linkedNotes.length > 0) pushNowRef.current = true;
+    // Seen by the next handler before the render (send's own updateThread calls).
+    historyRef.current = { ...historyRef.current, threads: [thread, ...historyRef.current.threads] };
     setHistory((prev) => ({ ...prev, threads: sortThreads([thread, ...prev.threads]), activeId: thread.id }));
+    setPendingLinkedNotes([]);
     return thread.id;
   }
 
   /** Changes a conversation's turns (if it is still in the history); one left with none is dropped. */
   function updateThread(id: string, update: (entries: Entry[]) => Entry[]) {
+    if (linkedThread(id)) pushNowRef.current = true;
     setHistory((prev) => {
       const thread = prev.threads.find((t) => t.id === id);
       if (!thread) return prev;
@@ -907,16 +1009,19 @@ export default function CopilotChat({
   /** A blank conversation; the one open stays in the history. */
   function startNewChat() {
     setHistory((prev) => ({ ...prev, activeId: null }));
+    setPendingLinkedNotes([]);
     setError(null);
   }
 
   function openThread(id: string) {
     setHistory((prev) => ({ ...prev, activeId: id }));
+    setPendingLinkedNotes([]);
     setError(null);
     setHistoryMenu(false);
   }
 
   function deleteThread(id: string) {
+    if (linkedThread(id)) pushNowRef.current = true;
     setHistory((prev) => ({
       ...prev,
       threads: prev.threads.filter((t) => t.id !== id),
@@ -924,6 +1029,117 @@ export default function CopilotChat({
     }));
     if (id === history.activeId) setError(null);
   }
+
+  /**
+   * Links the conversation `threadId` to the note `path`, or unlinks it: saved straight away, and told to note pages.
+   * A conversation not in this window's history yet (started on another device) is changed on the server.
+   */
+  function setThreadNoteLink(threadId: string, path: string, action: "link" | "unlink") {
+    const clean = normalizeLinkedPath(path);
+    if (!clean) return;
+    const relink = (links: string[] | undefined) => {
+      const current = links ?? [];
+      return action === "link" ? (current.includes(clean) ? current : [...current, clean]) : current.filter((p) => p !== clean);
+    };
+    const thread = historyRef.current.threads.find((t) => t.id === threadId);
+    if (!thread) {
+      void relinkOnServer(threadId, relink);
+      return;
+    }
+    if (relink(thread.linkedNotes).length === (thread.linkedNotes?.length ?? 0)) return;
+    pushNowRef.current = true;
+    setHistory((prev) => {
+      const found = prev.threads.find((t) => t.id === threadId);
+      if (!found) return prev;
+      const changed = { ...found, linkedNotes: relink(found.linkedNotes), updatedAt: Math.max(Date.now(), found.updatedAt + 1) };
+      return { ...prev, threads: sortThreads(prev.threads.map((t) => (t.id === threadId ? changed : t))) };
+    });
+  }
+
+  /** Changes the links of a conversation only the server has (PATCH /api/chat/history/{id}/links), then catches up. */
+  async function relinkOnServer(threadId: string, relink: (links: string[] | undefined) => string[]) {
+    const targetSpaceId = spaceId;
+    try {
+      const data = await getJson<ChatHistoryResponse>(`/api/chat/history?space_id=${targetSpaceId}`);
+      const thread = (data.threads || []).find((t) => t.id === threadId);
+      if (!thread) return;
+      await sendJson("PATCH", `/api/chat/history/${encodeURIComponent(threadId)}/links`, {
+        space_id: targetSpaceId,
+        linked_notes: relink(cleanLinkedNotes(thread.linkedNotes)),
+      });
+      await pullRemoteHistory(targetSpaceId);
+    } catch {
+      // Not changed: the note page shows it as it was once it reloads.
+    } finally {
+      notifyChatHistoryUpdated(targetSpaceId);
+    }
+  }
+
+  /** Links the open conversation (or, before its first question, the blank new chat) to a note, or unlinks it. */
+  function toggleActiveNoteLink(path: string) {
+    const clean = normalizeLinkedPath(path);
+    if (activeThread) {
+      setThreadNoteLink(activeThread.id, clean, activeThread.linkedNotes?.includes(clean) ? "unlink" : "link");
+    } else {
+      setPendingLinkedNotes((current) => (current.includes(clean) ? current.filter((p) => p !== clean) : [...current, clean]));
+    }
+  }
+
+  // Asked from a note page (see lib/chat): open one of its conversations, start one linked to it, link or unlink one.
+  useChatEvent<ChatOpenThreadDetail>(CHAT_OPEN_THREAD, ({ spaceId: target, threadId }) => {
+    if (target !== spaceId || sendingRef.current) return;
+    if (historyRef.current.threads.some((t) => t.id === threadId)) {
+      openThread(threadId);
+      return;
+    }
+    // Started in another window or on another device: catch up first.
+    void pullRemoteHistory(spaceId).then(() => {
+      setHistory((prev) => (prev.threads.some((t) => t.id === threadId) ? { ...prev, activeId: threadId } : prev));
+      setPendingLinkedNotes([]);
+      setError(null);
+    });
+  });
+  useChatEvent<ChatStartLinkedDetail>(CHAT_START_LINKED, ({ spaceId: target, notePath: path }) => {
+    if (target !== spaceId || sendingRef.current) return;
+    startNewChat();
+    setPendingLinkedNotes([normalizeLinkedPath(path)]);
+    setTimeout(() => inputRef.current?.focus());
+  });
+  useChatEvent<ChatSetThreadLinkDetail>(CHAT_SET_THREAD_LINK, ({ spaceId: target, threadId, notePath: path, action }) => {
+    if (target === spaceId) setThreadNoteLink(threadId, path, action);
+  });
+  // A note was renamed, moved or deleted (the backend already moved its links along): so is it here, lest the next
+  // save put the old path back.
+  useChatEvent<ChatNoteRelocatedDetail>(CHAT_NOTE_RELOCATED, ({ spaceId: target, oldPath, newPath }) => {
+    if (target !== spaceId) return;
+    setPendingLinkedNotes((current) => relocateLinkedPaths(current, oldPath, newPath));
+    setHistory((prev) => {
+      let changed = false;
+      const threads = prev.threads.map((t) => {
+        if (!t.linkedNotes?.length) return t;
+        const next = relocateLinkedPaths(t.linkedNotes, oldPath, newPath);
+        if (next.length === t.linkedNotes.length && next.every((p, i) => p === t.linkedNotes?.[i])) return t;
+        changed = true;
+        return { ...t, linkedNotes: next, updatedAt: Math.max(Date.now(), t.updatedAt + 1) };
+      });
+      return changed ? { ...prev, threads: sortThreads(threads) } : prev;
+    });
+  });
+  // Another window changed the space's conversations: catch up.
+  useChatEvent<{ spaceId: number }>(CHAT_HISTORY_UPDATED, ({ spaceId: target, remote }) => {
+    if (remote && target === spaceId && !sendingRef.current) void pullRemoteHistory(spaceId);
+  });
+
+  // The space's notes, for linking the conversation to one: loaded as the popover opens.
+  useEffect(() => {
+    if (!linkMenu) return;
+    setNoteQuery("");
+    const controller = new AbortController();
+    getJson<{ path: string; title: string }[]>(`/api/notes?space_id=${spaceId}`, controller.signal)
+      .then(setSpaceNotes)
+      .catch(() => {});
+    return () => controller.abort();
+  }, [linkMenu, spaceId]);
 
   /** Upload files to the space's assets, to go with the question being written. */
   async function attachFiles(files: File[]) {
@@ -979,7 +1195,7 @@ export default function CopilotChat({
     if ((!text && !attachments.length) || sending || uploading.length) return;
     const question: Entry = { role: "user", content: text, prompt: usedPrompt(text), context: context.hint, attachments };
     const next: Entry[] = [...entries, question];
-    const threadId = activeThread?.id ?? startThread(next);
+    const threadId = activeThread?.id ?? startThread(next, pendingLinkedNotes);
     if (activeThread) updateThread(threadId, () => next);
     setInput("");
     setPendingAttachments([]);
@@ -1208,6 +1424,16 @@ export default function CopilotChat({
     }
   }
 
+  // The notes the open conversation (or the blank new chat) is linked to; the note open here, if it can be linked.
+  const activeLinkedNotes = activeThread ? (activeThread.linkedNotes ?? []) : pendingLinkedNotes;
+  const currentNote = rawContext.notePath ? normalizeLinkedPath(rawContext.notePath) : null;
+  const noteThreads = currentNote ? history.threads.filter((t) => t.linkedNotes?.includes(currentNote)) : [];
+  const shownThreads = currentNote && historyFilter === "note" ? noteThreads : history.threads;
+  const query = noteQuery.trim().toLowerCase();
+  const matchingNotes = (spaceNotes ?? []).filter(
+    (n) => !query || n.title.toLowerCase().includes(query) || n.path.toLowerCase().includes(query),
+  );
+
   return (
     <section aria-label="Ask the knowledge base" className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between border-b border-border-default px-3.5 py-2">
@@ -1216,6 +1442,83 @@ export default function CopilotChat({
           <HeaderButton label="New chat" onClick={startNewChat} disabled={sending || !activeThread}>
             <PlusIcon />
           </HeaderButton>
+          <HeaderButton
+            buttonRef={linkButtonRef}
+            label="Link to note"
+            onClick={() => setLinkMenu((open) => !open)}
+            expanded={linkMenu}
+          >
+            <span className="relative flex">
+              <LinkNoteIcon />
+              {activeLinkedNotes.length > 0 && (
+                <span aria-hidden className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-accent" />
+              )}
+            </span>
+          </HeaderButton>
+          <Popover
+            anchor={linkButtonRef}
+            open={linkMenu}
+            onClose={() => setLinkMenu(false)}
+            label="Link to note"
+            role="dialog"
+            align="end"
+            className="w-72"
+          >
+            <div className="border-b border-border-default px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+              Link conversation to notes
+            </div>
+            {currentNote && !activeLinkedNotes.includes(currentNote) && (
+              <button
+                type="button"
+                onClick={() => toggleActiveNoteLink(currentNote)}
+                className="flex w-full items-center gap-1.5 border-b border-border-default px-2.5 py-2 text-left text-xs font-medium text-accent hover:bg-surface-hover"
+              >
+                <LinkNoteIcon />
+                <span className="truncate">Link current note: {rawContext.noteName}</span>
+              </button>
+            )}
+            <div className="p-1.5">
+              <input
+                type="search"
+                value={noteQuery}
+                onChange={(e) => setNoteQuery(e.target.value)}
+                placeholder="Search notes…"
+                aria-label="Search notes"
+                autoFocus
+                className="w-full rounded-md border border-border-light bg-surface-raised px-2 py-1 text-xs placeholder:text-text-muted focus:border-accent/70 focus:outline-none"
+              />
+            </div>
+            {spaceNotes === null ? (
+              <p className="px-2.5 pb-2 text-xs text-text-muted">Loading…</p>
+            ) : matchingNotes.length === 0 ? (
+              <p className="px-2.5 pb-2 text-xs text-text-muted">No notes found.</p>
+            ) : (
+              <div className="max-h-60 overflow-y-auto pb-1" role="listbox" aria-label="Notes" aria-multiselectable="true">
+                {matchingNotes.map((n) => {
+                  const linked = activeLinkedNotes.includes(normalizeLinkedPath(n.path));
+                  return (
+                    <button
+                      key={n.path}
+                      type="button"
+                      role="option"
+                      aria-selected={linked}
+                      onClick={() => toggleActiveNoteLink(n.path)}
+                      title={n.path}
+                      className={`flex w-full items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors ${
+                        linked ? "bg-accent/20 text-accent-soft" : "text-text-primary hover:bg-surface-hover"
+                      }`}
+                    >
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate">{n.title}</span>
+                        <span className="truncate text-[10px] text-text-muted">{n.path}</span>
+                      </span>
+                      {linked && <CheckIcon className="shrink-0 text-accent" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </Popover>
           <HeaderButton
             buttonRef={historyButtonRef}
             label="Chat history"
@@ -1236,11 +1539,33 @@ export default function CopilotChat({
             <div className="border-b border-border-default px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
               Chat history
             </div>
-            {history.threads.length === 0 ? (
-              <p className="px-2.5 py-2 text-xs text-text-muted">No past conversations yet.</p>
+            {currentNote && (
+              <div className="flex gap-1 border-b border-border-default px-2.5 py-1.5" role="group" aria-label="Filter conversations">
+                {(
+                  [
+                    ["all", `All (${history.threads.length})`],
+                    ["note", `This note (${noteThreads.length})`],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setHistoryFilter(value)}
+                    aria-pressed={historyFilter === value}
+                    className={`${historyFilter === value ? "seg-on" : "seg"} !min-h-[22px] h-[22px] !px-2 !text-[10px]`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {shownThreads.length === 0 ? (
+              <p className="px-2.5 py-2 text-xs text-text-muted">
+                {history.threads.length === 0 ? "No past conversations yet." : "No conversations linked to this note yet."}
+              </p>
             ) : (
               <div className="max-h-80 overflow-y-auto py-1">
-                {history.threads.map((thread) => (
+                {shownThreads.map((thread) => (
                   <ThreadItem
                     key={thread.id}
                     thread={thread}
@@ -1257,6 +1582,29 @@ export default function CopilotChat({
           <AssistantButton label="Close AI Assistant" onClick={onCollapse} />
         </div>
       </div>
+
+      {activeLinkedNotes.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1 border-b border-border-default px-3.5 py-1.5" aria-label="Linked notes">
+          <span className="text-[10px] font-medium uppercase tracking-wider text-text-muted">Linked:</span>
+          {activeLinkedNotes.map((p) => (
+            <span key={p} className="chip !gap-1 !py-0.5 !pl-1.5 !pr-1 !text-[10px]">
+              <Link to={notePath(spaceId, p)} title={p} className="flex min-w-0 items-center gap-1 hover:text-accent">
+                <NoteIcon />
+                <span className="max-w-[9rem] truncate">{noteStem(p)}</span>
+              </Link>
+              <button
+                type="button"
+                onClick={() => toggleActiveNoteLink(p)}
+                aria-label={`Unlink ${noteStem(p)}`}
+                title="Unlink this note from the conversation"
+                className="rounded px-0.5 leading-none text-text-muted hover:bg-surface-hover hover:text-text-primary"
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3.5 py-2.5 text-xs">
         {entries.length === 0 && (
@@ -1541,7 +1889,41 @@ export default function CopilotChat({
         </div>
         <div className="flex flex-wrap gap-1">
           <span className="chip !px-2 !py-0.5 !text-[10px]">Space: {space?.name ?? "…"}</span>
-          <span className="chip !px-2 !py-0.5 !text-[10px]">Context: {context.label}</span>
+          {rawContext.isNote ? (
+            <>
+              {excludeOpenNote ? (
+                <button
+                  type="button"
+                  data-testid="include-note-context"
+                  aria-pressed={true}
+                  aria-label={`Include ${rawContext.noteName} in chat context`}
+                  title="Currently open note is excluded from assistant context — click to include it again"
+                  onClick={() => setExcludeOpenNote(false)}
+                  className="chip !gap-1 border-dashed !px-2 !py-0.5 !text-[10px] text-text-muted hover:text-text-primary"
+                >
+                  <span className="max-w-[10rem] truncate line-through opacity-75">{rawContext.noteName}</span>
+                  <span className="text-accent">excluded · +</span>
+                </button>
+              ) : (
+                <span className="chip !gap-1 !py-0.5 !pl-2 !pr-1 !text-[10px]">
+                  <span className="max-w-[12rem] truncate">Note: {rawContext.noteName}</span>
+                  <button
+                    type="button"
+                    data-testid="exclude-note-context"
+                    aria-label={`Exclude ${rawContext.noteName} from chat context`}
+                    title="Exclude currently open note from assistant context"
+                    onClick={() => setExcludeOpenNote(true)}
+                    className="rounded px-0.5 leading-none text-text-muted hover:bg-surface-hover hover:text-text-primary"
+                  >
+                    ×
+                  </button>
+                </span>
+              )}
+              {taskId !== null && <span className="chip !px-2 !py-0.5 !text-[10px]">Context: Task #{taskId}</span>}
+            </>
+          ) : (
+            <span className="chip !px-2 !py-0.5 !text-[10px]">Context: {context.label}</span>
+          )}
           <span className="chip !px-2 !py-0.5 !text-[10px]">{MODE_CHIP[mode]}</span>
         </div>
         {(pendingAttachments.length > 0 || uploading.length > 0) && (
@@ -1766,6 +2148,28 @@ function PlusIcon() {
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M12 5v14" />
       <path d="M5 12h14" />
+    </svg>
+  );
+}
+
+function LinkNoteIcon() {
+  return (
+    <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 1.75H4.25a1 1 0 0 0-1 1v10.5a1 1 0 0 0 1 1H7" />
+      <path d="M9 1.75 12.75 5.5V7" />
+      <path d="M9 1.75V5.5h3.75" />
+      <path d="M10.2 11.8l-.9.9a1.6 1.6 0 0 1-2.3-2.3l.9-.9" />
+      <path d="M11.8 10.2l.9-.9a1.6 1.6 0 0 0-2.3-2.3l-.9.9" />
+      <path d="M9.6 10.4l1-1" />
+    </svg>
+  );
+}
+
+function NoteIcon() {
+  return (
+    <svg aria-hidden width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+      <path d="M9.5 1.75H4a1 1 0 0 0-1 1v10.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-8z" />
+      <path d="M9.5 1.75v3.5H13" />
     </svg>
   );
 }
@@ -2185,8 +2589,19 @@ function ThreadItem({
         <span className={`w-full truncate text-xs ${active ? "font-medium text-accent-soft" : "text-text-primary"}`}>
           {thread.title}
         </span>
-        <span className="text-[11px] text-text-muted">
-          {relativeTime(thread.updatedAt)} · {count} message{count === 1 ? "" : "s"}
+        <span className="flex w-full items-center gap-1.5 text-[11px] text-text-muted">
+          <span className="shrink-0">
+            {relativeTime(thread.updatedAt)} · {count} message{count === 1 ? "" : "s"}
+          </span>
+          {!!thread.linkedNotes?.length && (
+            <span className="flex min-w-0 items-center gap-0.5 text-accent-soft" title={thread.linkedNotes.join("\n")}>
+              <NoteIcon />
+              <span className="truncate">
+                {noteStem(thread.linkedNotes[0])}
+                {thread.linkedNotes.length > 1 && ` +${thread.linkedNotes.length - 1}`}
+              </span>
+            </span>
+          )}
         </span>
       </button>
       <button

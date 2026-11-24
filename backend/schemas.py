@@ -185,7 +185,7 @@ def clean_comments(value: Any) -> list[dict]:
 class TaskCommentIn(BaseModel):
     """`POST /api/tasks/{id}/comments` and `PATCH /api/tasks/{id}/comments/{comment_id}`."""
 
-    text: str = Field(min_length=1, max_length=10_000)
+    text: str = Field(min_length=1, max_length=50_000)
     author: str | None = Field(default=None, max_length=64, description="Ignored when editing")
 
     @field_validator("text")
@@ -1444,6 +1444,13 @@ class ChatHistoryPayload(BaseModel):
     space_id: int
     threads: list[dict[str, Any]] = Field(default_factory=list)
     active_id: str | None = None
+
+
+class ChatThreadLinksUpdate(BaseModel):
+    """`PATCH /api/chat/history/{thread_id}/links`: replace a conversation's linked notes."""
+
+    space_id: int
+    linked_notes: list[str] = Field(default_factory=list)
 
 
 class ChatHistoryResponse(BaseModel):
