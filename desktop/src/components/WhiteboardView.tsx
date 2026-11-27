@@ -109,6 +109,8 @@ const MAX_PDF_SIDE = 4096;
 const INSERT_FIT = 0.6;
 /** The room left around the content when fitting the view to it, in screen pixels. */
 const FIT_PADDING = 48;
+/** World-unit offset applied when duplicating selected strokes and floating elements. */
+const DUPLICATE_OFFSET = 24;
 
 /** The tools' keys (E picks the eraser last used). */
 const SHORTCUTS: Record<string, Tool> = { v: "select", p: "draw", e: "lasso-erase", r: "rect", o: "circle", l: "line", a: "arrow", t: "text", c: "comment", h: "pan" };
@@ -276,6 +278,7 @@ export default function WhiteboardView({
   // The "Send to assistant" magic-wand menu and space saved prompts allocated to whiteboards.
   const [assistantMenu, setAssistantMenu] = useState(false);
   const assistantButtonRef = useRef<HTMLSpanElement>(null);
+  const [openInNewChat, setOpenInNewChat] = useState(false);
   const [prompts, setPrompts] = useState<SavedPrompt[]>([]);
   const navigate = useNavigate();
   const lockedLayers = doc.lockedLayers ?? [];
@@ -313,9 +316,20 @@ export default function WhiteboardView({
     lastValue.current = value;
     if (value === lastEmitted.current) return;
     const next = parseWhiteboard(value);
+    const nextJson = serializeWhiteboard(next);
+    if (serializeWhiteboard({ ...next, layout: undefined }) === serializeWhiteboard({ ...doc, layout: undefined })) {
+      // Only the embedded frame's layout changed: preserve undo/redo history and current selection.
+      const updated: WhiteboardDoc = { ...doc, layout: next.layout };
+      committed.current = updated;
+      undoStack.current = undoStack.current.map((entry) => ({ ...entry, layout: next.layout }));
+      redoStack.current = redoStack.current.map((entry) => ({ ...entry, layout: next.layout }));
+      lastEmitted.current = nextJson;
+      setDoc(updated);
+      return;
+    }
     discarded.current = doc;
     committed.current = next;
-    lastEmitted.current = serializeWhiteboard(next);
+    lastEmitted.current = nextJson;
     undoStack.current = [];
     redoStack.current = [];
     setHistoryVersion((n) => n + 1);
@@ -403,6 +417,35 @@ export default function WhiteboardView({
     }));
     setSelected(new Set());
     setSelectedElements(new Set());
+  }
+
+  /** Duplicate the selected strokes and/or floating elements offset by (+24, +24), stacked on top, and select the copies. */
+  function duplicateSelection() {
+    if (!editable || busy || dragging()) return;
+    if (!selection.length && !pickedElements.length) return;
+    commitText();
+    const newStrokes: Stroke[] = selection.map((s) => ({
+      ...s,
+      points: s.points.map((p) => ({ ...p, x: p.x + DUPLICATE_OFFSET, y: p.y + DUPLICATE_OFFSET })),
+    }));
+    const orderedPicked = [...pickedElements].sort((a, b) => a.z - b.z);
+    const newElements: FloatingElement[] = orderedPicked.map((el) => ({
+      ...el,
+      id: newId(),
+      x: el.x + DUPLICATE_OFFSET,
+      y: el.y + DUPLICATE_OFFSET,
+    }));
+    setDoc((d) => {
+      const maxZ = d.elements.reduce((m, e) => Math.max(m, e.z), -1);
+      const stackedCopies = newElements.map((el, i) => ({ ...el, z: maxZ + 1 + i }));
+      return {
+        ...d,
+        strokes: newStrokes.length ? [...d.strokes, ...newStrokes] : d.strokes,
+        elements: stackedCopies.length ? normalizeZ([...d.elements, ...stackedCopies]) : d.elements,
+      };
+    });
+    setSelected(new Set(newStrokes));
+    setSelectedElements(new Set(newElements.map((e) => e.id)));
   }
 
   /** Lock the selection into the background, as a new layer behind everything else. */
@@ -606,7 +649,10 @@ export default function WhiteboardView({
     else if (!editable) handled = false;
     else if (mod && key === "z") e.shiftKey ? redo() : undo();
     else if (mod && key === "y") redo();
-    else if (mod && key === "s") onSave?.();
+    else if (mod && key === "d") {
+      if (!frame || dragging()) handled = false;
+      else duplicateSelection();
+    } else if (mod && key === "s") onSave?.();
     else if (e.key === "Delete" || e.key === "Backspace") {
       if (!frame || dragging()) handled = false;
       else deleteSelection();
@@ -754,7 +800,7 @@ export default function WhiteboardView({
         filename: "whiteboard-sketch.png",
       });
       onEscape?.();
-      stageChatAttachment([file], promptText);
+      stageChatAttachment([file], promptText, { newChat: openInNewChat });
     } catch (err) {
       setError(`Could not capture whiteboard sketch (${message(err)}).`);
     } finally {
@@ -1223,6 +1269,8 @@ export default function WhiteboardView({
             <AssistantSendMenu
               onlySelection={hasSelection}
               prompts={whiteboardPrompts}
+              openInNewChat={openInNewChat}
+              onOpenInNewChatChange={setOpenInNewChat}
               onPick={(promptText) => void sendToAssistant(hasSelection, promptText)}
               onManage={manageCommands}
             />
@@ -1379,12 +1427,15 @@ export default function WhiteboardView({
             view={view}
             stageWidth={stageSize.width}
             prompts={whiteboardPrompts}
+            openInNewChat={openInNewChat}
+            onOpenInNewChatChange={setOpenInNewChat}
             onRestack={restackSelected}
             onPage={(id, page) => void setElementPage(id, page)}
             onOpen={setOpened}
             onSendToAssistant={(promptText) => void sendToAssistant(true, promptText)}
             onManageCommands={manageCommands}
             refining={refining}
+            onDuplicate={duplicateSelection}
             onLock={lockSelection}
             onDelete={deleteSelection}
           />
@@ -1426,7 +1477,13 @@ export default function WhiteboardView({
       </div>
       {opened &&
         (opened.kind === "illustration" ? (
-          <IllustrationCard scene={opened.scene} initialFullscreen onCloseFullscreen={() => setOpened(null)} />
+          <IllustrationCard
+            scene={opened.scene}
+            initialFullscreen
+            allowMarkup={editable}
+            allowInsert={false}
+            onCloseFullscreen={() => setOpened(null)}
+          />
         ) : (
           <MediaLightbox src={opened.src} onClose={() => setOpened(null)} editable={editable} />
         ))}
@@ -1455,11 +1512,15 @@ function DropdownChevronIcon() {
 function AssistantSendMenu({
   onlySelection,
   prompts,
+  openInNewChat,
+  onOpenInNewChatChange,
   onPick,
   onManage,
 }: {
   onlySelection: boolean;
   prompts: SavedPrompt[];
+  openInNewChat: boolean;
+  onOpenInNewChatChange: (checked: boolean) => void;
   onPick: (promptText: string) => void;
   onManage: () => void;
 }) {
@@ -1504,6 +1565,23 @@ function AssistantSendMenu({
       >
         Send without command
       </button>
+      <div className="my-0.5 h-px bg-border-default" />
+      <label
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        className="flex cursor-pointer select-none items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary"
+      >
+        <span>Open in new chat</span>
+        <input
+          type="checkbox"
+          checked={openInNewChat}
+          onChange={(e) => {
+            e.stopPropagation();
+            onOpenInNewChatChange(e.target.checked);
+          }}
+          className="h-3.5 w-3.5 cursor-pointer rounded border-border-strong accent-accent"
+        />
+      </label>
       <div className="my-0.5 h-px bg-border-default" />
       <button
         type="button"
@@ -1595,12 +1673,15 @@ function ElementToolbar({
   view,
   stageWidth,
   prompts,
+  openInNewChat,
+  onOpenInNewChatChange,
   onRestack,
   onPage,
   onOpen,
   onSendToAssistant,
   onManageCommands,
   refining,
+  onDuplicate,
   onLock,
   onDelete,
 }: {
@@ -1610,12 +1691,15 @@ function ElementToolbar({
   view: View;
   stageWidth: number;
   prompts: SavedPrompt[];
+  openInNewChat: boolean;
+  onOpenInNewChatChange: (checked: boolean) => void;
   onRestack: (move: "forward" | "backward" | "front" | "back") => void;
   onPage: (id: string, page: number) => void;
   onOpen: (element: FloatingElement) => void;
   onSendToAssistant: (promptText: string) => void;
   onManageCommands: () => void;
   refining: boolean;
+  onDuplicate: () => void;
   onLock: () => void;
   onDelete: () => void;
 }) {
@@ -1633,7 +1717,7 @@ function ElementToolbar({
   const bottom = extent.bottom * view.zoom + view.y;
   const above = top > 52;
   // Kept on the stage, roughly half its own width in from either side.
-  const half = pdf ? 310 : element ? 235 : elements.length ? 205 : 145;
+  const half = pdf ? 230 : element ? 165 : elements.length ? 145 : 80;
   const center = Math.min(Math.max(((extent.left + extent.right) / 2) * view.zoom + view.x, half), Math.max(half, stageWidth - half));
 
   function commitPage() {
@@ -1714,13 +1798,11 @@ function ElementToolbar({
         aria-expanded={sendMenu}
         disabled={refining}
         onClick={() => setSendMenu((open) => !open)}
-        className={`flex h-8 items-center gap-1 rounded px-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+        className={`flex h-8 w-8 items-center justify-center rounded transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
           sendMenu ? "bg-accent/[0.18] text-accent-soft" : "text-accent-soft hover:bg-surface-hover hover:text-accent"
         }`}
       >
         <MagicWandIcon />
-        <span>Send to assistant</span>
-        <DropdownChevronIcon />
       </button>
       <Popover
         anchor={sendButtonRef}
@@ -1733,6 +1815,8 @@ function ElementToolbar({
         <AssistantSendMenu
           onlySelection={true}
           prompts={prompts}
+          openInNewChat={openInNewChat}
+          onOpenInNewChatChange={onOpenInNewChatChange}
           onPick={(promptText) => {
             setSendMenu(false);
             onSendToAssistant(promptText);
@@ -1743,6 +1827,15 @@ function ElementToolbar({
           }}
         />
       </Popover>
+      <button
+        type="button"
+        title="Duplicate (Ctrl+D)"
+        aria-label="Duplicate selection"
+        onClick={onDuplicate}
+        className="flex h-8 min-w-8 items-center justify-center rounded px-2 text-[15px] text-text-secondary hover:bg-surface-raised hover:text-text-primary"
+      >
+        <ToolIcon path="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2 M5.5 6.5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1z M9.5 7.8v3.4 M7.8 9.5h3.4" />
+      </button>
       <Segment on={false} label="Lock to background" onClick={onLock}>
         <ToolIcon path={LOCK_ICON} />
       </Segment>

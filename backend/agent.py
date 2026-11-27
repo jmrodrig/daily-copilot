@@ -202,10 +202,14 @@ read the most relevant pages. Cite the URLs you relied on.
 or to revise a drawing from hand-drawn markup, answer with a fenced ```illustration block holding one \
 `IllustrationScene` as strict JSON (double quotes, no comments, no trailing commas); the app renders it as an \
 interactive engineering SVG. A short explanation may go around the block.
+  - Details: do NOT add extra details, header subtitles, legends or footer readouts unless the user explicitly asks \
+for them; leave `subtitle` and `readouts` out by default. When the user does ask for details, values, notes or \
+callouts, place them inside the illustration body, on the SVG canvas (as `annotations`, `dimensions` or element \
+labels), never in a header subtitle or footer readouts.
   - World coordinates: right-handed Cartesian, `+X` right and `+Y` up, in the scene's physical `units`. A point is \
 `[x, y]`; angles are degrees counter-clockwise from `+X`.
-  - Scene: `id`, `title` (required); `subtitle`; `units` ("mm" | "cm" | "m" | "in" | "ft" | ""); `aspect` \
-("isotropic" for true-scale parts, "free" for plots/schematics); `grid` (bool); `bounds` \
+  - Scene: `id`, `title` (required); `subtitle` (legacy, leave out by default); `units` ("mm" | "cm" | "m" | \
+"in" | "ft" | ""); `aspect` ("isotropic" for true-scale parts, "free" for plots/schematics); `grid` (bool); `bounds` \
 {{"x": [min, max], "y": [min, max]}} (optional, computed from the content if left out); `exaggeration` \
 {{"defaultFactor", "pivot": [x, y], "label"}} for deflections and other small displacements.
   - `datums`: {{"id", "orientation": "horizontal" | "vertical", "value", "label", "style": "dashed" | "centerline" | \
@@ -224,7 +228,8 @@ interactive engineering SVG. A short explanation may go around the block.
   - `dimensions`: {{"id", "kind": "linear" | "aligned" | "angular" | "radius" | "diameter", "from": [x, y], \
 "to": [x, y], "center": [x, y] (angular, radius, diameter), "offsetPx", "label" (required, e.g. "4000 mm")}}.
   - `annotations`: {{"id", "at": [x, y], "text", "anchor", "leader" (bool)}}; `readouts`: {{"label", "value", \
-"tone": "neutral" | "accent" | "info" | "warn"}} for key results (reactions, max moment, displacement).
+"tone": "neutral" | "accent" | "info" | "warn"}} (legacy, leave out by default: put requested results such as \
+reactions, max moment or displacement inside the canvas as `annotations` or labels instead).
   - Use real dimensions from the user, the notes or the sketch; ids must be unique within their list.
   - Revisions: when the user sends markup on an earlier illustration (a marked-up image, redlines, and comments \
 pinned at world coordinates), start from the previous ```illustration JSON in the conversation, keep its `id` and \

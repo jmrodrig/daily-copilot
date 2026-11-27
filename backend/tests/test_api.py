@@ -609,6 +609,13 @@ def test_illustration_prompts_are_seeded_for_the_whiteboard(client):
     simple, technical = prompts["/illustration"], prompts["/technical-illustration"]
     assert "```illustration" in simple["instruction"] and "dimension" in simple["instruction"]
     assert "```illustration" in technical["instruction"] and "hatches" in technical["instruction"]
+    # Neither puts details in the header or footer chrome; requested details go inside the drawing.
+    assert "Leave `subtitle`, `dimensions` and `readouts` empty" in simple["instruction"]
+    assert "unless explicitly requested" in simple["instruction"]
+    assert "Leave `subtitle` and `readouts` empty" in technical["instruction"]
+    assert "readouts for the key engineering results" not in technical["instruction"]
+    for prompt in (simple, technical):
+        assert "directly inside the illustration body" in prompt["instruction"]
 
 
 def test_prompt_whiteboard_flag_round_trips(client):

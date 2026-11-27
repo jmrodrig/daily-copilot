@@ -516,7 +516,7 @@ function ChatIllustrationBlock({ raw, streaming }: { raw: string; streaming: boo
   const [showRaw, setShowRaw] = useState(false);
 
   if (parsed.ok) {
-    return <IllustrationCard scene={parsed.scene} compact />;
+    return <IllustrationCard scene={parsed.scene} compact allowMarkup={true} allowInsert={true} />;
   }
   if (streaming) {
     return (
@@ -1199,7 +1199,12 @@ export default function CopilotChat({
   });
 
   // Whiteboard "Send to assistant": stage rasterized sketch + optional slash command in the composer.
-  useChatEvent<ChatStageAttachmentDetail>(CHAT_STAGE_ATTACHMENT, ({ files, prompt }) => {
+  useChatEvent<ChatStageAttachmentDetail>(CHAT_STAGE_ATTACHMENT, ({ files, prompt, newChat }) => {
+    if (newChat && !sendingRef.current) {
+      startNewChat();
+      setPendingAttachments([]);
+      setAttachError(null);
+    }
     if (files?.length) void attachFiles(files);
     if (typeof prompt === "string") {
       setInput(prompt);

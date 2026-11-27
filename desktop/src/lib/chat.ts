@@ -36,7 +36,7 @@ export type ChatOpenThreadDetail = { spaceId: number; threadId: string };
 export type ChatStartLinkedDetail = { spaceId: number; notePath: string };
 export type ChatSetThreadLinkDetail = { spaceId: number; threadId: string; notePath: string; action: "link" | "unlink" };
 export type ChatNoteRelocatedDetail = { spaceId: number; oldPath: string; newPath: string | null };
-export type ChatStageAttachmentDetail = { files: File[]; prompt?: string };
+export type ChatStageAttachmentDetail = { files: File[]; prompt?: string; newChat?: boolean };
 export type ChatSendTurnDetail = { text: string; attachments?: StagedChatAttachment[]; files?: File[] };
 export type IllustrationInsertNoteDetail = { scene: IllustrationScene; handled?: boolean };
 export type IllustrationPinWhiteboardDetail = { scene: IllustrationScene; handled?: boolean };
@@ -114,8 +114,12 @@ export function notifyChatNoteRelocated(spaceId: number, oldPath: string, newPat
   broadcast({ type: CHAT_NOTE_RELOCATED, detail: { spaceId, oldPath, newPath } });
 }
 
-export function stageChatAttachment(files: File[], prompt?: string) {
-  dispatch<ChatStageAttachmentDetail>(CHAT_STAGE_ATTACHMENT, { files, prompt });
+export function stageChatAttachment(files: File[], prompt?: string, options?: { newChat?: boolean }) {
+  dispatch<ChatStageAttachmentDetail>(CHAT_STAGE_ATTACHMENT, {
+    files,
+    prompt,
+    ...(options?.newChat ? { newChat: true } : {}),
+  });
 }
 
 export function sendChatTurn(detail: ChatSendTurnDetail) {

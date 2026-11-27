@@ -221,6 +221,15 @@ def test_system_prompt_documents_illustrations(mode):
     assert "Revisions:" in system and "pinned" in system
 
 
+def test_system_prompt_omits_extra_details_unless_requested():
+    system = agent.SYSTEM_PROMPT.format(today="2026-11-27", write_rules="", space_name="S", space_id=1, context="")
+
+    assert "do NOT add extra details, header subtitles, legends or footer readouts unless the user explicitly asks" in system
+    assert "leave `subtitle` and `readouts` out by default" in system
+    assert "place them inside the illustration body, on the SVG canvas" in system
+    assert "for key results (reactions" not in system
+
+
 def test_claude_cli_prompt_includes_illustration_rules_and_image_path(client, cli, notes_dir):
     attachment = upload(client, "markup.png", PNG, "image/png")
     cli.script.append(cli_result("Revised."))

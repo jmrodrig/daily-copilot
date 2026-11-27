@@ -197,6 +197,7 @@ export function IllustrationBlockView({
           onChromeVisibleChange={editable && onChange ? (v) => persistLayout({ showChrome: v || undefined }) : undefined}
           chromeToggleable={true}
           stageHeight={shownHeight}
+          allowMarkup={editable}
           editable={editable}
           selected={selected}
           onRemove={onRemove}

@@ -17,7 +17,6 @@ import {
 import {
   formatIllustrationMarkdownBlock,
   type IllustrationScene,
-  type ReadoutTone,
 } from "../schema/scene";
 import {
   IllustrationStage,
@@ -31,27 +30,24 @@ import { ScaleBar } from "./ScaleBar";
 
 const coordFmt = format(".4~g");
 
-const READOUT_TONE_CLASS: Record<ReadoutTone, string> = {
-  neutral: "border-border-default bg-surface-panel text-text-primary",
-  accent: "border-accent/50 bg-accent/[0.12] text-accent-soft",
-  info: "border-[#6CB6EA]/45 bg-[#6CB6EA]/[0.10] text-[#6CB6EA]",
-  warn: "border-[#EF6461]/50 bg-[#EF6461]/[0.12] text-[#EF6461]",
-};
-
 export interface IllustrationCardProps {
   scene: IllustrationScene;
   /** Compact layout for the narrow Co-Pilot chat drawer. */
   compact?: boolean;
-  /** Whether header & footer chrome are visible by default when not fullscreen (true in chat, false in notes). */
+  /** Whether header controls bar is visible by default when not fullscreen (true in chat, false in notes). */
   defaultChromeVisible?: boolean;
-  /** Controlled visibility of header & footer chrome when not fullscreen. */
+  /** Controlled visibility of header controls bar when not fullscreen. */
   chromeVisible?: boolean;
-  /** Called when the user toggles Show/Hide details. */
+  /** Called when the user toggles Show/Hide controls. */
   onChromeVisibleChange?: (visible: boolean) => void;
-  /** Whether to show a "Hide details" toggle in the inline header (true in notes, false in chat). */
+  /** Whether to show a "Hide controls" toggle in the inline header (true in notes, false in chat). */
   chromeToggleable?: boolean;
   /** Explicit inline stage height in pixels (e.g. from note resize handle). */
   stageHeight?: number;
+  /** Whether Markup & Revise is allowed (false in published/read-only views). */
+  allowMarkup?: boolean;
+  /** Whether the Insert dropdown is shown (true in Co-Pilot Chat only). */
+  allowInsert?: boolean;
   /** Whether the parent container is an editable note widget (shows Remove option). */
   editable?: boolean;
   /** Selected ring when focused inside TipTap note editor. */
@@ -66,12 +62,12 @@ export interface IllustrationCardProps {
 
 /**
  * Layer 4 HTML/CSS Overlay Shell wrapping `<IllustrationStage>`:
- * - Header controls: title, units badge, exaggeration toggle, zoom controls, Markup & Revise,
- *   Actions/Insert menu (`Insert into open note`, `Pin to whiteboard`, `Copy markdown block`),
- *   Export menu (SVG current/print-light, PNG 2×/3×), and Expand fullscreen.
+ * - Clean presentation: no title/units/subtitle header block and no legend/readouts footer bar.
+ * - Compact controls bar: optional exaggeration toggle, Fit to window, Markup & Revise (when `allowMarkup`),
+ *   Insert menu (when `allowInsert`, Chat only), Export menu (SVG current/print-light, PNG 2×/3×),
+ *   Remove (when editable without Insert), Hide controls toggle (notes), and Expand fullscreen.
  * - Stage + `pointer-events: none` corner HUD (exaggeration badge, ScaleBar, cursor world coords, HoverTooltip).
- * - Footer: auto-derived legend chips + scene readouts.
- * - When inline chrome is hidden (default in Notes), renders a sleek top-right hover action bar.
+ * - When inline controls bar is hidden (default in Notes), renders a sleek top-right hover action bar.
  */
 export function IllustrationCard({
   scene,
@@ -81,6 +77,8 @@ export function IllustrationCard({
   onChromeVisibleChange,
   chromeToggleable = false,
   stageHeight,
+  allowMarkup = true,
+  allowInsert = false,
   editable = false,
   selected = false,
   onRemove,
@@ -147,35 +145,6 @@ export function IllustrationCard({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [fullscreen, markupOpen, closeFull]);
 
-  const legendItems = useMemo(() => {
-    const items: { key: string; label: string; color: string; dashed?: boolean }[] = [];
-    if (scene.shapes.some((s) => s.role === "primary" || s.role === "section")) {
-      items.push({ key: "primary", label: "Geometry", color: "var(--eng-primary)" });
-    }
-    if (scene.shapes.some((s) => s.role === "reference" || s.role === "construction" || s.role === "hidden")) {
-      items.push({ key: "ref", label: "Reference", color: "var(--eng-ref)", dashed: true });
-    }
-    if (scene.datums?.length) {
-      items.push({ key: "datum", label: "Datum", color: "var(--eng-datum)", dashed: true });
-    }
-    if (scene.vectors?.some((v) => v.role === "force")) {
-      items.push({ key: "force", label: "Force", color: "var(--eng-amber)" });
-    }
-    if (scene.vectors?.some((v) => v.role === "reaction")) {
-      items.push({ key: "reaction", label: "Reaction", color: "var(--eng-teal)" });
-    }
-    if (scene.vectors?.some((v) => v.role === "moment")) {
-      items.push({ key: "moment", label: "Moment", color: "var(--eng-violet)" });
-    }
-    if (scene.vectors?.some((v) => v.role === "velocity")) {
-      items.push({ key: "velocity", label: "Velocity", color: "var(--eng-blue)" });
-    }
-    if (scene.dimensions?.length) {
-      items.push({ key: "dim", label: "Dimensions", color: "var(--eng-teal)" });
-    }
-    return items;
-  }, [scene]);
-
   const handleInsertNote = () => {
     const ok = insertIllustrationIntoNote(scene);
     flash(ok ? "Inserted into open note" : "Open a draft note to insert");
@@ -205,13 +174,14 @@ export function IllustrationCard({
       onToggleChrome={() => handleChromeChange(!effectiveChromeVisible)}
       stageHeight={isFull ? undefined : stageHeight}
       className={isFull ? "" : className}
+      allowMarkup={allowMarkup}
+      allowInsert={allowInsert}
       editable={editable}
       selected={selected}
       showExag={showExag}
       exagMode={exagMode}
       exaggerationFactor={exaggerationFactor}
       onExagMode={setExagMode}
-      legendItems={legendItems}
       feedback={feedback}
       onOpenMarkup={() => setMarkupOpen(true)}
       onToggleFullscreen={() => (isFull ? closeFull() : setFullscreen(true))}
@@ -238,7 +208,7 @@ export function IllustrationCard({
           </div>,
           document.body,
         )}
-      {markupOpen && (
+      {allowMarkup && markupOpen && (
         <IllustrationMarkupModal
           scene={scene}
           exaggerationFactor={exaggerationFactor}
@@ -258,13 +228,14 @@ function IllustrationCardSurface({
   onToggleChrome,
   stageHeight,
   className,
+  allowMarkup,
+  allowInsert,
   editable,
   selected,
   showExag,
   exagMode,
   exaggerationFactor,
   onExagMode,
-  legendItems,
   feedback,
   onOpenMarkup,
   onToggleFullscreen,
@@ -282,13 +253,14 @@ function IllustrationCardSurface({
   onToggleChrome: () => void;
   stageHeight?: number;
   className: string;
+  allowMarkup: boolean;
+  allowInsert: boolean;
   editable: boolean;
   selected: boolean;
   showExag: boolean;
   exagMode: ExaggerationMode;
   exaggerationFactor: number;
   onExagMode: (mode: ExaggerationMode) => void;
-  legendItems: { key: string; label: string; color: string; dashed?: boolean }[];
   feedback: string | null;
   onOpenMarkup: () => void;
   onToggleFullscreen: () => void;
@@ -301,7 +273,6 @@ function IllustrationCardSurface({
   const stageHandleRef = useRef<IllustrationStageHandle>(null);
   const stageBoxRef = useRef<HTMLDivElement>(null);
   const [stageDims, setStageDims] = useState({ width: 640, height: 320 });
-  const [zoomK, setZoomK] = useState(1);
   const [pxPerUnit, setPxPerUnit] = useState(1);
   const [cursor, setCursor] = useState<CursorReadout | null>(null);
   const [hoverTarget, setHoverTarget] = useState<HoverTarget | null>(null);
@@ -321,8 +292,7 @@ function IllustrationCardSurface({
     return () => ro.disconnect();
   }, []);
 
-  const handleZoomChange = useCallback((k: number, pxu: number) => {
-    setZoomK(k);
+  const handleZoomChange = useCallback((_k: number, pxu: number) => {
     setPxPerUnit(pxu);
   }, []);
 
@@ -341,8 +311,9 @@ function IllustrationCardSurface({
     }
   };
 
-  const ctrlBtn =
-    "inline-flex h-7 items-center justify-center gap-1 rounded-md border border-border-default bg-surface-panel px-2 text-[11px] font-medium text-text-secondary transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-text-primary focus:outline-none focus-visible:border-accent";
+  const ctrlBtn = `inline-flex h-7 items-center justify-center gap-1 rounded-md border border-border-default bg-surface-panel ${
+    compact && showExag ? "px-1.5" : "px-2"
+  } text-[11px] font-medium text-text-secondary transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-text-primary focus:outline-none focus-visible:border-accent`;
 
   const hoverBtn =
     "inline-flex h-7 items-center justify-center gap-1 rounded-md px-2 text-[11px] font-medium text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent";
@@ -355,105 +326,58 @@ function IllustrationCardSurface({
         isFull ? "h-full w-full" : className || (compact ? "my-2" : "my-4")
       } ${selected ? "border-accent ring-1 ring-accent/40" : "border-border-default"}`}
     >
-      {/* Header (shown in chat, fullscreen, or when toggled visible in a note) */}
+      {/* Compact action controls bar (shown in chat, fullscreen, or when toggled visible in a note) */}
       {showChrome && (
         <div
           data-illustration-header
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-border-default bg-surface-panel px-3 py-2 print:hidden"
+          className="flex flex-wrap items-center justify-end gap-1 border-b border-border-default bg-surface-panel px-2.5 py-1.5 print:hidden"
         >
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-accent/40 bg-accent/10 text-accent">
-              <CompassIcon />
-            </span>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <div role="heading" aria-level={3} className="truncate text-xs font-semibold leading-tight text-text-primary" title={scene.title}>
-                  {scene.title}
-                </div>
-                {scene.units && (
-                  <span className="eng-mono shrink-0 rounded border border-border-light bg-surface-raised px-1.5 py-px text-[10px] text-text-muted">
-                    {scene.units}
-                  </span>
-                )}
-              </div>
-              {scene.subtitle && !compact && (
-                <div className="mt-0.5 truncate text-[11px] leading-snug text-text-muted" title={scene.subtitle}>
-                  {scene.subtitle}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Controls */}
-          <div className="flex flex-wrap items-center gap-1">
-            {showExag && (
-              <div
-                role="group"
-                aria-label="Exaggeration scale"
-                className="flex items-center overflow-hidden rounded-md border border-border-default bg-surface-panel"
-              >
-                {EXAGGERATION_MODES.map((m) => {
-                  const active = exagMode === m.mode;
-                  return (
-                    <button
-                      key={m.mode}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => onExagMode(m.mode)}
-                      title={
-                        m.mode === "auto"
-                          ? `Auto (${resolveExaggerationFactor(scene, "auto")}×)`
-                          : `Exaggeration ${m.label}`
-                      }
-                      className={`eng-mono h-7 px-1.5 text-[11px] transition-colors ${
-                        active
-                          ? "bg-accent/20 font-semibold text-accent-soft"
-                          : "text-text-muted hover:bg-surface-hover hover:text-text-primary"
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Zoom controls */}
+          {showExag && (
             <div
               role="group"
-              aria-label="Zoom controls"
-              className="flex items-center overflow-hidden rounded-md border border-border-default bg-surface-panel"
+              aria-label="Exaggeration scale"
+              className="mr-auto flex items-center overflow-hidden rounded-md border border-border-default bg-surface-panel"
             >
-              <button
-                type="button"
-                aria-label="Zoom out"
-                title="Zoom out"
-                onClick={() => stageHandleRef.current?.zoomOut()}
-                className="flex h-7 w-6 items-center justify-center text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary"
-              >
-                −
-              </button>
-              <button
-                type="button"
-                aria-label="Fit illustration"
-                title="Reset zoom & fit"
-                onClick={() => stageHandleRef.current?.fit()}
-                className="eng-mono h-7 min-w-[42px] px-1 text-center text-[11px] text-text-secondary hover:bg-surface-hover hover:text-text-primary"
-              >
-                {Math.round(zoomK * 100)}%
-              </button>
-              <button
-                type="button"
-                aria-label="Zoom in"
-                title="Zoom in"
-                onClick={() => stageHandleRef.current?.zoomIn()}
-                className="flex h-7 w-6 items-center justify-center text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary"
-              >
-                +
-              </button>
+              {EXAGGERATION_MODES.map((m) => {
+                const active = exagMode === m.mode;
+                return (
+                  <button
+                    key={m.mode}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onExagMode(m.mode)}
+                    title={
+                      m.mode === "auto"
+                        ? `Auto (${resolveExaggerationFactor(scene, "auto")}×)`
+                        : `Exaggeration ${m.label}`
+                    }
+                    className={`eng-mono h-7 px-1.5 text-[11px] transition-colors ${
+                      active
+                        ? "bg-accent/20 font-semibold text-accent-soft"
+                        : "text-text-muted hover:bg-surface-hover hover:text-text-primary"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
             </div>
+          )}
 
-            {/* Markup & Revise */}
+          {/* Fit to window */}
+          <button
+            type="button"
+            aria-label="Fit to window"
+            title="Fit to window"
+            onClick={() => stageHandleRef.current?.fit()}
+            className={ctrlBtn}
+          >
+            <FitWindowIcon />
+            <span>{compact && showExag ? "Fit" : "Fit to window"}</span>
+          </button>
+
+          {/* Markup & Revise (hidden in Published/read-only mode) */}
+          {allowMarkup && (
             <button
               type="button"
               aria-label="Markup & Revise"
@@ -464,119 +388,120 @@ function IllustrationCardSurface({
               <MarkupPenIcon />
               <span>{compact ? "Markup" : "Markup & Revise"}</span>
             </button>
+          )}
 
-            {/* Actions / Insert menu */}
-            <button
-              ref={actionsBtnRef}
-              type="button"
-              aria-haspopup="menu"
-              aria-expanded={actionsMenu}
-              onClick={() => setActionsMenu((o) => !o)}
-              title="Insert or copy illustration"
-              className={ctrlBtn}
-            >
-              <span>Insert</span>
-              <ChevronIcon />
-            </button>
-            <Popover
-              anchor={actionsBtnRef}
-              open={actionsMenu}
-              onClose={() => setActionsMenu(false)}
-              label="Illustration actions"
-              role="menu"
-              align="end"
-              className="w-52"
-            >
+          {/* Insert menu (Co-Pilot Chat only) */}
+          {allowInsert && (
+            <>
               <button
+                ref={actionsBtnRef}
                 type="button"
-                role="menuitem"
-                onClick={() => {
-                  setActionsMenu(false);
-                  onInsertNote();
-                }}
-                className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-text-primary hover:bg-surface-hover"
-              >
-                Insert into open note
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setActionsMenu(false);
-                  onPinWhiteboard();
-                }}
-                className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-text-primary hover:bg-surface-hover"
-              >
-                Pin to whiteboard
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setActionsMenu(false);
-                  onCopyMarkdown();
-                }}
-                className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-text-primary hover:bg-surface-hover"
-              >
-                Copy markdown block
-              </button>
-              {editable && onRemove && !isFull && (
-                <>
-                  <div className="my-1 h-px bg-border-default" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setActionsMenu(false);
-                      onRemove();
-                    }}
-                    className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-red-400 hover:bg-red-500/10"
-                  >
-                    Remove illustration
-                  </button>
-                </>
-              )}
-            </Popover>
-
-            {/* Export menu trigger */}
-            <button
-              ref={exportBtnRef}
-              type="button"
-              aria-haspopup="menu"
-              aria-expanded={exportMenu}
-              onClick={() => setExportMenu((o) => !o)}
-              title="Export SVG or PNG"
-              className={ctrlBtn}
-            >
-              <span>Export</span>
-              <ChevronIcon />
-            </button>
-
-            {/* Hide details toggle (when toggled open inside a note) */}
-            {chromeToggleable && (
-              <button
-                type="button"
-                aria-label="Hide details"
-                title="Hide header, legend & readouts"
-                onClick={onToggleChrome}
+                aria-haspopup="menu"
+                aria-expanded={actionsMenu}
+                onClick={() => setActionsMenu((o) => !o)}
+                title="Insert or copy illustration"
                 className={ctrlBtn}
               >
-                <DetailsToggleIcon open={true} />
-                <span>Hide details</span>
+                <span>Insert</span>
+                <ChevronIcon />
               </button>
-            )}
+              <Popover
+                anchor={actionsBtnRef}
+                open={actionsMenu}
+                onClose={() => setActionsMenu(false)}
+                label="Illustration actions"
+                role="menu"
+                align="end"
+                className="w-52"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setActionsMenu(false);
+                    onInsertNote();
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-text-primary hover:bg-surface-hover"
+                >
+                  Insert into open note
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setActionsMenu(false);
+                    onPinWhiteboard();
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-text-primary hover:bg-surface-hover"
+                >
+                  Pin to whiteboard
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setActionsMenu(false);
+                    onCopyMarkdown();
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs text-text-primary hover:bg-surface-hover"
+                >
+                  Copy markdown block
+                </button>
+              </Popover>
+            </>
+          )}
 
-            {/* Expand / Collapse fullscreen */}
+          {/* Export menu trigger */}
+          <button
+            ref={exportBtnRef}
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={exportMenu}
+            onClick={() => setExportMenu((o) => !o)}
+            title="Export SVG or PNG"
+            className={ctrlBtn}
+          >
+            <span>Export</span>
+            <ChevronIcon />
+          </button>
+
+          {/* Hide controls toggle (when toggled open inside a note) */}
+          {chromeToggleable && (
             <button
               type="button"
-              aria-label={isFull ? "Close fullscreen" : "Expand fullscreen"}
-              title={isFull ? "Close fullscreen (Esc)" : "Expand fullscreen"}
-              onClick={onToggleFullscreen}
+              aria-label="Hide controls"
+              title="Hide toolbar controls"
+              onClick={onToggleChrome}
               className={ctrlBtn}
             >
-              <ExpandIcon collapse={isFull} />
+              <ControlsToggleIcon open={true} />
+              <span>Hide controls</span>
             </button>
-          </div>
+          )}
+
+          {/* Remove button (editable note widget when Insert dropdown is absent) */}
+          {editable && onRemove && !isFull && !allowInsert && (
+            <button
+              type="button"
+              aria-label="Remove illustration"
+              title="Remove illustration"
+              onClick={onRemove}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border-default bg-surface-panel text-text-muted transition-colors hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-400 focus:outline-none focus-visible:border-red-400"
+            >
+              <TrashSmallIcon />
+            </button>
+          )}
+
+          {/* Expand / Collapse fullscreen */}
+          <button
+            type="button"
+            aria-label={isFull ? "Close fullscreen" : "Expand fullscreen"}
+            title={isFull ? "Close fullscreen (Esc)" : "Expand fullscreen"}
+            onClick={onToggleFullscreen}
+            className={ctrlBtn}
+          >
+            <ExpandIcon collapse={isFull} />
+          </button>
         </div>
       )}
 
@@ -648,7 +573,7 @@ function IllustrationCardSurface({
           onHoverTarget={setHoverTarget}
         />
 
-        {/* Sleek top-right hover action bar when inline header & footer chrome are hidden */}
+        {/* Sleek top-right hover action bar when inline header controls are hidden */}
         {!showChrome && (
           <div
             role="toolbar"
@@ -659,27 +584,33 @@ function IllustrationCardSurface({
               exportMenu || selected ? "opacity-100" : "opacity-0 group-hover/stage:opacity-100 focus-within:opacity-100"
             }`}
           >
-            <button
-              type="button"
-              aria-label="Show details"
-              title="Show header, legend & readouts"
-              onClick={onToggleChrome}
-              className={hoverBtn}
-            >
-              <DetailsToggleIcon open={false} />
-              <span>Show details</span>
-            </button>
-            <span aria-hidden className="mx-0.5 h-4 w-px bg-border-default" />
-            <button
-              type="button"
-              aria-label="Markup & Revise"
-              title="Draw redlines and pin comments to revise with Co-Pilot"
-              onClick={onOpenMarkup}
-              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-semibold text-accent-soft transition-colors hover:bg-accent/20 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-            >
-              <MarkupPenIcon />
-              <span>Markup &amp; Revise</span>
-            </button>
+            {chromeToggleable && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Show controls"
+                  title="Show toolbar controls"
+                  onClick={onToggleChrome}
+                  className={hoverBtn}
+                >
+                  <ControlsToggleIcon open={false} />
+                  <span>Show controls</span>
+                </button>
+                <span aria-hidden className="mx-0.5 h-4 w-px bg-border-default" />
+              </>
+            )}
+            {allowMarkup && (
+              <button
+                type="button"
+                aria-label="Markup & Revise"
+                title="Draw redlines and pin comments to revise with Co-Pilot"
+                onClick={onOpenMarkup}
+                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-semibold text-accent-soft transition-colors hover:bg-accent/20 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              >
+                <MarkupPenIcon />
+                <span>Markup &amp; Revise</span>
+              </button>
+            )}
             <button
               ref={exportBtnRef}
               type="button"
@@ -765,59 +696,14 @@ function IllustrationCardSurface({
           stageHeight={stageDims.height}
         />
       </div>
-
-      {/* Footer: Legend & Readouts (only when chrome is visible) */}
-      {showChrome && (legendItems.length > 0 || (scene.readouts && scene.readouts.length > 0)) && (
-        <div
-          data-illustration-footer
-          className="flex flex-wrap items-center justify-between gap-2 border-t border-border-default bg-surface-panel px-3 py-2"
-        >
-          {/* Legend */}
-          {legendItems.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text-muted">
-              {legendItems.map((item) => (
-                <span key={item.key} className="inline-flex items-center gap-1.5">
-                  <span
-                    aria-hidden
-                    className="inline-block h-0.5 w-3.5 rounded-full"
-                    style={{
-                      backgroundColor: item.dashed ? "transparent" : item.color,
-                      borderTop: item.dashed ? `2px dashed ${item.color}` : undefined,
-                    }}
-                  />
-                  <span>{item.label}</span>
-                </span>
-              ))}
-            </div>
-          )}
-
-          {/* Key engineering readouts */}
-          {scene.readouts && scene.readouts.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {scene.readouts.map((r, idx) => (
-                <span
-                  key={`${r.label}-${idx}`}
-                  className={`eng-mono inline-flex items-baseline gap-1.5 rounded-md border px-2 py-0.5 text-[11px] ${
-                    READOUT_TONE_CLASS[r.tone ?? "neutral"]
-                  }`}
-                >
-                  <span className="text-text-muted">{r.label}</span>
-                  <span className="font-semibold">{r.value}</span>
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }
 
-function CompassIcon() {
+function FitWindowIcon() {
   return (
-    <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="8" cy="3.5" r="1.4" />
-      <path d="M7.2 4.8 L3.2 13.5 M8.8 4.8 L12.8 13.5 M4.5 10.2 C6.5 11.4 9.5 11.4 11.5 10.2" />
+    <svg aria-hidden width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.5 6V2.5H6 M10 2.5h3.5V6 M13.5 10v3.5H10 M6 13.5H2.5V10" />
     </svg>
   );
 }
@@ -846,12 +732,12 @@ function ExpandIcon({ collapse }: { collapse: boolean }) {
   );
 }
 
-function DetailsToggleIcon({ open }: { open: boolean }) {
+function ControlsToggleIcon({ open }: { open: boolean }) {
   return (
     <svg aria-hidden width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
       <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
       <path d="M2 5.5h12" />
-      {open ? <path d="M5.5 9.5h5" /> : <path d="M2 10.5h12" />}
+      {open ? <path d="M5.5 9.5h5" /> : <path d="M5.5 9.5h5 M8 7.5v4" />}
     </svg>
   );
 }

@@ -44,11 +44,23 @@ export type FloatingElement =
 /** Strokes and floating elements locked into the board's background, together. */
 export type LockedLayer = { id: string; name: string; elements: FloatingElement[]; strokes: Stroke[] };
 
+export type WhiteboardLayout = {
+  /** Width as percentage of the note text column (25–400; 100 is default and omitted). */
+  width?: number;
+  /** Custom embedded frame height in pixels (200–960). */
+  height?: number;
+};
+
+export const DEFAULT_WHITEBOARD_HEIGHT = 520;
+export const MIN_WHITEBOARD_HEIGHT = 200;
+export const MAX_WHITEBOARD_HEIGHT = 960;
+
 export type WhiteboardState = {
   grid: boolean;
   elements: FloatingElement[];
   markup: MediaMarkup;
   lockedLayers?: LockedLayer[];
+  layout?: WhiteboardLayout;
 };
 
 /** A whiteboard as it's edited: its markup's strokes and comments unpacked. */
@@ -58,11 +70,26 @@ export type WhiteboardDoc = {
   strokes: Stroke[];
   comments: Comment[];
   lockedLayers?: LockedLayer[];
+  layout?: WhiteboardLayout;
 };
 
 export const EMPTY_WHITEBOARD: WhiteboardState = { grid: true, elements: [], markup: { strokes: [], comments: [] } };
 
 const finite = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
+
+function parseLayout(raw: unknown): WhiteboardLayout | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const next: WhiteboardLayout = {};
+  if (typeof obj.width === "number" && Number.isFinite(obj.width)) {
+    const w = Math.round(Math.min(400, Math.max(25, obj.width)));
+    if (w !== 100) next.width = w;
+  }
+  if (typeof obj.height === "number" && Number.isFinite(obj.height)) {
+    next.height = Math.round(Math.min(MAX_WHITEBOARD_HEIGHT, Math.max(MIN_WHITEBOARD_HEIGHT, obj.height)));
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
 
 /** A whiteboard's JSON as a doc to edit. Anything unreadable is dropped rather than failing the whole board: a blank
  * or broken payload is an empty board. */
@@ -89,7 +116,15 @@ export function parseWhiteboard(json: string): WhiteboardDoc {
       strokes: parseStrokes(l.strokes),
     }))
     .filter((l) => l.elements.length || l.strokes.length);
-  return { grid: raw.grid !== false, elements, strokes, comments, ...(lockedLayers.length > 0 && { lockedLayers }) };
+  const layout = parseLayout(raw.layout);
+  return {
+    grid: raw.grid !== false,
+    elements,
+    strokes,
+    comments,
+    ...(lockedLayers.length > 0 && { lockedLayers }),
+    ...(layout && { layout }),
+  };
 }
 
 /** The floating elements read from a payload, stacked back to front; one without an id gets one from `fallbackId`. */
@@ -170,6 +205,7 @@ function roundElement(e: FloatingElement): FloatingElement {
 
 /** A doc as its JSON: on one line, with no backtick in it, so it can sit in a fenced block. */
 export function serializeWhiteboard(doc: WhiteboardDoc): string {
+  const layout = parseLayout(doc.layout);
   const state: WhiteboardState = {
     grid: doc.grid,
     elements: normalizeZ(doc.elements).map(roundElement),
@@ -185,6 +221,7 @@ export function serializeWhiteboard(doc: WhiteboardDoc): string {
         strokes: l.strokes.map(roundStroke),
       })),
     }),
+    ...(layout && { layout }),
   };
   return JSON.stringify(state).replace(/`/g, "\\u0060");
 }

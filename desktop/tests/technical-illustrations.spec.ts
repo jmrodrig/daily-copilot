@@ -393,10 +393,14 @@ test("1 & 2. Chat illustration keeps full header & footer visible, controls, inv
   await expect(page.getByRole("button", { name: "Copy" }).first()).toBeVisible({ timeout: 10_000 });
   const card = page.locator('[data-illustration-card="beam-4m"]').first();
   await expect(card).toBeVisible({ timeout: 10_000 });
-  // Chat cards keep full header and footer visible by default
+  // (f) & (g): Chat cards keep controls bar visible, with NO header title/subtitle/units and NO footer legend/readouts
   await expect(card).toHaveAttribute("data-illustration-chrome", "visible");
-  await expect(card.locator("[data-illustration-header]")).toBeVisible();
-  await expect(card.locator("[data-illustration-footer]")).toBeVisible();
+  const cardHeader = card.locator("[data-illustration-header]");
+  await expect(cardHeader).toBeVisible();
+  await expect(cardHeader.getByRole("heading")).toHaveCount(0);
+  await expect(cardHeader.getByText("Simply Supported Steel Beam")).toHaveCount(0);
+  await expect(cardHeader.getByText(/4\.0 m span/)).toHaveCount(0);
+  await expect(card.locator("[data-illustration-footer]")).toHaveCount(0);
   await expect(card.locator("svg.eng-stage-svg")).toBeVisible();
   await expect(card.locator('[data-layer="primary"]')).toBeVisible();
   await expect(card.locator('[data-layer="vectors"]')).toBeVisible();
@@ -404,21 +408,27 @@ test("1 & 2. Chat illustration keeps full header & footer visible, controls, inv
   await expect(card.locator('[data-layer="markers"]')).toBeVisible();
   await expect(card.getByText("11.25 kNm").first()).toBeVisible();
 
-  // Interactive controls: Exaggeration toggle, Zoom in/Fit, Hover cursor world coordinates
+  // (a) & (g): Fit to window replaces - 100% +; Markup & Insert are present in Chat
+  await expect(cardHeader.getByRole("button", { name: "Zoom in" })).toHaveCount(0);
+  await expect(cardHeader.getByRole("button", { name: "Zoom out" })).toHaveCount(0);
+  await expect(cardHeader.getByRole("button", { name: "Fit to window" })).toBeVisible();
+  await expect(cardHeader.getByRole("button", { name: "Insert" })).toBeVisible();
+  await expect(cardHeader.getByRole("button", { name: "Markup & Revise" })).toBeVisible();
+
+  // Interactive controls: Exaggeration toggle, Fit to window, Hover cursor world coordinates
   await card.getByRole("button", { name: "5×" }).click();
   await expect(card.getByText("Deflection 5×")).toBeVisible();
   await card.getByRole("button", { name: "Auto" }).click();
   await expect(card.getByText("Deflection 45×")).toBeVisible();
-
-  await card.getByRole("button", { name: "Zoom in" }).click();
-  await expect(card.getByRole("button", { name: "Fit illustration" })).toHaveText("130%");
-  await card.getByRole("button", { name: "Fit illustration" }).click();
-  await expect(card.getByRole("button", { name: "Fit illustration" })).toHaveText("100%");
+  await card.getByRole("button", { name: "Fit to window" }).click();
 
   const svgBox = await card.locator("svg.eng-stage-svg").boundingBox();
   expect(svgBox).not.toBeNull();
   await page.mouse.move(svgBox!.x + svgBox!.width * 0.45, svgBox!.y + svgBox!.height * 0.5);
   await expect(card.getByTestId("illustration-cursor-coords")).toBeVisible();
+
+  // Screenshot: updated Chat illustration card (no header title/footer, Fit to window + Markup + Insert + Export)
+  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-chat-illustration.png"), fullPage: false });
 
   // Open Markup & Revise fullscreen modal
   await card.getByRole("button", { name: "Markup & Revise" }).click();
@@ -459,7 +469,7 @@ test("1 & 2. Chat illustration keeps full header & footer visible, controls, inv
   expect(revisionTurn.content).toMatch(/1\.\s*\(-?\d+(\.\d+)?,\s*-?\d+(\.\d+)?\)\s*m:\s*Move 12 kN point load/);
   expect(revisionTurn.content).toContain("Revision notes: Update support reactions and Mmax readout");
 
-  await expect(page.getByText("17.25 kNm")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("q = 3 kN/m")).toBeVisible({ timeout: 10_000 });
 
   // Verify invalid JSON fallback + raw JSON toggle
   await input.fill("Give me a broken illustration");
@@ -584,19 +594,21 @@ test("3. Whiteboard selection scope, magic-wand Send to assistant dropdown, clea
   await expect(selectionToolbar).toBeVisible();
   await expect(selectionToolbar.getByRole("button", { name: /Refine/ })).toHaveCount(0);
 
-  // Open main toolbar magic-wand dropdown while selection is active & capture visual QA screenshot
-  await mainToolbar.getByRole("button", { name: "Send to assistant" }).click();
-  const selectionMenu = page.getByRole("menu", { name: "Send selection to assistant" });
-  await expect(selectionMenu).toBeVisible();
-  await expect(selectionMenu.getByText("Send selection to assistant")).toBeVisible();
-  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-whiteboard-magic-wand.png"), fullPage: false });
-  await page.keyboard.press("Escape");
-  await expect(selectionMenu).toHaveCount(0);
+  // (b) Selection bubble Magic Wand button is icon-only (no "Send to assistant" text or dropdown chevron)
+  const bubbleWandBtn = selectionToolbar.getByRole("button", { name: "Send to assistant" });
+  await expect(bubbleWandBtn).toBeVisible();
+  expect((await bubbleWandBtn.textContent())?.trim()).toBe("");
+  await expect(bubbleWandBtn.locator("svg")).toHaveCount(1);
+  // (e) Duplicate button sits inside the selection bubble
+  await expect(selectionToolbar.getByRole("button", { name: "Duplicate selection" })).toBeVisible();
 
-  // Use ElementToolbar's magic-wand "Send to assistant" -> pick /technical-illustration
-  await selectionToolbar.getByRole("button", { name: "Send to assistant" }).click();
+  // Open ElementToolbar magic-wand dropdown while selection is active & capture visual QA screenshot
+  await bubbleWandBtn.click();
   const elMenu = page.getByRole("menu", { name: "Send selection to assistant" });
   await expect(elMenu).toBeVisible();
+  await expect(elMenu.getByText("Send selection to assistant")).toBeVisible();
+  await expect(elMenu.getByLabel("Open in new chat")).not.toBeChecked();
+  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-whiteboard-magic-wand.png"), fullPage: false });
   await elMenu.getByRole("menuitem", { name: /\/technical-illustration/ }).click();
 
   // Staged /technical-illustration with slash autocomplete menu dismissed + selection-only PNG cropped much narrower
@@ -641,14 +653,35 @@ test("3. Whiteboard selection scope, magic-wand Send to assistant dropdown, clea
   // Screenshot: Whiteboard with clean edge-to-edge pinned vector illustration + chat side-by-side
   await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-whiteboard-vector.png"), fullPage: false });
 
-  // Opening fullscreen from ElementToolbar still shows full header & footer
+  // Opening fullscreen from ElementToolbar shows controls header (Fit to window, Markup, Export), NO footer, NO Insert
   await page.getByRole("toolbar", { name: "Illustration" }).getByRole("button", { name: "Open fullscreen" }).click();
   const fullDialog = page.getByRole("dialog", { name: /Technical illustration: Aluminum Mounting Bracket/ });
   await expect(fullDialog).toBeVisible();
   await expect(fullDialog.locator("[data-illustration-header]")).toBeVisible();
-  await expect(fullDialog.locator("[data-illustration-footer]")).toBeVisible();
+  await expect(fullDialog.locator("[data-illustration-header]").getByRole("button", { name: "Fit to window" })).toBeVisible();
+  await expect(fullDialog.locator("[data-illustration-header]").getByRole("button", { name: "Markup & Revise" })).toBeVisible();
+  await expect(fullDialog.locator("[data-illustration-header]").getByRole("button", { name: "Insert" })).toHaveCount(0);
+  await expect(fullDialog.locator("[data-illustration-footer]")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(fullDialog).toHaveCount(0);
+
+  // (c) "Open in new chat" toggle starts a fresh conversation while staging the whiteboard sketch & command
+  await expect(page.getByText("Refined 600 × 120 mm aluminum mounting bracket:")).toBeVisible();
+  await mainToolbar.getByRole("button", { name: "Send to assistant" }).click();
+  const newChatMenu = page.getByRole("menu", { name: "Send selection to assistant" });
+  await expect(newChatMenu).toBeVisible();
+  const newChatCheckbox = newChatMenu.getByLabel("Open in new chat");
+  await newChatCheckbox.check();
+  await expect(newChatCheckbox).toBeChecked();
+  // Toggling the checkbox keeps the menu open
+  await expect(newChatMenu).toBeVisible();
+  await newChatMenu.getByRole("menuitem", { name: /\/illustration/ }).first().click();
+
+  // Previous thread's reply is cleared (blank new chat), and the staged file + /illustration command are preserved
+  await expect(page.getByText("Refined 600 × 120 mm aluminum mounting bracket:")).toHaveCount(0);
+  await expect(composer.locator('[data-attachment="whiteboard-sketch.png"]')).toBeVisible({ timeout: 8_000 });
+  await expect(input).toHaveValue("/illustration ");
+  await expect(page.getByRole("listbox", { name: "Saved commands" })).toHaveCount(0);
 
   // 3) Click "Manage commands…" -> SpacePreferences Saved prompts shows Whiteboard badge and round-trips whiteboard field on PUT
   await mainToolbar.getByRole("button", { name: "Send to assistant" }).click();
@@ -738,27 +771,33 @@ test("4. Note illustration hides chrome by default, chat-only source, hover cont
   // Clean up typed text
   for (let i = 0; i < "/illustration".length; i++) await page.keyboard.press("Backspace");
 
-  // (c) Hovering reveals top-right controls (Show details, Markup & Revise, Export, Expand, Remove)
+  // (c) Hovering reveals top-right controls (Show controls, Markup & Revise, Export, Expand, Remove; NO Insert)
   await noteCard.scrollIntoViewIfNeeded();
   await noteCard.hover();
   const hoverControls = noteCard.locator("[data-illustration-hover-controls]");
   await expect(hoverControls).toBeVisible();
-  await expect(hoverControls.getByRole("button", { name: "Show details" })).toBeVisible();
+  await expect(hoverControls.getByRole("button", { name: "Show controls" })).toBeVisible();
   await expect(hoverControls.getByRole("button", { name: "Markup & Revise" })).toBeVisible();
   await expect(hoverControls.getByRole("button", { name: "Export" })).toBeVisible();
   await expect(hoverControls.getByRole("button", { name: "Expand fullscreen" })).toBeVisible();
   await expect(hoverControls.getByRole("button", { name: "Remove illustration" })).toBeVisible();
+  await expect(hoverControls.getByRole("button", { name: "Insert" })).toHaveCount(0);
 
   // Capture clean note illustration screenshot (with subtle hover controls & resize handles visible)
   await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-note-illustration.png"), fullPage: false });
 
-  // Toggle Show details -> header & footer appear; Hide details -> hides again
-  await hoverControls.getByRole("button", { name: "Show details" }).click();
+  // Toggle Show controls -> compact header appears (no title/subtitle, no footer, no Insert); Hide controls -> hides again
+  await hoverControls.getByRole("button", { name: "Show controls" }).click();
   await expect(noteCard).toHaveAttribute("data-illustration-chrome", "visible");
-  await expect(noteCard.locator("[data-illustration-header]")).toBeVisible();
-  await expect(noteCard.locator("[data-illustration-footer]")).toBeVisible();
-  await expect(noteCard.getByText("0.84 m")).toBeVisible();
-  await noteCard.getByRole("button", { name: "Hide details" }).click();
+  const noteHeader = noteCard.locator("[data-illustration-header]");
+  await expect(noteHeader).toBeVisible();
+  await expect(noteHeader.getByRole("button", { name: "Fit to window" })).toBeVisible();
+  await expect(noteHeader.getByRole("button", { name: "Markup & Revise" })).toBeVisible();
+  await expect(noteHeader.getByRole("button", { name: "Insert" })).toHaveCount(0);
+  await expect(noteHeader.getByRole("button", { name: "Remove illustration" })).toBeVisible();
+  await expect(noteHeader.getByText("C7801 Midship Hydrostatic Section")).toHaveCount(0);
+  await expect(noteCard.locator("[data-illustration-footer]")).toHaveCount(0);
+  await noteCard.getByRole("button", { name: "Hide controls" }).click();
   await expect(noteCard).toHaveAttribute("data-illustration-chrome", "hidden");
 
   // Attempt removal from hover bar -> WidgetRemovalGuard intercepts with alertdialog
@@ -826,11 +865,25 @@ test("4. Note illustration hides chrome by default, chat-only source, hover cont
   expect(Math.abs(roSvgBox!.height - persistedLayout.height)).toBeLessThanOrEqual(4);
   await expect(page.locator("article.note-body pre")).toHaveCount(0);
 
-  // Reader can still toggle details locally in read-only mode
+  // (a) & (g): Published (read-only) mode hides Markup & Revise AND Insert in BOTH hover bar and expanded header
   await roCard.hover();
-  await roCard.locator("[data-illustration-hover-controls]").getByRole("button", { name: "Show details" }).click();
+  const roHover = roCard.locator("[data-illustration-hover-controls]");
+  await expect(roHover).toBeVisible();
+  await expect(roHover.getByRole("button", { name: "Markup & Revise" })).toHaveCount(0);
+  await expect(roHover.getByRole("button", { name: "Insert" })).toHaveCount(0);
+  await expect(roHover.getByRole("button", { name: "Remove illustration" })).toHaveCount(0);
+  await roHover.getByRole("button", { name: "Show controls" }).click();
   await expect(roCard).toHaveAttribute("data-illustration-chrome", "visible");
-  await expect(roCard.locator("[data-illustration-footer]")).toBeVisible();
+  const roHeader = roCard.locator("[data-illustration-header]");
+  await expect(roHeader).toBeVisible();
+  await expect(roHeader.getByRole("button", { name: "Fit to window" })).toBeVisible();
+  await expect(roHeader.getByRole("button", { name: "Export" })).toBeVisible();
+  await expect(roHeader.getByRole("button", { name: "Markup & Revise" })).toHaveCount(0);
+  await expect(roHeader.getByRole("button", { name: "Insert" })).toHaveCount(0);
+  await expect(roCard.locator("[data-illustration-footer]")).toHaveCount(0);
+
+  // Screenshot: Published note illustration with controls expanded (no Markup & Revise, no Insert, no footer)
+  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-published-illustration.png"), fullPage: false });
 
   expect(errors).toEqual([]);
 });
