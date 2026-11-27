@@ -32,6 +32,9 @@ const clampHeight = (h: number) => Math.round(Math.min(MAX_WHITEBOARD_HEIGHT, Ma
 const SIDE_HANDLE_CLASS =
   "absolute top-1/2 z-10 h-10 w-2 -translate-y-1/2 cursor-ew-resize rounded-full border border-background bg-accent transition-opacity duration-150 print:hidden";
 
+const BOTTOM_HANDLE_CLASS =
+  "absolute left-1/2 -bottom-1 z-10 h-2 w-10 -translate-x-1/2 cursor-ns-resize rounded-full border border-background bg-accent transition-opacity duration-150 print:hidden";
+
 /**
  * A whiteboard embedded in a note: the board, at a configurable width & height in the text column (default 520px,
  * height clamped 200px–960px, snap-width matching images/tables/illustrations), which can go fullscreen (and back,
@@ -225,22 +228,16 @@ export function WhiteboardFrame({
                 showSideHandles ? "opacity-100" : "opacity-0 group-hover/wb:opacity-100"
               }`}
             />
-            <div
+            <span
               data-resize-handle="height"
               role="separator"
               aria-orientation="horizontal"
               aria-label="Resize whiteboard height"
               onPointerDown={startHeightResize}
-              className="group/hhandle absolute inset-x-4 -bottom-1.5 z-10 flex h-3.5 cursor-ns-resize items-center justify-center print:hidden"
-            >
-              <span
-                className={`h-1 w-12 rounded-full transition-colors ${
-                  dragHeight !== null
-                    ? "bg-accent"
-                    : "bg-text-muted/45 group-hover/hhandle:bg-accent group-hover/wb:bg-text-muted/75"
-                }`}
-              />
-            </div>
+              className={`${BOTTOM_HANDLE_CLASS} ${
+                selected || dragHeight !== null ? "opacity-100" : "opacity-0 group-hover/wb:opacity-100"
+              }`}
+            />
           </>
         )}
         {dragWidth !== null && <span className="media-width-label">{widthLabel(dragWidth)}</span>}

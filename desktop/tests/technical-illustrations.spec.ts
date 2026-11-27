@@ -771,34 +771,60 @@ test("4. Note illustration hides chrome by default, chat-only source, hover cont
   // Clean up typed text
   for (let i = 0; i < "/illustration".length; i++) await page.keyboard.press("Backspace");
 
-  // (c) Hovering reveals top-right controls (Show controls, Markup & Revise, Export, Expand, Remove; NO Insert)
+  // (c) Hovering reveals top-right front hover bar (Fit to window, Markup & Revise, Export, Expand, Remove; NO Show/Hide controls, NO Insert)
   await noteCard.scrollIntoViewIfNeeded();
   await noteCard.hover();
   const hoverControls = noteCard.locator("[data-illustration-hover-controls]");
   await expect(hoverControls).toBeVisible();
-  await expect(hoverControls.getByRole("button", { name: "Show controls" })).toBeVisible();
+  await expect(hoverControls).toHaveCSS("opacity", "1");
+  await expect(hoverControls.getByRole("button", { name: "Fit to window" })).toBeVisible();
+  await expect(hoverControls.getByRole("button", { name: "Show controls" })).toHaveCount(0);
+  await expect(hoverControls.getByRole("button", { name: "Hide controls" })).toHaveCount(0);
   await expect(hoverControls.getByRole("button", { name: "Markup & Revise" })).toBeVisible();
   await expect(hoverControls.getByRole("button", { name: "Export" })).toBeVisible();
   await expect(hoverControls.getByRole("button", { name: "Expand fullscreen" })).toBeVisible();
   await expect(hoverControls.getByRole("button", { name: "Remove illustration" })).toBeVisible();
   await expect(hoverControls.getByRole("button", { name: "Insert" })).toHaveCount(0);
+  await expect(noteCard.locator("[data-illustration-header]")).toHaveCount(0);
 
-  // Capture clean note illustration screenshot (with subtle hover controls & resize handles visible)
+  // Verify bottom vertical resize handle matches horizontal side handles (accent pill, 90° rotated)
+  const rightHandle = noteFrame.locator('[data-resize-handle="right"]');
+  const heightHandle = noteFrame.locator('[data-resize-handle="height"]');
+  await expect(heightHandle).toHaveAttribute("role", "separator");
+  await expect(heightHandle).toHaveAttribute("aria-orientation", "horizontal");
+  await expect(heightHandle).toHaveClass(/\bbg-accent\b/);
+  await expect(heightHandle).toHaveClass(/\bh-2\b/);
+  await expect(heightHandle).toHaveClass(/\bw-10\b/);
+  await expect(heightHandle).toHaveClass(/\brounded-full\b/);
+  await expect(heightHandle).toHaveClass(/\bborder-background\b/);
+  await expect(heightHandle).toHaveCSS("opacity", "1");
+  const rightHandleStyle = await rightHandle.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, border: cs.borderColor, radius: cs.borderRadius };
+  });
+  const heightHandleStyle = await heightHandle.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, border: cs.borderColor, radius: cs.borderRadius };
+  });
+  expect(heightHandleStyle).toEqual(rightHandleStyle);
+
+  // Capture clean note illustration screenshot (with front hover controls & matching accent resize handles visible)
   await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-note-illustration.png"), fullPage: false });
 
-  // Toggle Show controls -> compact header appears (no title/subtitle, no footer, no Insert); Hide controls -> hides again
-  await hoverControls.getByRole("button", { name: "Show controls" }).click();
-  await expect(noteCard).toHaveAttribute("data-illustration-chrome", "visible");
-  const noteHeader = noteCard.locator("[data-illustration-header]");
-  await expect(noteHeader).toBeVisible();
-  await expect(noteHeader.getByRole("button", { name: "Fit to window" })).toBeVisible();
-  await expect(noteHeader.getByRole("button", { name: "Markup & Revise" })).toBeVisible();
-  await expect(noteHeader.getByRole("button", { name: "Insert" })).toHaveCount(0);
-  await expect(noteHeader.getByRole("button", { name: "Remove illustration" })).toBeVisible();
-  await expect(noteHeader.getByText("C7801 Midship Hydrostatic Section")).toHaveCount(0);
-  await expect(noteCard.locator("[data-illustration-footer]")).toHaveCount(0);
-  await noteCard.getByRole("button", { name: "Hide controls" }).click();
-  await expect(noteCard).toHaveAttribute("data-illustration-chrome", "hidden");
+  // Zoom the embedded note illustration and verify Fit to window in front hover bar resets zoom cleanly
+  const noteSvg = noteCard.locator("svg.eng-stage-svg");
+  const noteViewport = noteCard.locator("svg.eng-stage-svg > g[transform]");
+  await expect(noteViewport).toHaveAttribute("transform", "translate(0,0) scale(1)");
+  const noteSvgBox = await noteSvg.boundingBox();
+  expect(noteSvgBox).not.toBeNull();
+  await page.mouse.move(noteSvgBox!.x + noteSvgBox!.width * 0.5, noteSvgBox!.y + noteSvgBox!.height * 0.5);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -180);
+  await page.keyboard.up("Control");
+  await expect(noteViewport).not.toHaveAttribute("transform", "translate(0,0) scale(1)");
+  await noteCard.hover();
+  await hoverControls.getByRole("button", { name: "Fit to window" }).click();
+  await expect(noteViewport).toHaveAttribute("transform", "translate(0,0) scale(1)");
 
   // Attempt removal from hover bar -> WidgetRemovalGuard intercepts with alertdialog
   await noteCard.hover();
@@ -816,7 +842,6 @@ test("4. Note illustration hides chrome by default, chat-only source, hover cont
   expect(beforeBox).not.toBeNull();
 
   await noteFrame.hover();
-  const rightHandle = noteFrame.locator('[data-resize-handle="right"]');
   const rhBox = await rightHandle.boundingBox();
   expect(rhBox).not.toBeNull();
   await page.mouse.move(rhBox!.x + rhBox!.width / 2, rhBox!.y + rhBox!.height / 2);
@@ -825,7 +850,6 @@ test("4. Note illustration hides chrome by default, chat-only source, hover cont
   await expect(noteFrame.locator(".media-width-label")).toHaveText("75%");
   await page.mouse.up();
 
-  const heightHandle = noteFrame.locator('[data-resize-handle="height"]');
   const hhBox = await heightHandle.boundingBox();
   expect(hhBox).not.toBeNull();
   await page.mouse.move(hhBox!.x + hhBox!.width / 2, hhBox!.y + hhBox!.height / 2);
@@ -865,25 +889,106 @@ test("4. Note illustration hides chrome by default, chat-only source, hover cont
   expect(Math.abs(roSvgBox!.height - persistedLayout.height)).toBeLessThanOrEqual(4);
   await expect(page.locator("article.note-body pre")).toHaveCount(0);
 
-  // (a) & (g): Published (read-only) mode hides Markup & Revise AND Insert in BOTH hover bar and expanded header
+  // Published (read-only) mode keeps inline header hidden and exposes Fit to window, Export, Expand directly in front hover bar
+  await expect(roCard.locator("[data-illustration-header]")).toHaveCount(0);
+  await expect(roCard.locator("[data-illustration-footer]")).toHaveCount(0);
   await roCard.hover();
   const roHover = roCard.locator("[data-illustration-hover-controls]");
   await expect(roHover).toBeVisible();
+  await expect(roHover).toHaveCSS("opacity", "1");
+  await expect(roHover.getByRole("button", { name: "Fit to window" })).toBeVisible();
+  await expect(roHover.getByRole("button", { name: "Export" })).toBeVisible();
+  await expect(roHover.getByRole("button", { name: "Expand fullscreen" })).toBeVisible();
+  await expect(roHover.getByRole("button", { name: "Show controls" })).toHaveCount(0);
+  await expect(roHover.getByRole("button", { name: "Hide controls" })).toHaveCount(0);
   await expect(roHover.getByRole("button", { name: "Markup & Revise" })).toHaveCount(0);
   await expect(roHover.getByRole("button", { name: "Insert" })).toHaveCount(0);
   await expect(roHover.getByRole("button", { name: "Remove illustration" })).toHaveCount(0);
-  await roHover.getByRole("button", { name: "Show controls" }).click();
-  await expect(roCard).toHaveAttribute("data-illustration-chrome", "visible");
-  const roHeader = roCard.locator("[data-illustration-header]");
-  await expect(roHeader).toBeVisible();
-  await expect(roHeader.getByRole("button", { name: "Fit to window" })).toBeVisible();
-  await expect(roHeader.getByRole("button", { name: "Export" })).toBeVisible();
-  await expect(roHeader.getByRole("button", { name: "Markup & Revise" })).toHaveCount(0);
-  await expect(roHeader.getByRole("button", { name: "Insert" })).toHaveCount(0);
-  await expect(roCard.locator("[data-illustration-footer]")).toHaveCount(0);
 
-  // Screenshot: Published note illustration with controls expanded (no Markup & Revise, no Insert, no footer)
+  // Zoom in Published mode and confirm Fit to window resets cleanly
+  const roViewport = roCard.locator("svg.eng-stage-svg > g[transform]");
+  await expect(roViewport).toHaveAttribute("transform", "translate(0,0) scale(1)");
+  await page.mouse.move(roSvgBox!.x + roSvgBox!.width * 0.5, roSvgBox!.y + roSvgBox!.height * 0.5);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -180);
+  await page.keyboard.up("Control");
+  await expect(roViewport).not.toHaveAttribute("transform", "translate(0,0) scale(1)");
+  await roCard.hover();
+  await roHover.getByRole("button", { name: "Fit to window" }).click();
+  await expect(roViewport).toHaveAttribute("transform", "translate(0,0) scale(1)");
+
+  // Screenshot: Published note illustration with front hover bar (Fit to window, Export, Expand — no Show controls/Markup/Insert)
+  await roCard.hover();
+  await expect(roHover).toHaveCSS("opacity", "1");
   await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-published-illustration.png"), fullPage: false });
+
+  expect(errors).toEqual([]);
+});
+
+test("5. Embedded note illustration with exaggeration exposes scale buttons and Fit to window in front hover bar without overflow", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockApp(page);
+
+  const narrowExagScene = { ...BEAM_SCENE, layout: { width: 50, showChrome: true } };
+  const noteContent = `# Beam Check\n\n\`\`\`illustration\n${JSON.stringify(narrowExagScene)}\n\`\`\`\n`;
+
+  await page.route(/\/api\/notes\/file(\?|$)/, async (route) => {
+    const req: Request = route.request();
+    if (req.method() === "GET") {
+      return route.fulfill({
+        json: {
+          path: "C7801/Midship Section.md",
+          frontmatter: { title: "Beam Check", state: "draft" },
+          content: noteContent,
+        },
+      });
+    }
+    const body = req.postDataJSON() as Record<string, unknown>;
+    return route.fulfill({
+      json: {
+        path: "C7801/Midship Section.md",
+        frontmatter: { title: "Beam Check", state: "draft" },
+        content: body.content ?? noteContent,
+      },
+    });
+  });
+
+  await page.goto(`${BASE_URL}/note?space=1&path=C7801/Midship+Section.md`);
+  await page.evaluate(() => {
+    localStorage.setItem("copilot.chatOpen", "false");
+  });
+  await page.reload();
+
+  const card = page.locator('[data-illustration-card="beam-4m"]').first();
+  await expect(card).toBeVisible({ timeout: 10_000 });
+  // Even if legacy layout.showChrome is true, embedded notes stay on the front hover bar
+  await expect(card).toHaveAttribute("data-illustration-chrome", "hidden");
+  await expect(card.locator("[data-illustration-header]")).toHaveCount(0);
+
+  await card.hover();
+  const hoverControls = card.locator("[data-illustration-hover-controls]");
+  await expect(hoverControls).toBeVisible();
+  await expect(hoverControls).toHaveCSS("opacity", "1");
+  await expect(hoverControls.getByRole("button", { name: "Show controls" })).toHaveCount(0);
+  await expect(hoverControls.getByRole("button", { name: "Fit to window" })).toBeVisible();
+  await expect(hoverControls.getByRole("group", { name: "Exaggeration scale" })).toBeVisible();
+
+  // Verify exaggeration toggle works directly from front hover bar
+  await hoverControls.getByRole("button", { name: "5×" }).click();
+  await expect(card.getByText("Deflection 5×")).toBeVisible();
+  await hoverControls.getByRole("button", { name: "Auto" }).click();
+  await expect(card.getByText("Deflection 45×")).toBeVisible();
+
+  // Verify hover bar wraps cleanly inside the narrow 50%-width card without horizontal overflow/clipping
+  const cardBox = await card.boundingBox();
+  const hoverBox = await hoverControls.boundingBox();
+  expect(cardBox).not.toBeNull();
+  expect(hoverBox).not.toBeNull();
+  expect(hoverBox!.x).toBeGreaterThanOrEqual(cardBox!.x);
+  expect(hoverBox!.x + hoverBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width + 1);
 
   expect(errors).toEqual([]);
 });

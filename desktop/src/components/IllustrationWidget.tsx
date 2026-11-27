@@ -27,12 +27,16 @@ const clampHeight = (h: number) => Math.round(Math.min(MAX_ILLUSTRATION_HEIGHT, 
 const SIDE_HANDLE_CLASS =
   "absolute top-1/2 z-10 h-10 w-2 -translate-y-1/2 cursor-ew-resize rounded-full border border-background bg-accent transition-opacity duration-150 print:hidden";
 
+const BOTTOM_HANDLE_CLASS =
+  "absolute left-1/2 -bottom-1 z-10 h-2 w-10 -translate-x-1/2 cursor-ns-resize rounded-full border border-background bg-accent transition-opacity duration-150 print:hidden";
+
 /**
  * Renders a ```illustration fenced JSON block inside a note (read-only or draft editor).
- * - Hides header & footer chrome by default (`defaultChromeVisible={false}`) for clean note reading.
- * - Honors `scene.layout` (`width`, `height`, `showChrome`) in both editable and read-only views.
- * - While editable, provides left/right snap-width handles (matching images & tables) and a bottom height drag handle
- *   (`180px`–`900px`), persisting updates back into `scene.layout` via `onChange`.
+ * - Hides inline header chrome (`defaultChromeVisible={false}`, `chromeToggleable={false}`) and exposes Fit to window,
+ *   Markup & Revise (when editable), Export, Fullscreen, and Remove in the front hover toolbar.
+ * - Honors `scene.layout` (`width`, `height`) in both editable and read-only views.
+ * - While editable, provides left/right snap-width handles (matching images & tables) and a matching bottom height
+ *   drag handle (`180px`–`900px`), persisting updates back into `scene.layout` via `onChange`.
  */
 export function IllustrationBlockView({
   value,
@@ -98,7 +102,6 @@ export function IllustrationBlockView({
   const scene = parsed.scene;
   const savedWidth = scene.layout?.width ?? 100;
   const savedHeight = scene.layout?.height ?? (compact ? COMPACT_ILLUSTRATION_HEIGHT : DEFAULT_ILLUSTRATION_HEIGHT);
-  const savedShowChrome = scene.layout?.showChrome ?? false;
 
   const shownWidth = compact ? 100 : (dragWidth ?? savedWidth);
   const shownHeight = dragHeight ?? savedHeight;
@@ -192,10 +195,8 @@ export function IllustrationBlockView({
         <IllustrationCard
           scene={scene}
           compact={compact}
-          defaultChromeVisible={savedShowChrome}
-          chromeVisible={editable && onChange ? savedShowChrome : undefined}
-          onChromeVisibleChange={editable && onChange ? (v) => persistLayout({ showChrome: v || undefined }) : undefined}
-          chromeToggleable={true}
+          defaultChromeVisible={false}
+          chromeToggleable={false}
           stageHeight={shownHeight}
           allowMarkup={editable}
           editable={editable}
@@ -225,22 +226,16 @@ export function IllustrationBlockView({
                 showSideHandles ? "opacity-100" : "opacity-0 group-hover/il:opacity-100"
               }`}
             />
-            <div
+            <span
               data-resize-handle="height"
               role="separator"
               aria-orientation="horizontal"
               aria-label="Resize illustration height"
               onPointerDown={startHeightResize}
-              className="group/hhandle absolute inset-x-4 -bottom-1.5 z-10 flex h-3.5 cursor-ns-resize items-center justify-center print:hidden"
-            >
-              <span
-                className={`h-1 w-12 rounded-full transition-colors ${
-                  dragHeight !== null
-                    ? "bg-accent"
-                    : "bg-text-muted/45 group-hover/hhandle:bg-accent group-hover/il:bg-text-muted/75"
-                }`}
-              />
-            </div>
+              className={`${BOTTOM_HANDLE_CLASS} ${
+                selected || dragHeight !== null ? "opacity-100" : "opacity-0 group-hover/il:opacity-100"
+              }`}
+            />
           </>
         )}
         {dragWidth !== null && <span className="media-width-label">{widthLabel(dragWidth)}</span>}

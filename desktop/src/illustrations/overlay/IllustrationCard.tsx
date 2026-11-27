@@ -40,7 +40,7 @@ export interface IllustrationCardProps {
   chromeVisible?: boolean;
   /** Called when the user toggles Show/Hide controls. */
   onChromeVisibleChange?: (visible: boolean) => void;
-  /** Whether to show a "Hide controls" toggle in the inline header (true in notes, false in chat). */
+  /** Whether to show Show/Hide controls toggles (false by default). */
   chromeToggleable?: boolean;
   /** Explicit inline stage height in pixels (e.g. from note resize handle). */
   stageHeight?: number;
@@ -316,7 +316,7 @@ function IllustrationCardSurface({
   } text-[11px] font-medium text-text-secondary transition-colors hover:border-border-strong hover:bg-surface-hover hover:text-text-primary focus:outline-none focus-visible:border-accent`;
 
   const hoverBtn =
-    "inline-flex h-7 items-center justify-center gap-1 rounded-md px-2 text-[11px] font-medium text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent";
+    "inline-flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-medium text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent";
 
   return (
     <div
@@ -580,10 +580,44 @@ function IllustrationCardSurface({
             aria-label="Illustration controls"
             data-illustration-hover-controls
             onPointerDown={(e) => e.stopPropagation()}
-            className={`absolute right-2.5 top-2.5 z-10 flex items-center gap-0.5 rounded-lg border border-border-strong/90 bg-surface-panel/90 p-0.5 shadow-lg shadow-black/40 backdrop-blur-md transition-opacity duration-150 print:hidden ${
+            className={`absolute right-2.5 top-2.5 z-10 flex max-w-[calc(100%-1.25rem)] flex-wrap items-center justify-end gap-0.5 rounded-lg border border-border-strong/90 bg-surface-panel/90 p-0.5 shadow-lg shadow-black/40 backdrop-blur-md transition-opacity duration-150 print:hidden ${
               exportMenu || selected ? "opacity-100" : "opacity-0 group-hover/stage:opacity-100 focus-within:opacity-100"
             }`}
           >
+            {showExag && (
+              <>
+                <div
+                  role="group"
+                  aria-label="Exaggeration scale"
+                  className="flex shrink-0 items-center overflow-hidden rounded-md border border-border-default/70 bg-background/50"
+                >
+                  {EXAGGERATION_MODES.map((m) => {
+                    const active = exagMode === m.mode;
+                    return (
+                      <button
+                        key={m.mode}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onExagMode(m.mode)}
+                        title={
+                          m.mode === "auto"
+                            ? `Auto (${resolveExaggerationFactor(scene, "auto")}×)`
+                            : `Exaggeration ${m.label}`
+                        }
+                        className={`eng-mono h-7 px-1.5 text-[11px] transition-colors ${
+                          active
+                            ? "bg-accent/20 font-semibold text-accent-soft"
+                            : "text-text-muted hover:bg-surface-hover hover:text-text-primary"
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span aria-hidden className="mx-0.5 h-4 w-px bg-border-default" />
+              </>
+            )}
             {chromeToggleable && (
               <>
                 <button
@@ -599,13 +633,23 @@ function IllustrationCardSurface({
                 <span aria-hidden className="mx-0.5 h-4 w-px bg-border-default" />
               </>
             )}
+            <button
+              type="button"
+              aria-label="Fit to window"
+              title="Fit to window"
+              onClick={() => stageHandleRef.current?.fit()}
+              className={hoverBtn}
+            >
+              <FitWindowIcon />
+              <span>Fit to window</span>
+            </button>
             {allowMarkup && (
               <button
                 type="button"
                 aria-label="Markup & Revise"
                 title="Draw redlines and pin comments to revise with Co-Pilot"
                 onClick={onOpenMarkup}
-                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-semibold text-accent-soft transition-colors hover:bg-accent/20 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] font-semibold text-accent-soft transition-colors hover:bg-accent/20 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
               >
                 <MarkupPenIcon />
                 <span>Markup &amp; Revise</span>
@@ -629,7 +673,7 @@ function IllustrationCardSurface({
               aria-label="Expand fullscreen"
               title="Expand fullscreen"
               onClick={onToggleFullscreen}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
             >
               <ExpandIcon collapse={false} />
             </button>
@@ -641,7 +685,7 @@ function IllustrationCardSurface({
                   aria-label="Remove illustration"
                   title="Remove illustration"
                   onClick={onRemove}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-red-500/15 hover:text-red-400 focus:outline-none focus-visible:ring-1 focus-visible:ring-red-400"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-red-500/15 hover:text-red-400 focus:outline-none focus-visible:ring-1 focus-visible:ring-red-400"
                 >
                   <TrashSmallIcon />
                 </button>

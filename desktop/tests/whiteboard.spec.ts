@@ -411,6 +411,25 @@ test("an embedded whiteboard supports width & height resize handles that persist
   // Drag right snap-width handle inward to 75%
   await frame.hover();
   const rightHandle = frame.locator('[data-resize-handle="right"]');
+  const heightHandle = frame.locator('[data-resize-handle="height"]');
+  await expect(heightHandle).toHaveAttribute("role", "separator");
+  await expect(heightHandle).toHaveAttribute("aria-orientation", "horizontal");
+  await expect(heightHandle).toHaveClass(/\bbg-accent\b/);
+  await expect(heightHandle).toHaveClass(/\bh-2\b/);
+  await expect(heightHandle).toHaveClass(/\bw-10\b/);
+  await expect(heightHandle).toHaveClass(/\brounded-full\b/);
+  await expect(heightHandle).toHaveClass(/\bborder-background\b/);
+  await expect(heightHandle).toHaveCSS("opacity", "1");
+  const rightHandleStyle = await rightHandle.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, border: cs.borderColor, radius: cs.borderRadius };
+  });
+  const heightHandleStyle = await heightHandle.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, border: cs.borderColor, radius: cs.borderRadius };
+  });
+  expect(heightHandleStyle).toEqual(rightHandleStyle);
+
   const rhBox = await rightHandle.boundingBox();
   expect(rhBox).not.toBeNull();
   await page.mouse.move(rhBox!.x + rhBox!.width / 2, rhBox!.y + rhBox!.height / 2);
@@ -420,7 +439,6 @@ test("an embedded whiteboard supports width & height resize handles that persist
   await page.mouse.up();
 
   // Drag bottom height handle downward to grow height (~+100px from 520)
-  const heightHandle = frame.locator('[data-resize-handle="height"]');
   const hhBox = await heightHandle.boundingBox();
   expect(hhBox).not.toBeNull();
   await page.mouse.move(hhBox!.x + hhBox!.width / 2, hhBox!.y + hhBox!.height / 2);
@@ -446,8 +464,10 @@ test("an embedded whiteboard supports width & height resize handles that persist
   expect(persisted.layout?.width).toBe(75);
   expect(persisted.layout?.height).toBeGreaterThanOrEqual(600);
 
-  // Screenshot: Resized embedded whiteboard in draft note with handles visible on hover
+  // Screenshot: Resized embedded whiteboard in draft note with matching accent resize handles visible on hover
+  await frame.scrollIntoViewIfNeeded();
   await frame.hover();
+  await expect(heightHandle).toHaveCSS("opacity", "1");
   await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-whiteboard-resize.png"), fullPage: false });
 
   // Publish & reload -> read-only Published view honors saved width & height and hides resize handles
