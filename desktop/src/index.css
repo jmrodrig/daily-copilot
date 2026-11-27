@@ -238,6 +238,42 @@ body {
 .note-body li p:last-child {
   @apply mb-0;
 }
+/* A compact note body (task comments, and the task panel's editors; see NoteMarkdown and NoteEditor): the narrow
+   pane's full width, set tighter. Doubled up, to win over the page's rules above and below. */
+.note-body.note-body-compact > * {
+  @apply mx-0 max-w-none;
+}
+.note-body.note-body-compact p {
+  @apply my-1.5;
+}
+.note-body.note-body-compact > :first-child {
+  @apply mt-0;
+}
+.note-body.note-body-compact > :last-child {
+  @apply mb-0;
+}
+.note-body.note-body-compact h1 {
+  @apply mt-3 text-lg;
+}
+.note-body.note-body-compact h2 {
+  @apply mt-2.5 text-base;
+}
+.note-body.note-body-compact h3 {
+  @apply mt-2 text-sm;
+}
+.note-body.note-body-compact h4,
+.note-body.note-body-compact h5,
+.note-body.note-body-compact h6 {
+  @apply mt-1.5 text-sm;
+}
+.note-body.note-body-compact img {
+  @apply my-1.5;
+}
+/* An empty editor's hint (see NoteEditor's placeholder). */
+.ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  @apply pointer-events-none float-left h-0 text-text-muted;
+}
 
 /* Math in the note editor (see noteFormatting): inline math shows rendered, its LaTeX hidden, until the caret enters
    it; display math is a rendered block. */

@@ -5,18 +5,19 @@ import { useEffect, useState, type MutableRefObject } from "react";
 
 import { MicIcon } from "./ListenWidget";
 import { WhiteboardIcon } from "./markupUi";
+import { PdfIcon } from "./PdfWidget";
 import { SpreadsheetIcon } from "./SpreadsheetWidget";
 import { PillIcon, type RefKind } from "./referencePill";
 
 /**
- * What `/` offers: insert a new task, a link to a task, a note or a web page, a whiteboard, a spreadsheet, or a listen
- * widget.
+ * What `/` offers: insert a new task, a link to a task, a note or a web page, a whiteboard, a spreadsheet, an embedded
+ * PDF, or a listen widget.
  */
 export type SlashItem = {
-  id: "task" | "link" | "whiteboard" | "spreadsheet" | "listen";
+  id: "task" | "link" | "whiteboard" | "spreadsheet" | "pdf" | "listen";
   title: string;
   description: string;
-  icon: RefKind | "whiteboard" | "spreadsheet" | "listen";
+  icon: RefKind | "whiteboard" | "spreadsheet" | "pdf" | "listen";
   keywords: string[];
 };
 
@@ -25,6 +26,7 @@ const SLASH_ITEMS: SlashItem[] = [
   { id: "link", title: "Link", description: "Link a task, a note or a URL", icon: "url", keywords: ["note", "url", "page", "reference"] },
   { id: "whiteboard", title: "Whiteboard", description: "Draw, and pin images and PDFs", icon: "whiteboard", keywords: ["draw", "canvas", "sketch", "diagram", "board"] },
   { id: "spreadsheet", title: "Spreadsheet", description: "A grid of cells with formulas, or an Excel import", icon: "spreadsheet", keywords: ["excel", "xlsx", "csv", "sheet", "table", "grid", "formula", "calc"] },
+  { id: "pdf", title: "PDF", description: "Embed a PDF directly in the note", icon: "pdf", keywords: ["pdf", "document", "embed", "viewer"] },
   { id: "listen", title: "Listen", description: "Record and transcribe a meeting or call", icon: "listen", keywords: ["record", "voice", "audio", "meeting", "transcribe", "mic", "call"] },
 ];
 
@@ -131,6 +133,8 @@ export function SlashMenu({ menu, keyHandler }: { menu: SlashMenuState; keyHandl
               <WhiteboardIcon size={15} />
             ) : item.icon === "spreadsheet" ? (
               <SpreadsheetIcon size={15} />
+            ) : item.icon === "pdf" ? (
+              <PdfIcon size={15} />
             ) : item.icon === "listen" ? (
               <MicIcon size={15} />
             ) : (

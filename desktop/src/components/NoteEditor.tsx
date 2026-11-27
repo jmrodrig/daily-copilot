@@ -50,6 +50,7 @@ import { WhiteboardNode } from "./WhiteboardWidget";
 import { SpreadsheetIcon, SpreadsheetModal, SpreadsheetNode } from "./SpreadsheetWidget";
 import { isSpreadsheetFile } from "./spreadsheet";
 import { ActiveListenWidget, ListenNode, MicIcon } from "./ListenWidget";
+import { PdfIcon, PdfNode } from "./PdfWidget";
 import WidgetRemovalDialog from "./WidgetRemovalDialog";
 import {
   ALIGNMENTS,
@@ -69,6 +70,7 @@ import {
   nearestWidth,
   snapWidths,
   widthLabel,
+  EMPTY_PDF_JSON,
   EMPTY_SPREADSHEET_WINDOW_JSON,
   EMPTY_WHITEBOARD_JSON,
   newListenJson,
@@ -86,7 +88,9 @@ import {
  * to be marked up. Ctrl/Cmd+S saves. Typing `/` offers to insert a task or a link, and selected text can be turned into either:
  * each goes in as an inline pill (see referencePill), replacing the selected text. With `notePath`, a new task can be
  * linked to the note. Without `title` the title field is left out, and `compact` fits the editor into a narrow pane (the
- * task panel's description) rather than a page.
+ * task panel's description and comments) rather than a page: there, `onSubmit` (Ctrl/Cmd+Enter) and `onCancel`
+ * (Escape) post or drop what's written, `placeholder` shows while it's empty, and `onUploadingChange` tells whether
+ * files are still uploading.
  */
 export default function NoteEditor({
   spaceId,
@@ -99,6 +103,13 @@ export default function NoteEditor({
   onTaskCreated,
   disabled,
   compact = false,
+  onSubmit,
+  onCancel,
+  onUploadingChange,
+  placeholder,
+  minHeightClass,
+  autoFocus = false,
+  ariaLabel,
   children,
 }: {
   spaceId: number;
@@ -111,6 +122,13 @@ export default function NoteEditor({
   onTaskCreated?: (task: TaskRow) => void;
   disabled: boolean;
   compact?: boolean;
+  onSubmit?: () => void;
+  onCancel?: () => void;
+  onUploadingChange?: (uploading: boolean) => void;
+  placeholder?: string;
+  minHeightClass?: string;
+  autoFocus?: boolean;
+  ariaLabel?: string;
   children?: ReactNode;
 }) {
   // A page centres its text in a wide column; a narrow pane uses all of its width.
@@ -120,10 +138,24 @@ export default function NoteEditor({
   const onSaveRef = useRef(onSave);
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
+  const onSubmitRef = useRef(onSubmit);
+  const onCancelRef = useRef(onCancel);
+  const onUploadingChangeRef = useRef(onUploadingChange);
+  const placeholderRef = useRef(placeholder ?? "");
+  onSubmitRef.current = onSubmit;
+  onCancelRef.current = onCancel;
+  onUploadingChangeRef.current = onUploadingChange;
+  placeholderRef.current = placeholder ?? "";
+  const minHeight = minHeightClass ?? (compact ? "min-h-24" : "min-h-64");
   const [uploads, setUploads] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [panel, setPanel] = useState<{ type: "task" | "link"; draft: PanelDraft } | null>(null);
   const [slashMenu, setSlashMenu] = useState<SlashMenuState | null>(null);
+  // Read by the editor's key handler: Ctrl+Enter and Escape are the slash menu's or the panel's while they're open.
+  const slashMenuRef = useRef(slashMenu);
+  const panelRef = useRef(panel);
+  slashMenuRef.current = slashMenu;
+  panelRef.current = panel;
   // The `/` menu's key handling while it's shown (see SlashMenu), and what picking one of its items does.
   const slashKeyRef = useRef<(event: KeyboardEvent) => boolean>(() => false);
   const slashPickRef = useRef<(item: SlashItem, range: { from: number; to: number }) => void>(() => {});
@@ -164,6 +196,8 @@ export default function NoteEditor({
       WhiteboardNode.configure({ spaceId, onSave: () => onSaveRef.current() }),
       // A ```spreadsheet block, shown as its grid: a window onto a workbook file, or an embedded one (see SpreadsheetWidget).
       SpreadsheetNode.configure({ spaceId, onSave: () => onSaveRef.current() }),
+      // A ```pdf block, shown as an inline PDF viewer (see PdfWidget).
+      PdfNode.configure({ spaceId, compact }),
       // A ```listen block, shown as its recording widget (see ListenWidget).
       ListenNode,
       WidgetRemovalGuard.configure({
@@ -181,19 +215,33 @@ export default function NoteEditor({
         onKeyDown: (event) => slashKeyRef.current(event),
         onPick: (item, range) => slashPickRef.current(item, range),
       }),
+      EditorPlaceholder.configure({ text: () => placeholderRef.current }),
     ],
     // Parsed once: the editor owns the text from here, and NotePage remounts it for another note.
     content: value,
     contentType: "markdown",
     editorProps: {
       attributes: {
-        class: `note-body markdown ${compact ? "min-h-24 px-3 text-[15px]" : "min-h-64 text-[16px]"} leading-relaxed text-text-secondary focus:outline-none`,
+        class: `note-body markdown ${compact ? `note-body-compact ${minHeight} px-3 text-[14px]` : `${minHeight} text-[16px]`} leading-relaxed text-text-secondary focus:outline-none`,
         spellcheck: "true",
+        ...(ariaLabel && { "aria-label": ariaLabel }),
       },
       handleKeyDown: (_view, event) => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
           event.preventDefault();
           onSaveRef.current();
+          return true;
+        }
+        if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && onSubmitRef.current && !slashMenuRef.current) {
+          event.preventDefault();
+          onSubmitRef.current();
+          return true;
+        }
+        if (event.key === "Escape" && onCancelRef.current && !panelRef.current && !slashMenuRef.current) {
+          event.preventDefault();
+          // Not also closing the pane the editor sits in.
+          event.stopPropagation();
+          onCancelRef.current();
           return true;
         }
         return false;
@@ -247,8 +295,13 @@ export default function NoteEditor({
     onCreate: ({ editor }) => {
       const tr = normalizeDoc(editor.state);
       if (tr) editor.view.dispatch(tr.setMeta("addToHistory", false).setMeta("preventUpdate", true));
+      if (autoFocus) editor.commands.focus("end");
     },
   });
+
+  useEffect(() => {
+    onUploadingChangeRef.current?.(uploads > 0);
+  }, [uploads]);
 
   const pasteMarkdownRef = useRef<(markdown: string) => void>(() => {});
   pasteMarkdownRef.current = (markdown: string) => {
@@ -400,6 +453,10 @@ export default function NoteEditor({
     }
     if (item.id === "spreadsheet") {
       editor.chain().focus().deleteRange(range).insertContent({ type: "spreadsheet", attrs: { data: EMPTY_SPREADSHEET_WINDOW_JSON } }).run();
+      return;
+    }
+    if (item.id === "pdf") {
+      editor.chain().focus().deleteRange(range).insertContent({ type: "pdf", attrs: { data: EMPTY_PDF_JSON } }).run();
       return;
     }
     if (item.id === "listen") {
@@ -790,6 +847,42 @@ function BubbleMenuWrapper({ editor }: { editor: Editor }) {
     return () => dom.removeEventListener("click", click);
   }, [editor]);
 
+  /**
+   * Show the linked PDF embedded in the note: in place of its paragraph, if the link is all there is in it (at the top
+   * level), else after the block it sits in, with the link taken out.
+   */
+  function embedPdf() {
+    const href = link.href;
+    if (!href) return;
+    const { state } = editor;
+    const { schema } = state;
+    const range = getMarkRange(state.selection.$from, schema.marks.link);
+    if (!range || !schema.nodes.pdf) return;
+    const name = state.doc.textBetween(range.from, range.to).trim();
+    const block = schema.nodes.pdf.create({ data: JSON.stringify(name ? { src: href, title: name } : { src: href }) });
+    const $from = state.doc.resolve(range.from);
+    const parent = $from.parent;
+    const blockStart = $from.before($from.depth);
+    const blockEnd = $from.after($from.depth);
+    const clean = (text: string) => text.replace(/[\s\u00a0\u200b]+/g, "");
+    const rest = clean(state.doc.textBetween(blockStart + 1, range.from) + state.doc.textBetween(range.to, blockEnd - 1));
+    let others = false;
+    parent.forEach((child) => {
+      if (!child.isText) others = true;
+    });
+    const tr = state.tr;
+    if ($from.depth === 1 && !rest && !others) {
+      tr.replaceWith(blockStart, blockEnd, block);
+    } else {
+      const after = state.doc.textBetween(range.to, Math.min(range.to + 1, state.doc.content.size));
+      const topEnd = $from.after(1);
+      tr.delete(range.from, after === " " ? range.to + 1 : range.to);
+      tr.insert(tr.mapping.map(topEnd), block);
+    }
+    editor.view.dispatch(tr.scrollIntoView());
+    editor.commands.focus();
+  }
+
   /** Delete the whole linked name, and the space inserted after it with the upload. */
   function removeAttachment() {
     editor
@@ -835,6 +928,20 @@ function BubbleMenuWrapper({ editor }: { editor: Editor }) {
         >
           Open
         </a>
+        {link.editable && isAttachmentHref(link.href) && isPdfUrl(link.href) && (
+          <button
+            type="button"
+            title="Embed the PDF in the note"
+            aria-label="Embed PDF"
+            // Keep the editor's selection on the link until the click lands.
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={embedPdf}
+            className="flex items-center gap-1.5 border-l border-border-default px-3 py-2 text-xs font-bold uppercase tracking-wider text-text-secondary hover:bg-surface-hover hover:text-accent focus:outline-none"
+          >
+            <PdfIcon size={12} />
+            Embed
+          </button>
+        )}
         {link.editable && isAttachmentHref(link.href) && (
           <button
             type="button"
@@ -855,6 +962,36 @@ function BubbleMenuWrapper({ editor }: { editor: Editor }) {
     </>
   );
 }
+
+/**
+ * A hint shown in an empty editor (one empty paragraph), as `.is-editor-empty` with its text in `data-placeholder` (see
+ * index.css). `text` is read each time, so it can change without the editor being made again.
+ */
+const EditorPlaceholder = Extension.create<{ text: () => string }>({
+  name: "editorPlaceholder",
+  addOptions() {
+    return { text: () => "" };
+  },
+  addProseMirrorPlugins() {
+    const text = this.options.text;
+    return [
+      new Plugin({
+        key: new PluginKey("editorPlaceholder"),
+        props: {
+          decorations: (state) => {
+            const placeholder = text();
+            const { doc } = state;
+            const first = doc.firstChild;
+            if (!placeholder || doc.childCount !== 1 || !first || first.type.name !== "paragraph" || first.content.size > 0) return null;
+            return DecorationSet.create(doc, [
+              Decoration.node(0, first.nodeSize, { class: "is-editor-empty", "data-placeholder": placeholder }),
+            ]);
+          },
+        },
+      }),
+    ];
+  },
+});
 
 /**
  * Links, allowed to point at local files and folders (`file:///…`, `C:\…`, `\\server\…`; see NoteEditor's config) rather
@@ -1392,8 +1529,9 @@ function Toolbar({
     <div
       role="toolbar"
       aria-label="Formatting"
-      className={`sticky top-0 z-10 flex print:hidden flex-wrap items-center gap-0.5 border-b border-border-default bg-background ${
-        compact ? "rounded-t-md px-1 py-1" : "-mx-2 min-h-11 px-2 py-1.5"
+      // A compact editor's toolbar isn't sticky: several of them share the task panel's scroll and would overlap.
+      className={`flex print:hidden flex-wrap items-center gap-0.5 border-b border-border-default bg-background ${
+        compact ? "rounded-t-md px-1 py-1" : "sticky top-0 z-10 -mx-2 min-h-11 px-2 py-1.5"
       }`}
     >
       <select
@@ -1492,6 +1630,14 @@ function Toolbar({
         onClick={() => chain().insertContent({ type: "spreadsheet", attrs: { data: EMPTY_SPREADSHEET_WINDOW_JSON } }).run()}
       >
         <SpreadsheetIcon />
+      </ToolButton>
+      <ToolButton
+        label="Embed PDF"
+        on={false}
+        disabled={off}
+        onClick={() => chain().insertContent({ type: "pdf", attrs: { data: EMPTY_PDF_JSON } }).run()}
+      >
+        <PdfIcon />
       </ToolButton>
       <ToolButton
         label="Insert listen widget (record and transcribe a meeting)"

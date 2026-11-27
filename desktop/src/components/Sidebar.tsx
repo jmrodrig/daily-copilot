@@ -12,6 +12,7 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 
 import { useVoiceRecording } from "../context/VoiceRecordingContext";
 import { getJson, message, sendJson } from "../lib/api";
+import { notifyChatHistoryUpdated, notifyChatNoteRelocated } from "../lib/chat";
 import { tint } from "../lib/colors";
 import { notePath, openNoteInNewWindow, useSpace } from "../lib/space";
 import { VIEW_TYPES, VIEWS_CHANGED, viewPath, type TaskView, type ViewType } from "../lib/views";
@@ -210,6 +211,9 @@ export default function Sidebar({ onCollapse }: { onCollapse: () => void }) {
     });
     const open = openNote();
     if (open && moved(open) !== open) navigate(notePath(spaceId, moved(open)), { replace: true });
+    // The backend moved the conversations linked to it along; the chat follows too.
+    notifyChatNoteRelocated(spaceId, from, to);
+    notifyChatHistoryUpdated(spaceId);
   }
 
   async function moveItem(path: string, destination: string) {
@@ -259,6 +263,11 @@ export default function Sidebar({ onCollapse }: { onCollapse: () => void }) {
     const deleted = await changeContent(`delete ${itemLabel(item)}`, () =>
       sendJson("DELETE", `/api/content?space_id=${spaceId}&path=${encodeURIComponent(path)}`).then(() => true),
     );
+    if (deleted) {
+      // The backend unlinked it from its conversations; the chat does too.
+      notifyChatNoteRelocated(spaceId, path, null);
+      notifyChatHistoryUpdated(spaceId);
+    }
     const open = openNote();
     if (deleted && open && (open === path || open.startsWith(`${path}/`))) navigate("/");
   }

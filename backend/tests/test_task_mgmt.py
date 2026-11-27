@@ -748,3 +748,37 @@ def test_task_tags_can_be_added_and_removed_and_are_suggested(client):
     assert removed["tags"] == ["client"]
     assert titles(client, tag="client") == ["Tagged"]
     assert titles(client, tag="welding") == []
+
+
+# --- Markdown comments (Phase 19, #10) -----------------------------------------------------------------------
+
+
+def test_markdown_comments_with_media_and_pills_round_trip(client):
+    task = new_task(client, "Rich comments")
+    text = (
+        "**Checked** the hull lines:\n\n"
+        "- [spec.pdf](/api/notes/image/spec.pdf?space_id=1)\n"
+        "- ![sketch](/api/notes/image/sketch.png?space_id=1)\n"
+        '- See [Hull](/note?space=1&path=Yachts%2FC7801%2FHull.md "ref:note") and [docs](https://example.com "ref:url")\n\n'
+        "| a | b |\n| --- | --- |\n| 1 | 2 |"
+    )
+    res = client.post(f"/api/tasks/{task['id']}/comments", json={"text": text, "author": "me"})
+    assert res.status_code == 201, res.text
+    comment = res.json()["comments"][-1]
+    assert comment["text"] == text
+
+    edited = text + "\n\n> Follow-up with ![photo](/api/notes/image/photo.jpg?space_id=1)"
+    res = client.patch(f"/api/tasks/{task['id']}/comments/{comment['id']}", json={"text": edited})
+    assert res.status_code == 200, res.text
+    assert res.json()["comments"][-1]["text"] == edited
+    assert res.json()["comments"][-1]["author"] == "me"
+
+    saved = client.get(f"/api/tasks/{task['id']}").json()
+    assert saved["comments"][-1]["text"] == edited
+
+
+def test_long_markdown_comments_are_allowed_up_to_50k(client):
+    task = new_task(client, "Long comment")
+    long_text = "x" * 50_000
+    assert client.post(f"/api/tasks/{task['id']}/comments", json={"text": long_text}).status_code == 201
+    assert client.post(f"/api/tasks/{task['id']}/comments", json={"text": long_text + "x"}).status_code == 422

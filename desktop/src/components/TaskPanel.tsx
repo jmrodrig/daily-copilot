@@ -4,11 +4,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { getJson, message, sendJson } from "../lib/api";
@@ -40,11 +38,11 @@ import {
   type TaskStatus,
 } from "../lib/tasks";
 import NoteEditor from "./NoteEditor";
+import NoteMarkdown from "./NoteMarkdown";
 import Popover from "./Popover";
 import { postStatusComment, useStatusChangePrompt } from "./StatusChangeDialog";
 import { OptionPill } from "./ColorPicker";
 import { ProjectPicker } from "./ProjectPicker";
-import { fetchUrlTitle, isWebUrl, linkPill, linkSegments, pastedLink, pillMarkdown, StaticPill } from "./referencePill";
 import TagEditor from "./TagEditor";
 import { ME, NEUTRAL_TAG, ProjectTag, Tag } from "./TriageBoard";
 
@@ -966,16 +964,27 @@ function TaskSearch({
 
 // --- Comments ---------------------------------------------------------------------
 
+/** Whether a comment's markdown has anything in it (the editor writes an empty line as `&nbsp;`). */
+function hasMarkdownContent(md: string): boolean {
+  return md.replace(/&nbsp;/g, "").trim().length > 0;
+}
+
 function Comments({ task, onSave }: { task: TaskItem; onSave: (request: () => Promise<unknown>, what: string) => Promise<boolean> }) {
   const [text, setText] = useState("");
   const [posting, setPosting] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  // Counted up as a comment's posted: the editor reads its value only as it mounts, so it's remounted empty.
+  const [composerKey, setComposerKey] = useState(0);
   const base = `/api/tasks/${task.id}/comments`;
+  const canPost = !posting && !uploading && hasMarkdownContent(text);
 
-  async function post(event?: FormEvent) {
-    event?.preventDefault();
-    if (!text.trim() || posting) return;
+  async function post() {
+    if (!canPost) return;
     setPosting(true);
-    if (await onSave(() => sendJson("POST", base, { text, author: ME }), "add the comment")) setText("");
+    if (await onSave(() => sendJson("POST", base, { text, author: ME }), "add the comment")) {
+      setText("");
+      setComposerKey((k) => k + 1);
+    }
     setPosting(false);
   }
 
@@ -988,6 +997,7 @@ function Comments({ task, onSave }: { task: TaskItem; onSave: (request: () => Pr
             <CommentItem
               key={comment.id}
               comment={comment}
+              spaceId={task.space_id}
               onEdit={(next) => onSave(() => sendJson("PATCH", `${base}/${comment.id}`, { text: next }), "edit the comment")}
               onDelete={() => {
                 if (window.confirm("Delete this comment?")) onSave(() => sendJson("DELETE", `${base}/${comment.id}`), "delete the comment");
@@ -996,34 +1006,59 @@ function Comments({ task, onSave }: { task: TaskItem; onSave: (request: () => Pr
           ))}
         </ul>
       )}
-      <form onSubmit={post} className="flex flex-col gap-1.5">
-        <textarea
-          aria-label="New comment"
+      {/* Not a form: the editor's link and task panels are forms of their own, whose submits would post the comment. */}
+      <div className="flex flex-col gap-1.5">
+        <NoteEditor
+          key={`new-${task.id}-${composerKey}`}
+          spaceId={task.space_id}
           value={text}
-          onChange={(e) => setText(e.target.value)}
-          onPaste={(e) => pasteLink(e, setText)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) post();
-          }}
-          rows={2}
+          onChange={setText}
+          onSave={() => void post()}
+          onSubmit={() => void post()}
+          onUploadingChange={setUploading}
+          disabled={posting}
+          compact
+          minHeightClass="min-h-16"
           placeholder="Write a comment… (Ctrl+Enter to post)"
-          className="field resize-y py-2 text-[15px] leading-5"
+          ariaLabel="New comment"
         />
-        <button type="submit" className="btn-primary min-h-8 self-end px-3 text-xs" disabled={posting || !text.trim()}>
+        <button type="button" className="btn-primary min-h-8 self-end px-3 text-xs" disabled={!canPost} onClick={() => void post()}>
           {posting ? "Posting…" : "Comment"}
         </button>
-      </form>
+      </div>
     </div>
   );
 }
 
-function CommentItem({ comment, onEdit, onDelete }: { comment: TaskComment; onEdit: (text: string) => Promise<boolean>; onDelete: () => void }) {
+function CommentItem({
+  comment,
+  spaceId,
+  onEdit,
+  onDelete,
+}: {
+  comment: TaskComment;
+  spaceId: number;
+  onEdit: (text: string) => Promise<boolean>;
+  onDelete: () => void;
+}) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(comment.text);
+  const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  // Counted up as an edit starts, so the editor (which reads its value only as it mounts) loads the comment afresh.
+  const [editKey, setEditKey] = useState(0);
+  const canSave = !saving && !uploading && hasMarkdownContent(draft);
 
   async function commit() {
-    if (!draft.trim()) return;
-    if (draft.trim() === comment.text || (await onEdit(draft))) setEditing(false);
+    if (!canSave) return;
+    if (draft.trim() === comment.text.trim()) {
+      setEditing(false);
+      return;
+    }
+    setSaving(true);
+    const saved = await onEdit(draft);
+    setSaving(false);
+    if (saved) setEditing(false);
   }
 
   return (
@@ -1041,6 +1076,7 @@ function CommentItem({ comment, onEdit, onDelete }: { comment: TaskComment; onEd
               className="hover:text-text-primary"
               onClick={() => {
                 setDraft(comment.text);
+                setEditKey((k) => k + 1);
                 setEditing(true);
               }}
             >
@@ -1054,79 +1090,37 @@ function CommentItem({ comment, onEdit, onDelete }: { comment: TaskComment; onEd
       </div>
       {editing ? (
         <div className="mt-1.5 flex flex-col gap-1.5">
-          <textarea
-            aria-label="Edit comment"
-            autoFocus
+          <NoteEditor
+            key={`edit-${comment.id}-${editKey}`}
+            spaceId={spaceId}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onPaste={(e) => pasteLink(e, setDraft)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) commit();
-              if (e.key === "Escape") setEditing(false);
-            }}
-            rows={Math.max(2, draft.split("\n").length)}
-            className="field resize-y py-1.5 text-[15px] leading-5"
+            onChange={setDraft}
+            onSave={() => void commit()}
+            onSubmit={() => void commit()}
+            onCancel={() => setEditing(false)}
+            onUploadingChange={setUploading}
+            disabled={saving}
+            compact
+            autoFocus
+            minHeightClass="min-h-16"
+            ariaLabel="Edit comment"
           />
           <div className="flex justify-end gap-1.5">
             <button type="button" className="btn min-h-7 px-2.5 text-xs" onClick={() => setEditing(false)}>
               Cancel
             </button>
-            <button type="button" className="btn-primary min-h-7 px-2.5 text-xs" disabled={!draft.trim()} onClick={commit}>
-              Save
+            <button type="button" className="btn-primary min-h-7 px-2.5 text-xs" disabled={!canSave} onClick={() => void commit()}>
+              {saving ? "Saving…" : "Save"}
             </button>
           </div>
         </div>
       ) : (
-        <p className="mt-1 whitespace-pre-wrap break-words text-text-secondary">
-          <CommentText text={comment.text} />
-        </p>
+        <div className="mt-1.5 break-words">
+          <NoteMarkdown content={comment.text} spaceId={spaceId} compact />
+        </div>
       )}
     </li>
   );
-}
-
-/** A comment's text with its links (pills, markdown links and bare URLs) shown as pills. */
-function CommentText({ text }: { text: string }) {
-  return (
-    <>
-      {linkSegments(text).map((segment, i) =>
-        typeof segment === "string" ? segment : <StaticPill key={i} {...segment} />,
-      )}
-    </>
-  );
-}
-
-/**
- * A link pasted into a comment goes in as a pill's markdown: over the selected text, labelled by it, or at the caret,
- * labelled by the link until the web page's title comes back to label it. Anything else pastes as usual.
- */
-function pasteLink(event: ClipboardEvent<HTMLTextAreaElement>, setValue: (value: string) => void) {
-  const href = pastedLink(event.clipboardData.getData("text/plain"));
-  if (!href) return;
-  event.preventDefault();
-  const el = event.currentTarget;
-  const { selectionStart: start, selectionEnd: end, value } = el;
-  const pill = pillMarkdown(linkPill(href, value.slice(start, end)));
-  setValue(value.slice(0, start) + pill + value.slice(end));
-  // After React has put the new value in, the caret goes after the pill.
-  requestAnimationFrame(() => el.setSelectionRange(start + pill.length, start + pill.length));
-  if (start === end && isWebUrl(href)) {
-    void fetchUrlTitle(href).then((title) => {
-      // After the caret above has been placed, so the two don't race.
-      requestAnimationFrame(() => {
-        // Only while the pill is still there as pasted: not once it's been posted, edited or deleted.
-        const at = el.value.indexOf(pill);
-        if (!title || at < 0) return;
-        const titled = pillMarkdown(linkPill(href, title));
-        const { selectionStart: caret, selectionEnd: caretEnd } = el;
-        // The caret stays where it was in the text around the pill.
-        const shift = (pos: number) => (pos >= at + pill.length ? pos + titled.length - pill.length : Math.min(pos, at + titled.length));
-        // Put in at once, so the caret can be put back before anything else is typed.
-        flushSync(() => setValue(el.value.slice(0, at) + titled + el.value.slice(at + pill.length)));
-        if (document.activeElement === el) el.setSelectionRange(shift(caret), shift(caretEnd));
-      });
-    });
-  }
 }
 
 /** The backend stores naive UTC (see `utcnow`): read a time without a zone as UTC. */

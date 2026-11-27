@@ -69,7 +69,8 @@ import { isLocalHref } from "../lib/localFiles";
  *
  * which the editor shows as a live board (`WhiteboardBlock`) and the read-only view as a read-only one; other
  * markdown renderers show the JSON as code. A voice recording's listen widget is a ```listen block the same way
- * (`ListenBlock`), and so is a spreadsheet, a ```spreadsheet block (`SpreadsheetBlock`).
+ * (`ListenBlock`), and so is a spreadsheet, a ```spreadsheet block (`SpreadsheetBlock`), and an embedded PDF, a
+ * ```pdf block (`PdfBlock`).
  */
 
 /** The text column a note's title, properties and body sit in, centered on the page (see `.note-body` in index.css). */
@@ -599,6 +600,61 @@ export const SpreadsheetBlock = Node.create({
     // already; a raw one is only JSON's whitespace.
     const data = String(node.attrs?.data ?? EMPTY_SPREADSHEET_JSON).replace(/\r?\n/g, " ").replace(/`/g, "\\u0060");
     return "```spreadsheet\n" + data + "\n```";
+  },
+});
+
+/** An embedded PDF not yet pointed at a file: it offers to pick or upload one (see PdfWidget). */
+export const EMPTY_PDF_JSON = "{}";
+
+export const PDF_FENCE = /^ {0,3}```pdf[ \t]*\n([\s\S]*?)\n? {0,3}```[ \t]*(?:\n+|$)/;
+
+/**
+ * A PDF shown inline in the note: a block atom holding its JSON in `data`, read from and saved as a ```pdf fenced block
+ * on one line, as a spreadsheet window is:
+ *
+ *   ```pdf
+ *   {"src":"/api/notes/image/<name>.pdf?space_id=1","title":"Spec.pdf","height":640,"width":140}
+ *   ```
+ *
+ * The viewer is a node view, added by the editor (see PdfWidget).
+ */
+export const PdfBlock = Node.create({
+  name: "pdf",
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: false,
+  addAttributes() {
+    return {
+      data: {
+        default: EMPTY_PDF_JSON,
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-pdf") ?? EMPTY_PDF_JSON,
+        renderHTML: (attrs: Record<string, unknown>) => ({ "data-pdf": String(attrs.data ?? EMPTY_PDF_JSON) }),
+      },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "div[data-pdf]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["div", HTMLAttributes];
+  },
+  markdownTokenName: "pdf",
+  markdownTokenizer: {
+    name: "pdf",
+    level: "block",
+    start: (src: string) => src.indexOf("```pdf"),
+    tokenize(src) {
+      const match = PDF_FENCE.exec(src);
+      if (!match) return undefined;
+      return { type: "pdf", raw: match[0], text: match[1].trim() };
+    },
+  },
+  parseMarkdown: (token, h) => h.createNode("pdf", { data: (token.text as string | undefined) || EMPTY_PDF_JSON }),
+  renderMarkdown: (node) => {
+    // On one line, with no backtick in it, so it can't end its fence early.
+    const data = String(node.attrs?.data ?? EMPTY_PDF_JSON).replace(/\r?\n/g, " ").replace(/`/g, "\\u0060");
+    return "```pdf\n" + data + "\n```";
   },
 });
 

@@ -11,7 +11,11 @@ those flags live in the `folder_meta` table (see `models.FolderMeta`).
 
 import json
 import logging
+import os
+import secrets
 import shutil
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -271,6 +275,53 @@ def _tasks_linked_under(db: Session, space_id: int, prefix: str) -> list[Task]:
     return [task for task in tasks if _under(task.note_path, prefix)]
 
 
+CHAT_HISTORY_FILE = "chat_history.json"
+
+
+def _update_chat_history_paths(space_id: int, transform: Callable[[str], str | None]) -> None:
+    """Map the `linkedNotes` of the space's saved conversations through `transform` (None drops a link).
+
+    A conversation whose links change gets a newer `updatedAt`, so clients adopt the server's copy.
+    """
+    history_file = space_dir(space_id) / CHAT_HISTORY_FILE
+    if not history_file.is_file():
+        return
+    try:
+        data = json.loads(history_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    threads = data.get("threads") if isinstance(data, dict) else None
+    if not isinstance(threads, list):
+        return
+    changed = False
+    for thread in threads:
+        if not isinstance(thread, dict) or not isinstance(thread.get("linkedNotes"), list):
+            continue
+        links = thread["linkedNotes"]
+        updated: list[str] = []
+        for path in links:
+            new = transform(path) if isinstance(path, str) else None
+            if new and new.strip() and new not in updated:
+                updated.append(new)
+        if updated != links:
+            thread["linkedNotes"] = updated
+            try:
+                previous = int(thread.get("updatedAt") or 0)
+            except (TypeError, ValueError):
+                previous = 0
+            thread["updatedAt"] = max(int(time.time() * 1000), previous + 1)
+            changed = True
+    if not changed:
+        return
+    tmp_file = history_file.with_name(f"chat_history.{secrets.token_hex(4)}.tmp")
+    try:
+        tmp_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_file, history_file)
+    except OSError:
+        log.warning("Could not update the linked notes in %s", history_file, exc_info=True)
+        tmp_file.unlink(missing_ok=True)
+
+
 def relocate(db: Session, space_id: int, old: str, new: str) -> None:
     """After a note or folder moved from `old` to `new` (relative to content/), move its folder
     metadata (Project / Reference Data flags) and its notes' task links along with it."""
@@ -285,6 +336,7 @@ def relocate(db: Session, space_id: int, old: str, new: str) -> None:
     for task in _tasks_linked_under(db, space_id, old):
         task.note_path = new + task.note_path[len(old):]
     db.commit()
+    _update_chat_history_paths(space_id, lambda p: new + p[len(old):] if _under(p, old) else p)
 
 
 def forget(db: Session, space_id: int, path: str) -> None:
@@ -299,6 +351,7 @@ def forget(db: Session, space_id: int, path: str) -> None:
     for task in _tasks_linked_under(db, space_id, path):
         task.note_path = None
     db.commit()
+    _update_chat_history_paths(space_id, lambda p: None if _under(p, path) else p)
 
 
 def reference_folders(db: Session, space_id: int) -> list[str]:
