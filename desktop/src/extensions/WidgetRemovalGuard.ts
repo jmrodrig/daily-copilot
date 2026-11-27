@@ -10,6 +10,7 @@ import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
 export type WidgetRemoval =
   | { type: "listen"; reason: "listening" | "recorded" | "idle"; id: string }
   | { type: "whiteboard"; id: string }
+  | { type: "illustration"; id: string }
   | { type: "spreadsheet"; id: string }
   | { type: "pdf"; id: string };
 
@@ -36,15 +37,17 @@ function listenData(node: ProseMirrorNode): ListenNodeData | null {
   return data;
 }
 
-/** The listen widgets in `doc` (by id), and where its whiteboards, spreadsheets and embedded PDFs are. */
+/** The listen widgets in `doc` (by id), and where its whiteboards, illustrations, spreadsheets and embedded PDFs are. */
 function widgets(doc: ProseMirrorNode): {
   listens: Map<string, ListenNodeData>;
   whiteboards: number[];
+  illustrations: number[];
   spreadsheets: number[];
   pdfs: number[];
 } {
   const listens = new Map<string, ListenNodeData>();
   const whiteboards: number[] = [];
+  const illustrations: number[] = [];
   const spreadsheets: number[] = [];
   const pdfs: number[] = [];
   doc.descendants((node, pos) => {
@@ -57,6 +60,10 @@ function widgets(doc: ProseMirrorNode): {
       whiteboards.push(pos);
       return false;
     }
+    if (node.type.name === "illustration") {
+      illustrations.push(pos);
+      return false;
+    }
     if (node.type.name === "spreadsheet") {
       spreadsheets.push(pos);
       return false;
@@ -67,17 +74,17 @@ function widgets(doc: ProseMirrorNode): {
     }
     return !node.isTextblock;
   });
-  return { listens, whiteboards, spreadsheets, pdfs };
+  return { listens, whiteboards, illustrations, spreadsheets, pdfs };
 }
 
 /**
  * What removing widgets in `tr` would lose, the worst of it if it takes out several (a recording in progress, then a
- * recorded one, then a whiteboard, then a spreadsheet, then an embedded PDF, then a listen widget yet to record); null if it removes none. `activeWidget` is the
- * id of the listen widget recording or being transcribed, if any.
+ * recorded one, then a whiteboard, then an illustration, then a spreadsheet, then an embedded PDF, then a listen widget
+ * yet to record); null if it removes none. `activeWidget` is the id of the listen widget recording or being transcribed, if any.
  */
 export function widgetRemoval(tr: Transaction, activeWidget: string | null): WidgetRemoval | null {
   const before = widgets(tr.before);
-  if (!before.listens.size && !before.whiteboards.length && !before.spreadsheets.length && !before.pdfs.length) return null;
+  if (!before.listens.size && !before.whiteboards.length && !before.illustrations.length && !before.spreadsheets.length && !before.pdfs.length) return null;
   const after = widgets(tr.doc);
 
   const removed = [...before.listens.values()].filter((data) => !after.listens.has(data.id));
@@ -90,6 +97,11 @@ export function widgetRemoval(tr: Transaction, activeWidget: string | null): Wid
   if (after.whiteboards.length < before.whiteboards.length) {
     const gone = before.whiteboards.find((pos) => tr.mapping.mapResult(pos, 1).deletedAfter) ?? before.whiteboards[0];
     return { type: "whiteboard", id: `whiteboard@${gone}` };
+  }
+  // A technical illustration, likewise.
+  if (after.illustrations.length < before.illustrations.length) {
+    const gone = before.illustrations.find((pos) => tr.mapping.mapResult(pos, 1).deletedAfter) ?? before.illustrations[0];
+    return { type: "illustration", id: `illustration@${gone}` };
   }
   // A spreadsheet, likewise.
   if (after.spreadsheets.length < before.spreadsheets.length) {

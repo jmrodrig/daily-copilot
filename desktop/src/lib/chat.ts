@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
 
+import type { IllustrationScene } from "../illustrations/schema/scene";
+
 /**
  * Events between the Co-pilot chat and the rest of the app, for conversations linked to notes (see CopilotChat and
  * the note page's linked conversations). Each is dispatched on `window` as a CustomEvent; the ones that tell of a
@@ -18,12 +20,26 @@ export const CHAT_START_LINKED = "copilot:chat-start-linked";
 export const CHAT_SET_THREAD_LINK = "copilot:chat-set-thread-link";
 /** A note (or folder) was renamed or moved (`newPath`), or deleted (`newPath` null): conversations follow it. */
 export const CHAT_NOTE_RELOCATED = "copilot:chat-note-relocated";
+/** Stage one or more files + optional prompt text in the chat composer without auto-sending (expanding the drawer). */
+export const CHAT_STAGE_ATTACHMENT = "copilot:chat-stage-attachment";
+/** Auto-send a turn (text + attachments and/or files to upload) directly to the active chat thread (expanding the drawer). */
+export const CHAT_SEND_TURN = "copilot:chat-send-turn";
+/** Insert an illustration block into the currently open editable note. */
+export const ILLUSTRATION_INSERT_NOTE = "copilot:illustration-insert-note";
+/** Pin an illustration scene as a crisp vector floating element on the active editable whiteboard. */
+export const ILLUSTRATION_PIN_WHITEBOARD = "copilot:illustration-pin-whiteboard";
+
+export type StagedChatAttachment = { name: string; url: string; size?: number | null; content_type?: string | null };
 
 export type ChatHistoryUpdatedDetail = { spaceId: number };
 export type ChatOpenThreadDetail = { spaceId: number; threadId: string };
 export type ChatStartLinkedDetail = { spaceId: number; notePath: string };
 export type ChatSetThreadLinkDetail = { spaceId: number; threadId: string; notePath: string; action: "link" | "unlink" };
 export type ChatNoteRelocatedDetail = { spaceId: number; oldPath: string; newPath: string | null };
+export type ChatStageAttachmentDetail = { files: File[]; prompt?: string };
+export type ChatSendTurnDetail = { text: string; attachments?: StagedChatAttachment[]; files?: File[] };
+export type IllustrationInsertNoteDetail = { scene: IllustrationScene; handled?: boolean };
+export type IllustrationPinWhiteboardDetail = { scene: IllustrationScene; handled?: boolean };
 
 type Broadcast =
   | { type: typeof CHAT_HISTORY_UPDATED; detail: ChatHistoryUpdatedDetail }
@@ -96,6 +112,28 @@ export function setChatThreadLink(spaceId: number, threadId: string, notePath: s
 export function notifyChatNoteRelocated(spaceId: number, oldPath: string, newPath: string | null) {
   if (!oldPath || oldPath === newPath) return;
   broadcast({ type: CHAT_NOTE_RELOCATED, detail: { spaceId, oldPath, newPath } });
+}
+
+export function stageChatAttachment(files: File[], prompt?: string) {
+  dispatch<ChatStageAttachmentDetail>(CHAT_STAGE_ATTACHMENT, { files, prompt });
+}
+
+export function sendChatTurn(detail: ChatSendTurnDetail) {
+  dispatch<ChatSendTurnDetail>(CHAT_SEND_TURN, detail);
+}
+
+/** Dispatches `ILLUSTRATION_INSERT_NOTE`; returns true if an open editable note handled it. */
+export function insertIllustrationIntoNote(scene: IllustrationScene): boolean {
+  const detail: IllustrationInsertNoteDetail = { scene, handled: false };
+  dispatch(ILLUSTRATION_INSERT_NOTE, detail);
+  return Boolean(detail.handled);
+}
+
+/** Dispatches `ILLUSTRATION_PIN_WHITEBOARD`; returns true if an open editable whiteboard handled it. */
+export function pinIllustrationToWhiteboard(scene: IllustrationScene): boolean {
+  const detail: IllustrationPinWhiteboardDetail = { scene, handled: false };
+  dispatch(ILLUSTRATION_PIN_WHITEBOARD, detail);
+  return Boolean(detail.handled);
 }
 
 /** Calls `handler` with each `type` event's detail (the latest handler, without resubscribing). */

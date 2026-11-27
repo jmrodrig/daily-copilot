@@ -24,7 +24,9 @@ import {
   CHAT_HISTORY_UPDATED,
   CHAT_NOTE_RELOCATED,
   CHAT_OPEN_THREAD,
+  CHAT_SEND_TURN,
   CHAT_SET_THREAD_LINK,
+  CHAT_STAGE_ATTACHMENT,
   CHAT_START_LINKED,
   normalizeLinkedPath,
   notifyChatHistoryUpdated,
@@ -32,9 +34,13 @@ import {
   useChatEvent,
   type ChatNoteRelocatedDetail,
   type ChatOpenThreadDetail,
+  type ChatSendTurnDetail,
   type ChatSetThreadLinkDetail,
+  type ChatStageAttachmentDetail,
   type ChatStartLinkedDetail,
 } from "../lib/chat";
+import { IllustrationCard } from "../illustrations/overlay/IllustrationCard";
+import { parseIllustrationScene } from "../illustrations/schema/scene";
 import { notifyNoteUpdated } from "../lib/notes";
 import { notePath, useSpace } from "../lib/space";
 import MediaLightbox, { isPdfUrl } from "./MediaLightbox";
@@ -476,16 +482,17 @@ function payoutReply(
 }
 
 /**
- * A reply's markdown, with GFM tables, math (KaTeX) and links to local files that open through the backend. Its
- * wrapper copies with `copyCleanSelection`, so math pastes as math rather than its text twice over.
+ * A reply's markdown, with GFM tables, math (KaTeX), interactive technical illustrations (```illustration blocks),
+ * and links to local files that open through the backend. Its wrapper copies with `copyCleanSelection`, so math
+ * pastes as math rather than its text twice over.
  */
-function ChatMarkdown({ content }: { content: string }) {
+function ChatMarkdown({ content, streaming = false }: { content: string; streaming?: boolean }) {
   return (
     <Markdown
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[rehypeKatex]}
       urlTransform={chatUrlTransform}
-      components={CHAT_MARKDOWN_COMPONENTS}
+      components={streaming ? CHAT_MARKDOWN_STREAMING_COMPONENTS : CHAT_MARKDOWN_COMPONENTS}
     >
       {content}
     </Markdown>
@@ -504,46 +511,107 @@ function chatUrlTransform(url: string): string {
   return isLocalHref(decoded) ? decoded : defaultUrlTransform(url);
 }
 
-const CHAT_MARKDOWN_COMPONENTS: Components = {
-  // A link to a page of the app (a note, a task view) opens in place. The browser won't open a local path from a web
-  // page, so a link to one opens through the backend.
-  a: ({ node: _node, ref: _ref, ...props }) => {
-    const href = props.href;
-    if (href && /^\/(?!\/|api\/)/.test(href)) {
-      const { href: _href, ...rest } = props;
-      return <Link {...rest} to={href} />;
-    }
-    if (!isLocalHref(href)) return <a {...props} target="_blank" rel="noopener noreferrer" />;
+function ChatIllustrationBlock({ raw, streaming }: { raw: string; streaming: boolean }) {
+  const parsed = useMemo(() => parseIllustrationScene(raw), [raw]);
+  const [showRaw, setShowRaw] = useState(false);
+
+  if (parsed.ok) {
+    return <IllustrationCard scene={parsed.scene} compact />;
+  }
+  if (streaming) {
     return (
-      <a
-        {...props}
-        title={href}
-        onClick={(e) => {
-          e.preventDefault();
-          void openLocalFile(href);
-        }}
-      />
+      <div
+        data-testid="illustration-streaming-draft"
+        className="my-2 flex items-center gap-2.5 rounded-xl border border-accent/40 bg-surface-panel px-3 py-2.5 text-xs text-text-secondary"
+      >
+        <SpinnerIcon className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+        <div className="min-w-0 flex-1">
+          <div className="font-medium text-text-primary">Drafting technical illustration…</div>
+          <div className="font-mono text-[10px] text-text-muted">{raw.length} chars received</div>
+        </div>
+      </div>
     );
-  },
-  // Agents cite files as inline code (`\server\share\…`, `Y:\…`): such a span opens the file too.
-  code: ({ node: _node, ref: _ref, ...props }) => {
-    const text = typeof props.children === "string" ? props.children.trim() : "";
-    if (/language-/.test(props.className ?? "") || text.includes("\n") || !isLocalHref(text)) return <code {...props} />;
-    return (
-      <code
-        {...props}
-        role="link"
-        tabIndex={0}
-        title={`Open ${text}`}
-        className="cursor-pointer hover:border-accent hover:text-accent"
-        onClick={() => void openLocalFile(text)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") void openLocalFile(text);
-        }}
-      />
-    );
-  },
-};
+  }
+  return (
+    <div
+      data-testid="illustration-invalid-fallback"
+      className="my-2 rounded-xl border border-border-strong bg-surface-panel p-2.5 text-xs"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold text-accent-soft">Could not render illustration</span>
+        <button
+          type="button"
+          onClick={() => setShowRaw((v) => !v)}
+          className="rounded border border-border-default px-2 py-0.5 text-[11px] text-text-secondary hover:bg-surface-hover hover:text-text-primary"
+        >
+          {showRaw ? "Hide raw JSON" : "Show raw JSON"}
+        </button>
+      </div>
+      <p className="mt-1 text-[11px] text-text-muted">{parsed.error}</p>
+      {showRaw && (
+        <pre className="mt-2 max-h-52 overflow-auto rounded border border-border-default bg-background p-2 font-mono text-[11px] text-text-secondary">
+          {raw}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function makeChatMarkdownComponents(streaming: boolean): Components {
+  return {
+    pre: ({ node, ...props }) => {
+      const code = node?.children[0];
+      const classes = code?.type === "element" && code.tagName === "code" ? code.properties.className : null;
+      const isIllustration = code?.type === "element" && Array.isArray(classes) && classes.includes("language-illustration");
+      if (isIllustration && code?.type === "element") {
+        const raw = code.children.map((child) => (child.type === "text" ? child.value : "")).join("").trim();
+        return <ChatIllustrationBlock raw={raw} streaming={streaming} />;
+      }
+      return <pre {...props} />;
+    },
+    // A link to a page of the app (a note, a task view) opens in place. The browser won't open a local path from a web
+    // page, so a link to one opens through the backend.
+    a: ({ node: _node, ref: _ref, ...props }) => {
+      const href = props.href;
+      if (href && /^\/(?!\/|api\/)/.test(href)) {
+        const { href: _href, ...rest } = props;
+        return <Link {...rest} to={href} />;
+      }
+      if (!isLocalHref(href)) return <a {...props} target="_blank" rel="noopener noreferrer" />;
+      return (
+        <a
+          {...props}
+          title={href}
+          onClick={(e) => {
+            e.preventDefault();
+            void openLocalFile(href);
+          }}
+        />
+      );
+    },
+    // Agents cite files as inline code (`\server\share\…`, `Y:\…`): such a span opens the file too.
+    code: ({ node: _node, ref: _ref, ...props }) => {
+      const text = typeof props.children === "string" ? props.children.trim() : "";
+      if (/language-/.test(props.className ?? "") || text.includes("\n") || !isLocalHref(text)) return <code {...props} />;
+      return (
+        <code
+          {...props}
+          role="link"
+          tabIndex={0}
+          title={`Open ${text}`}
+          className="cursor-pointer hover:border-accent hover:text-accent"
+          onClick={() => void openLocalFile(text)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void openLocalFile(text);
+          }}
+        />
+      );
+    },
+  };
+}
+
+const CHAT_MARKDOWN_COMPONENTS: Components = makeChatMarkdownComponents(false);
+const CHAT_MARKDOWN_STREAMING_COMPONENTS: Components = makeChatMarkdownComponents(true);
 
 const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
@@ -1130,6 +1198,40 @@ export default function CopilotChat({
     if (remote && target === spaceId && !sendingRef.current) void pullRemoteHistory(spaceId);
   });
 
+  // Whiteboard "Refine with Co-pilot": stage rasterized sketch + prompt in the composer so the user can add dimensions before sending.
+  useChatEvent<ChatStageAttachmentDetail>(CHAT_STAGE_ATTACHMENT, ({ files, prompt }) => {
+    if (files?.length) void attachFiles(files);
+    if (typeof prompt === "string" && prompt) {
+      setInput(prompt);
+      setMenuDismissed(true);
+      setTimeout(() => {
+        const el = inputRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(prompt.length, prompt.length);
+        }
+      });
+    }
+  });
+
+  // Illustration "Markup & Revise": auto-send composited PNG + world coordinates directly to the active thread.
+  useChatEvent<ChatSendTurnDetail>(CHAT_SEND_TURN, ({ text, attachments: preUploaded = [], files = [] }) => {
+    if (sendingRef.current) return;
+    void (async () => {
+      const uploaded: ChatAttachment[] = [...preUploaded];
+      for (const file of files) {
+        try {
+          const { url } = await uploadFile(spaceId, file);
+          uploaded.push({ name: file.name, url, size: file.size, content_type: file.type || null });
+        } catch (err) {
+          setAttachError(`Could not attach ${file.name} (${message(err)}).`);
+          return;
+        }
+      }
+      await sendTurn(text, uploaded, { clearComposer: false });
+    })();
+  });
+
   // The space's notes, for linking the conversation to one: loaded as the popover opens.
   useEffect(() => {
     if (!linkMenu) return;
@@ -1189,18 +1291,22 @@ export default function CopilotChat({
     link.click();
   }
 
-  async function send() {
-    const text = input.trim();
-    const attachments = pendingAttachments;
-    if ((!text && !attachments.length) || sending || uploading.length) return;
+  async function sendTurn(rawText: string, rawAttachments: ChatAttachment[], { clearComposer = true }: { clearComposer?: boolean } = {}) {
+    const text = rawText.trim();
+    const attachments = rawAttachments;
+    if ((!text && !attachments.length) || sendingRef.current) return;
     const question: Entry = { role: "user", content: text, prompt: usedPrompt(text), context: context.hint, attachments };
-    const next: Entry[] = [...entries, question];
-    const threadId = activeThread?.id ?? startThread(next, pendingLinkedNotes);
-    if (activeThread) updateThread(threadId, () => next);
-    setInput("");
-    setPendingAttachments([]);
-    setAttachError(null);
-    setMenuDismissed(false);
+    const currentEntries = historyRef.current.threads.find((t) => t.id === historyRef.current.activeId)?.entries ?? NO_ENTRIES;
+    const currentActiveId = historyRef.current.activeId;
+    const next: Entry[] = [...currentEntries, question];
+    const threadId = currentActiveId ?? startThread(next, pendingLinkedNotes);
+    if (currentActiveId) updateThread(threadId, () => next);
+    if (clearComposer) {
+      setInput("");
+      setPendingAttachments([]);
+      setAttachError(null);
+      setMenuDismissed(false);
+    }
     setError(null);
     setSending(true);
     setLiveProgress(NO_PROGRESS);
@@ -1299,9 +1405,11 @@ export default function CopilotChat({
         return;
       }
       // Put the question back so it can be retried without two user turns in a row (a new chat's thread goes away).
-      updateThread(threadId, () => entries);
-      setInput(text);
-      setPendingAttachments(attachments);
+      updateThread(threadId, () => currentEntries);
+      if (clearComposer) {
+        setInput(text);
+        setPendingAttachments(attachments);
+      }
       setError(message(err));
     } finally {
       stopPayoutRef.current = null;
@@ -1309,6 +1417,11 @@ export default function CopilotChat({
       setLiveProgress(null);
       if (abortControllerRef.current === controller) abortControllerRef.current = null;
     }
+  }
+
+  function send() {
+    if (uploading.length) return;
+    void sendTurn(input, pendingAttachments, { clearComposer: true });
   }
 
   function stop() {
@@ -2380,7 +2493,7 @@ function LiveActivityCard({ progress, onStop }: { progress: LiveProgress; onStop
       )}
       {preview ? (
         <div className="markdown border-t border-border-default pt-2" onCopy={copyCleanSelection}>
-          <ChatMarkdown content={preview} />
+          <ChatMarkdown content={preview} streaming={phase !== "finished"} />
           {phase === "answering" && (
             <span className="inline-block text-accent animate-pulse ml-0.5 select-none" aria-hidden="true">
               ●

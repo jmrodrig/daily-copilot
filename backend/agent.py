@@ -40,6 +40,7 @@ every change in `history`. In `ask_first` mode the file layer refuses the write 
 approve (see `POST /api/notes/apply-edit`).
 """
 
+import base64
 import functools
 import glob
 import json
@@ -197,6 +198,38 @@ of one in a spreadsheet window: a fenced block of one line of JSON, \
 - You can search the live internet with `search_web` and read web pages with `fetch_web_page` for online technical \
 research: standards, classification rules, vendor and product data, papers and publications. Search first, then \
 read the most relevant pages. Cite the URLs you relied on.
+- Technical Illustrations (SVG SceneSpec): when asked to illustrate a concept or part, to refine a whiteboard sketch, \
+or to revise a drawing from hand-drawn markup, answer with a fenced ```illustration block holding one \
+`IllustrationScene` as strict JSON (double quotes, no comments, no trailing commas); the app renders it as an \
+interactive engineering SVG. A short explanation may go around the block.
+  - World coordinates: right-handed Cartesian, `+X` right and `+Y` up, in the scene's physical `units`. A point is \
+`[x, y]`; angles are degrees counter-clockwise from `+X`.
+  - Scene: `id`, `title` (required); `subtitle`; `units` ("mm" | "cm" | "m" | "in" | "ft" | ""); `aspect` \
+("isotropic" for true-scale parts, "free" for plots/schematics); `grid` (bool); `bounds` \
+{{"x": [min, max], "y": [min, max]}} (optional, computed from the content if left out); `exaggeration` \
+{{"defaultFactor", "pivot": [x, y], "label"}} for deflections and other small displacements.
+  - `datums`: {{"id", "orientation": "horizontal" | "vertical", "value", "label", "style": "dashed" | "centerline" | \
+"solid", "fillBelow": {{"color", "opacityTop", "opacityBottom"}}}} (e.g. a waterline with water below).
+  - `shapes` (required), each with "id", "kind", "role" ("reference" | "primary" | "section" | "envelope" | "hidden" | \
+"construction") and optional "hatch" ("none" | "steel" | "aluminum" | "composite" | "timber" | "concrete" | \
+"fluid"), "stroke", "fill", "label", "tooltip". By kind: "polygon" | "polyline" | "spline" take "points" \
+(and optional "exaggeratedPoints", same count, the deformed shape); "rect" takes "x", "y" (lower-left), "width", \
+"height", "rx"; "circle" takes "cx", "cy", "r"; "arc" takes "cx", "cy", "r", "startAngle", "endAngle" (no hatch).
+  - `markers`: {{"id", "glyph": "cg" | "cb" | "cf" | "pin" | "roller" | "fixed" | "pivot" | "dot" | "section-cut" | \
+"weld", "at": [x, y], "angle", "label", "anchor": "auto" | "top" | "bottom" | "left" | "right", "priority", "meta": \
+{{key: string or number}}}}.
+  - `vectors`: {{"id", "origin": [x, y], "delta": [dx, dy] (direction and length in world units), "role": "force" | \
+"reaction" | "velocity" | "moment", "label", "radius" and "ccw" (moments), "distributed": {{"toOrigin": [x, y], \
+"toDelta": [dx, dy], "count"}} (a distributed load from origin/delta to toOrigin/toDelta)}}.
+  - `dimensions`: {{"id", "kind": "linear" | "aligned" | "angular" | "radius" | "diameter", "from": [x, y], \
+"to": [x, y], "center": [x, y] (angular, radius, diameter), "offsetPx", "label" (required, e.g. "4000 mm")}}.
+  - `annotations`: {{"id", "at": [x, y], "text", "anchor", "leader" (bool)}}; `readouts`: {{"label", "value", \
+"tone": "neutral" | "accent" | "info" | "warn"}} for key results (reactions, max moment, displacement).
+  - Use real dimensions from the user, the notes or the sketch; ids must be unique within their list.
+  - Revisions: when the user sends markup on an earlier illustration (a marked-up image, redlines, and comments \
+pinned at world coordinates), start from the previous ```illustration JSON in the conversation, keep its `id` and \
+all geometry the markup does not change, apply each redline and pinned comment at its coordinates, and send the \
+full revised scene.
 {write_rules}{context}"""
 
 _WRITE_RULES = {
@@ -1032,6 +1065,8 @@ email to the chat (its text then comes with the message) or to run `python scrip
 workbooks (`.xlsx`, `.xlsm`) are binary too: ask the user to attach them or to run \
 `python scripts/read_spreadsheet.py <path> [--sheet NAME] [--search TEXT]`.
 - A spreadsheet attached to a note (`/api/notes/image/<name>`) is the file `{notes_dir}/.assets/<name>`. `edit_spreadsheet` isn't available here: to change a spreadsheet, tell the user which cells to change and to what.
+- Attached images (sketches, whiteboard snapshots, marked-up drawings, photos): always open the file at the \
+attachment's `local path` with Read and look at it before you answer or redraw it.
 - Online research (instead of `search_web`, `fetch_web_page`): WebSearch and WebFetch. Cite the URLs you relied on.
 - The space's open tasks are listed below (instead of `list_tasks`)."""
 
@@ -1046,6 +1081,8 @@ can't parse them: ask the user to attach the email to the chat (its text then co
 `python scripts/read_msg.py <path>`. Excel workbooks (`.xlsx`, `.xlsm`) are binary too: ask the user to attach \
 them or to run `python scripts/read_spreadsheet.py <path> [--sheet NAME] [--search TEXT]`.
 - A spreadsheet attached to a note (`/api/notes/image/<name>`) is the file `{notes_dir}/.assets/<name>`. `edit_spreadsheet` isn't available here: to change a spreadsheet, tell the user which cells to change and to what.
+- Attached images (sketches, whiteboard snapshots, marked-up drawings, photos): always open the file at the \
+attachment's `local path` with read_file and look at it before you answer or redraw it.
 - Online research (instead of `search_web`, `fetch_web_page`): google_web_search and web_fetch. Cite the URLs you \
 relied on.
 - The space's open tasks are listed below (instead of `list_tasks`).
@@ -1085,17 +1122,35 @@ _FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re
 
 _ASSET_URL = re.compile(r"/api/notes/image/([^/?#]+)")
 
+IMAGE_ATTACHMENT_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+_IMAGE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+MAX_IMAGE_ATTACHMENT_BYTES = 15 * 1024 * 1024
+
+
+def _resolve_attachment_path(attachment: ChatAttachment, root: Path) -> Path | None:
+    """The file on disk of a chat attachment, a stored asset of this space; None for a URL that isn't an asset URL,
+    a malformed asset name (`asset_path` rejects anything that could traverse out of `.assets/`) or a missing file."""
+    match = _ASSET_URL.search(attachment.url)
+    if match is None:
+        return None
+    try:
+        return file_layer.asset_path(match.group(1), notes_dir=root).resolve()
+    except (file_layer.NotePathError, FileNotFoundError):
+        return None
+
 
 def _attachment_block(attachment: ChatAttachment, root: Path) -> str:
     """How a file attached to a chat message reaches the model: its name, size and path on disk, and the text of a
     text file, PDF or Outlook email (truncated like `read_local_file`'s)."""
     size = f"{attachment.size} bytes" if attachment.size is not None else "unknown"
-    match = _ASSET_URL.search(attachment.url)
-    try:
-        if match is None:
-            raise FileNotFoundError(attachment.url)
-        path = file_layer.asset_path(match.group(1), notes_dir=root).resolve()
-    except (file_layer.NotePathError, FileNotFoundError):
+    path = _resolve_attachment_path(attachment, root)
+    if path is None:
         return f'[Attached file: "{attachment.name}" (size: {size}; not found in this space\'s files)]'
     header = f'[Attached file: "{attachment.name}" (size: {size}, local path: {path})]'
     if path.suffix.lower() not in {*local_files.TEXT_SUFFIXES, *local_files.SPREADSHEET_SUFFIXES, ".pdf", ".msg"}:
@@ -1111,6 +1166,32 @@ def _message_text(message: ChatMessage, root: Path) -> str:
     """A chat message's text, followed by its attachments (see `_attachment_block`)."""
     blocks = [_attachment_block(a, root) for a in message.attachments]
     return "\n\n".join([message.content, *blocks]) if blocks else message.content
+
+
+def _image_part(attachment: ChatAttachment, root: Path) -> dict[str, Any] | None:
+    """An attached image as an OpenAI-style `image_url` content part (a base64 data URL); None unless it is a
+    readable image stored in this space and no larger than `MAX_IMAGE_ATTACHMENT_BYTES`."""
+    path = _resolve_attachment_path(attachment, root)
+    if path is None or path.suffix.lower() not in IMAGE_ATTACHMENT_SUFFIXES:
+        return None
+    try:
+        if path.stat().st_size > MAX_IMAGE_ATTACHMENT_BYTES:
+            return None
+        data = path.read_bytes()
+    except OSError:
+        return None
+    encoded = base64.b64encode(data).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": f"data:{_IMAGE_MIME_TYPES[path.suffix.lower()]};base64,{encoded}"}}
+
+
+def _litellm_message_content(message: ChatMessage, root: Path) -> str | list[dict[str, Any]]:
+    """A chat message's content for LiteLLM: its text (see `_message_text`) and, so a vision model sees them, its
+    attached images as `image_url` parts. Plain text when it has no images."""
+    text = _message_text(message, root)
+    images = [part for a in message.attachments if (part := _image_part(a, root)) is not None]
+    if not images:
+        return text
+    return [{"type": "text", "text": text}, *images]
 
 
 def _cli_prompt(
@@ -1814,7 +1895,7 @@ def _litellm_turn(
     )
     history: list[Any] = [{"role": "system", "content": system}]
     turn, summaries = _Turn(mode, space_id), []
-    history += [{"role": m.role.value, "content": _message_text(m, turn.root)} for m in messages]
+    history += [{"role": m.role.value, "content": _litellm_message_content(m, turn.root)} for m in messages]
     chosen_model = chat_model_id(model, settings)
 
     for round_ in range(MAX_TOOL_ROUNDS + 1):

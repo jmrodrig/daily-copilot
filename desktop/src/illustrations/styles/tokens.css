@@ -1,0 +1,145 @@
+/* Technical Engineering Illustration Tokens — synced with Daily Co-Pilot brand.css (--dc-*) */
+
+:root,
+[data-theme="light"],
+[data-eng-theme="light"] {
+  --eng-bg: #ffffff;
+  --eng-stage: #f8fafb;
+  --eng-grid: rgba(16, 24, 32, 0.065);
+  --eng-grid-major: rgba(16, 24, 32, 0.14);
+  --eng-primary: #101820;
+  --eng-primary-fill: rgba(16, 24, 32, 0.09);
+  --eng-ref: #6f7b84;
+  --eng-datum: #1d6fd1;
+  --eng-amber: #b07a1a;
+  --eng-teal: #0f8c6d;
+  --eng-violet: #6d4cd4;
+  --eng-blue: #1d6fd1;
+  --eng-red: #d13838;
+  --eng-text: #101820;
+  --eng-muted: #4b5762;
+  --eng-halo: #f8fafb;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --eng-bg: #131b21;
+    --eng-stage: #0c1216;
+    --eng-grid: rgba(108, 182, 234, 0.075);
+    --eng-grid-major: rgba(108, 182, 234, 0.17);
+    --eng-primary: #e8eef1;
+    --eng-primary-fill: rgba(232, 238, 241, 0.09);
+    --eng-ref: #7c8c97;
+    --eng-datum: #6cb6ea;
+    --eng-amber: #f2b544;
+    --eng-teal: #56c8a8;
+    --eng-violet: #b7a3f2;
+    --eng-blue: #6cb6ea;
+    --eng-red: #ef6461;
+    --eng-text: #e8eef1;
+    --eng-muted: #97a5ae;
+    --eng-halo: #0c1216;
+  }
+}
+
+[data-theme="dark"] {
+  --eng-bg: #131b21;
+  --eng-stage: #0c1216;
+  --eng-grid: rgba(108, 182, 234, 0.075);
+  --eng-grid-major: rgba(108, 182, 234, 0.17);
+  --eng-primary: #e8eef1;
+  --eng-primary-fill: rgba(232, 238, 241, 0.09);
+  --eng-ref: #7c8c97;
+  --eng-datum: #6cb6ea;
+  --eng-amber: #f2b544;
+  --eng-teal: #56c8a8;
+  --eng-violet: #b7a3f2;
+  --eng-blue: #6cb6ea;
+  --eng-red: #ef6461;
+  --eng-text: #e8eef1;
+  --eng-muted: #97a5ae;
+  --eng-halo: #0c1216;
+}
+
+/* Explicit print/light override inside any theme */
+[data-eng-theme="light"] {
+  --eng-bg: #ffffff;
+  --eng-stage: #ffffff;
+  --eng-grid: rgba(16, 24, 32, 0.07);
+  --eng-grid-major: rgba(16, 24, 32, 0.15);
+  --eng-primary: #101820;
+  --eng-primary-fill: rgba(16, 24, 32, 0.08);
+  --eng-ref: #6f7b84;
+  --eng-datum: #1d6fd1;
+  --eng-amber: #b07a1a;
+  --eng-teal: #0f8c6d;
+  --eng-violet: #6d4cd4;
+  --eng-blue: #1d6fd1;
+  --eng-red: #d13838;
+  --eng-text: #101820;
+  --eng-muted: #4b5762;
+  --eng-halo: #ffffff;
+}
+
+.eng-mono {
+  font-family: var(--dc-font-mono, "IBM Plex Mono", ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.eng-label {
+  font-family: var(--dc-font-mono, "IBM Plex Mono", ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 500;
+  fill: var(--eng-text);
+  paint-order: stroke fill;
+  stroke: var(--eng-halo);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  user-select: none;
+}
+
+.eng-label-muted {
+  fill: var(--eng-muted);
+  font-weight: 400;
+}
+
+.eng-label-dim {
+  fill: var(--eng-teal);
+  font-weight: 600;
+}
+
+.eng-label-datum {
+  fill: var(--eng-datum);
+  font-weight: 600;
+}
+
+.eng-stage-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background-color: var(--eng-stage);
+}
+
+@media print {
+  .eng-illustration-card {
+    --eng-bg: #ffffff !important;
+    --eng-stage: #ffffff !important;
+    --eng-grid: rgba(16, 24, 32, 0.07) !important;
+    --eng-grid-major: rgba(16, 24, 32, 0.15) !important;
+    --eng-primary: #101820 !important;
+    --eng-primary-fill: rgba(16, 24, 32, 0.08) !important;
+    --eng-ref: #6f7b84 !important;
+    --eng-datum: #1d6fd1 !important;
+    --eng-amber: #b07a1a !important;
+    --eng-teal: #0f8c6d !important;
+    --eng-violet: #6d4cd4 !important;
+    --eng-blue: #1d6fd1 !important;
+    --eng-red: #d13838 !important;
+    --eng-text: #101820 !important;
+    --eng-muted: #4b5762 !important;
+    --eng-halo: #ffffff !important;
+    break-inside: avoid;
+  }
+}

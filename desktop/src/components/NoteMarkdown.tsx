@@ -11,6 +11,7 @@ import "katex/dist/katex.min.css";
 import { isLocalHref, openLocalFile } from "../lib/localFiles";
 import { notePath, useSpace } from "../lib/space";
 import { taskIdFromHref, useTaskPanel } from "../lib/tasks";
+import { IllustrationBlockView } from "./IllustrationWidget";
 import ListenWidget from "./ListenWidget";
 import MediaLightbox, { ExpandButton, isPdfUrl, MarkupOverlay } from "./MediaLightbox";
 import { NOTE_HTML_SCHEMA, copyCleanSelection, layoutMedia, liftCellColors } from "./noteFormatting";
@@ -153,6 +154,7 @@ function notePre(interactive: boolean): Components["pre"] {
     if (fence("spreadsheet")) return <SpreadsheetBlockView value={text()} editable={false} />;
     if (fence("pdf")) return <ReadOnlyPdf value={text()} />;
     if (fence("listen")) return <ListenWidget value={text()} interactive={interactive} />;
+    if (fence("illustration")) return <IllustrationBlockView value={text()} editable={false} />;
     return <pre {...props} />;
   };
 }

@@ -3,6 +3,7 @@ import { PluginKey } from "@tiptap/pm/state";
 import Suggestion, { type SuggestionProps } from "@tiptap/suggestion";
 import { useEffect, useState, type MutableRefObject } from "react";
 
+import { IllustrationIcon } from "./IllustrationWidget";
 import { MicIcon } from "./ListenWidget";
 import { WhiteboardIcon } from "./markupUi";
 import { PdfIcon } from "./PdfWidget";
@@ -10,14 +11,14 @@ import { SpreadsheetIcon } from "./SpreadsheetWidget";
 import { PillIcon, type RefKind } from "./referencePill";
 
 /**
- * What `/` offers: insert a new task, a link to a task, a note or a web page, a whiteboard, a spreadsheet, an embedded
- * PDF, or a listen widget.
+ * What `/` offers: insert a new task, a link to a task, a note or a web page, a whiteboard, a technical illustration,
+ * a spreadsheet, an embedded PDF, or a listen widget.
  */
 export type SlashItem = {
-  id: "task" | "link" | "whiteboard" | "spreadsheet" | "pdf" | "listen";
+  id: "task" | "link" | "whiteboard" | "illustration" | "spreadsheet" | "pdf" | "listen";
   title: string;
   description: string;
-  icon: RefKind | "whiteboard" | "spreadsheet" | "pdf" | "listen";
+  icon: RefKind | "whiteboard" | "illustration" | "spreadsheet" | "pdf" | "listen";
   keywords: string[];
 };
 
@@ -25,6 +26,13 @@ const SLASH_ITEMS: SlashItem[] = [
   { id: "task", title: "Task", description: "Create a task and insert it here", icon: "task", keywords: ["todo", "action"] },
   { id: "link", title: "Link", description: "Link a task, a note or a URL", icon: "url", keywords: ["note", "url", "page", "reference"] },
   { id: "whiteboard", title: "Whiteboard", description: "Draw, and pin images and PDFs", icon: "whiteboard", keywords: ["draw", "canvas", "sketch", "diagram", "board"] },
+  {
+    id: "illustration",
+    title: "Illustration",
+    description: "Interactive technical engineering SVG diagram",
+    icon: "illustration",
+    keywords: ["svg", "schematic", "cad", "diagram", "drawing", "beam", "figure", "technical"],
+  },
   { id: "spreadsheet", title: "Spreadsheet", description: "A grid of cells with formulas, or an Excel import", icon: "spreadsheet", keywords: ["excel", "xlsx", "csv", "sheet", "table", "grid", "formula", "calc"] },
   { id: "pdf", title: "PDF", description: "Embed a PDF directly in the note", icon: "pdf", keywords: ["pdf", "document", "embed", "viewer"] },
   { id: "listen", title: "Listen", description: "Record and transcribe a meeting or call", icon: "listen", keywords: ["record", "voice", "audio", "meeting", "transcribe", "mic", "call"] },
@@ -131,6 +139,8 @@ export function SlashMenu({ menu, keyHandler }: { menu: SlashMenuState; keyHandl
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-border-default text-accent-soft">
             {item.icon === "whiteboard" ? (
               <WhiteboardIcon size={15} />
+            ) : item.icon === "illustration" ? (
+              <IllustrationIcon size={15} />
             ) : item.icon === "spreadsheet" ? (
               <SpreadsheetIcon size={15} />
             ) : item.icon === "pdf" ? (

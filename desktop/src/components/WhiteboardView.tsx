@@ -12,6 +12,15 @@ import {
 } from "react";
 
 import { message, uploadFile } from "../lib/api";
+import {
+  ILLUSTRATION_PIN_WHITEBOARD,
+  stageChatAttachment,
+  useChatEvent,
+  type IllustrationPinWhiteboardDetail,
+} from "../lib/chat";
+import { IllustrationCard } from "../illustrations/overlay/IllustrationCard";
+import type { IllustrationScene } from "../illustrations/schema/scene";
+import { IllustrationStage } from "../illustrations/svg/IllustrationStage";
 import MediaLightbox from "./MediaLightbox";
 import Popover from "./Popover";
 import {
@@ -61,6 +70,7 @@ import {
   acquirePdf,
   normalizeZ,
   parseWhiteboard,
+  renderWhiteboardSnapshot,
   restack,
   serializeWhiteboard,
   type FloatingElement,
@@ -253,6 +263,7 @@ export default function WhiteboardView({
   const [newComment, setNewComment] = useState<Comment | null>(null);
 
   const [uploads, setUploads] = useState(0);
+  const [refining, setRefining] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dropping, setDropping] = useState(false);
   // The floating element opened in the lightbox.
@@ -667,6 +678,60 @@ export default function WhiteboardView({
   function restackSelected(move: "forward" | "backward" | "front" | "back") {
     const ids = new Set(pickedElements.map((e) => e.id));
     if (ids.size) setElements((all) => restack(all, ids, move));
+  }
+
+  /** Pin an illustration scene from Co-Pilot onto the board as a crisp vector floating element. */
+  useChatEvent<IllustrationPinWhiteboardDetail>(ILLUSTRATION_PIN_WHITEBOARD, (detail) => {
+    if (!editable || detail.handled) return;
+    detail.handled = true;
+    const center = stageCenter();
+    const v = viewRef.current;
+    const { width, height } = stageSizeRef.current;
+    const baseW = 540;
+    const baseH = 340;
+    const scale =
+      width > 0 && height > 0
+        ? Math.min(1 / v.zoom, (width * INSERT_FIT) / v.zoom / baseW, (height * INSERT_FIT) / v.zoom / baseH)
+        : 1;
+    const w = Math.max(220, baseW * scale);
+    const h = Math.max(150, baseH * scale);
+    const element: FloatingElement = {
+      id: newId(),
+      kind: "illustration",
+      scene: detail.scene,
+      x: center.x - w / 2,
+      y: center.y - h / 2,
+      w,
+      h,
+      z: 0,
+    };
+    setDoc((d) => ({ ...d, elements: normalizeZ([...d.elements, { ...element, z: d.elements.length }]) }));
+    setTool("select");
+    setSelected(new Set());
+    setSelectedElements(new Set([element.id]));
+  });
+
+  /** Rasterize the board (or current selection) and stage it in the Co-Pilot chat composer for optional notes/dimensions. */
+  async function refineWithCopilot(onlySelection: boolean) {
+    if (refining) return;
+    commitText();
+    setRefining(true);
+    setError(null);
+    try {
+      const file = await renderWhiteboardSnapshot(doc, {
+        selection: onlySelection ? { strokes: selection, elements: pickedElements } : undefined,
+        stageEl: stageRef.current,
+        filename: "whiteboard-sketch.png",
+      });
+      stageChatAttachment(
+        [file],
+        "Refine this whiteboard sketch into a clean, dimensioned technical illustration (```illustration block). Add or adjust dimensions/notes below if needed:\n",
+      );
+    } catch (err) {
+      setError(`Could not capture whiteboard sketch (${message(err)}).`);
+    } finally {
+      setRefining(false);
+    }
   }
 
   // ---- Drawing ----
@@ -1092,6 +1157,18 @@ export default function WhiteboardView({
           <Segment on={doc.grid} label="Grid (G)" onClick={toggleGrid}>
             <ToolIcon path="M2.5 2.5h11v11h-11z M6.2 2.5v11 M9.8 2.5v11 M2.5 6.2h11 M2.5 9.8h11" />
           </Segment>
+          <ToolbarDivider />
+          <Segment
+            on={false}
+            label="Refine with Co-pilot"
+            disabled={isEmpty || refining}
+            onClick={() => void refineWithCopilot(false)}
+          >
+            <span className="flex items-center gap-1.5 text-accent-soft">
+              <SparkIcon />
+              <span className="text-[13px] font-medium">{refining ? "Capturing…" : "Refine with Co-pilot"}</span>
+            </span>
+          </Segment>
           {lockedLayers.length > 0 && (
             <>
               <span ref={layersButtonRef} className="flex">
@@ -1246,6 +1323,8 @@ export default function WhiteboardView({
             onRestack={restackSelected}
             onPage={(id, page) => void setElementPage(id, page)}
             onOpen={setOpened}
+            onRefine={() => void refineWithCopilot(true)}
+            refining={refining}
             onLock={lockSelection}
             onDelete={deleteSelection}
           />
@@ -1285,8 +1364,22 @@ export default function WhiteboardView({
           </Segment>
         </div>
       </div>
-      {opened && <MediaLightbox src={opened.src} onClose={() => setOpened(null)} editable={editable} />}
+      {opened &&
+        (opened.kind === "illustration" ? (
+          <IllustrationCard scene={opened.scene} initialFullscreen onCloseFullscreen={() => setOpened(null)} />
+        ) : (
+          <MediaLightbox src={opened.src} onClose={() => setOpened(null)} editable={editable} />
+        ))}
     </div>
+  );
+}
+
+function SparkIcon() {
+  return (
+    <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M8 1.5l1.4 3.6L13 6.5l-3.6 1.4L8 11.5l-1.4-3.6L3 6.5l3.6-1.4z" />
+      <path d="M12.8 11l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6z" />
+    </svg>
   );
 }
 
@@ -1300,14 +1393,38 @@ const LOCK_ICON = "M3.5 7.5h9v6h-9z M5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5";
 function BoardElement({ element, zoom }: { element: FloatingElement; zoom: number }) {
   return (
     <div
+      data-board-element={element.id}
+      data-board-element-kind={element.kind}
       className="absolute overflow-hidden shadow-lg shadow-black/40"
       style={{ left: element.x, top: element.y, width: element.w, height: element.h, transform: rotation(element) }}
     >
       {element.kind === "pdf" ? (
         <PdfPage src={element.src} page={element.page ?? 0} width={element.w} zoom={zoom} />
+      ) : element.kind === "illustration" ? (
+        <IllustrationBoardElement scene={element.scene} width={element.w} height={element.h} />
       ) : (
         <ImageElement src={element.src} />
       )}
+    </div>
+  );
+}
+
+/** A technical illustration pinned on the whiteboard: vector SVG that stays razor-sharp at any board zoom. */
+function IllustrationBoardElement({ scene, width, height }: { scene: IllustrationScene; width: number; height: number }) {
+  return (
+    <div className="flex h-full w-full flex-col overflow-hidden rounded border border-border-strong bg-surface-raised">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-default bg-surface-panel px-2 py-1 text-[11px]">
+        <span className="truncate font-semibold text-text-primary">{scene.title}</span>
+        {scene.units && <span className="font-mono text-[10px] text-text-muted">{scene.units}</span>}
+      </div>
+      <div className="min-h-0 flex-1">
+        <IllustrationStage
+          scene={scene}
+          width={Math.max(120, Math.round(width))}
+          height={Math.max(80, Math.round(height - 25))}
+          interactive={false}
+        />
+      </div>
     </div>
   );
 }
@@ -1352,6 +1469,8 @@ function ElementToolbar({
   onRestack,
   onPage,
   onOpen,
+  onRefine,
+  refining,
   onLock,
   onDelete,
 }: {
@@ -1363,6 +1482,8 @@ function ElementToolbar({
   onRestack: (move: "forward" | "backward" | "front" | "back") => void;
   onPage: (id: string, page: number) => void;
   onOpen: (element: FloatingElement) => void;
+  onRefine: () => void;
+  refining: boolean;
   onLock: () => void;
   onDelete: () => void;
 }) {
@@ -1378,7 +1499,7 @@ function ElementToolbar({
   const bottom = extent.bottom * view.zoom + view.y;
   const above = top > 52;
   // Kept on the stage, roughly half its own width in from either side.
-  const half = pdf ? 245 : element ? 145 : elements.length ? 125 : 45;
+  const half = pdf ? 280 : element ? 195 : elements.length ? 165 : 105;
   const center = Math.min(Math.max(((extent.left + extent.right) / 2) * view.zoom + view.x, half), Math.max(half, stageWidth - half));
 
   function commitPage() {
@@ -1390,7 +1511,7 @@ function ElementToolbar({
   return (
     <div
       role="toolbar"
-      aria-label={pdf ? "PDF" : element ? "Image" : "Selection"}
+      aria-label={pdf ? "PDF" : element?.kind === "illustration" ? "Illustration" : element ? "Image" : "Selection"}
       className="absolute z-10 flex items-center gap-0.5 whitespace-nowrap rounded-lg border border-border-default bg-surface-raised px-1 py-0.5 shadow-xl"
       style={{ left: center, top: above ? top - 8 : bottom + 8, transform: `translate(-50%, ${above ? "-100%" : "0"})` }}
       onPointerDown={(e) => e.stopPropagation()}
@@ -1450,6 +1571,12 @@ function ElementToolbar({
           <ToolIcon path="M9.5 2.5h4v4 M13.5 2.5L9 7 M6.5 13.5h-4v-4 M2.5 13.5L7 9" />
         </Segment>
       )}
+      <Segment on={false} label="Refine selection with Co-pilot" disabled={refining} onClick={onRefine}>
+        <span className="flex items-center gap-1 text-accent-soft">
+          <SparkIcon />
+          <span className="text-xs font-medium">Refine</span>
+        </span>
+      </Segment>
       <Segment on={false} label="Lock to background" onClick={onLock}>
         <ToolIcon path={LOCK_ICON} />
       </Segment>
