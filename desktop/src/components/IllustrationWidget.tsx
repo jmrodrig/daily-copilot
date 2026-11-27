@@ -1,38 +1,62 @@
 import { NodeViewWrapper, ReactNodeViewRenderer, useEditorState, type NodeViewProps } from "@tiptap/react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 
 import { IllustrationCard } from "../illustrations/overlay/IllustrationCard";
-import { parseIllustrationScene } from "../illustrations/schema/scene";
-import { IllustrationBlock } from "./noteFormatting";
+import {
+  parseIllustrationScene,
+  serializeIllustrationScene,
+  type IllustrationLayout,
+  type IllustrationScene,
+} from "../illustrations/schema/scene";
+import {
+  guideOffsets,
+  IllustrationBlock,
+  mediaWidth,
+  nearestWidth,
+  snapWidths,
+  widthLabel,
+} from "./noteFormatting";
 
-/** A drafting compass icon in a 16 × 16 box, for `/illustration` and the note toolbar. */
-export function IllustrationIcon({ size = 16 }: { size?: number }) {
-  return (
-    <svg aria-hidden width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="8" cy="3.2" r="1.4" />
-      <path d="M7.2 4.5 L3 13.5 M8.8 4.5 L13 13.5" />
-      <path d="M4.2 10.2 C6.4 11.4 9.6 11.4 11.8 10.2" />
-    </svg>
-  );
-}
+export const DEFAULT_ILLUSTRATION_HEIGHT = 390;
+export const COMPACT_ILLUSTRATION_HEIGHT = 260;
+export const MIN_ILLUSTRATION_HEIGHT = 180;
+export const MAX_ILLUSTRATION_HEIGHT = 900;
+
+const clampHeight = (h: number) => Math.round(Math.min(MAX_ILLUSTRATION_HEIGHT, Math.max(MIN_ILLUSTRATION_HEIGHT, h)));
+
+const SIDE_HANDLE_CLASS =
+  "absolute top-1/2 z-10 h-10 w-2 -translate-y-1/2 cursor-ew-resize rounded-full border border-background bg-accent transition-opacity duration-150 print:hidden";
 
 /**
  * Renders a ```illustration fenced JSON block inside a note (read-only or draft editor).
- * Falls back gracefully to an inspectable error card if the JSON is malformed.
+ * - Hides header & footer chrome by default (`defaultChromeVisible={false}`) for clean note reading.
+ * - Honors `scene.layout` (`width`, `height`, `showChrome`) in both editable and read-only views.
+ * - While editable, provides left/right snap-width handles (matching images & tables) and a bottom height drag handle
+ *   (`180px`–`900px`), persisting updates back into `scene.layout` via `onChange`.
  */
 export function IllustrationBlockView({
   value,
   editable,
+  compact = false,
   selected = false,
+  onChange,
   onRemove,
 }: {
   value: string;
   editable: boolean;
+  compact?: boolean;
   selected?: boolean;
+  onChange?: (json: string) => void;
   onRemove?: () => void;
 }) {
   const parsed = useMemo(() => parseIllustrationScene(value), [value]);
   const [showRaw, setShowRaw] = useState(false);
+
+  const columnRef = useRef<HTMLDivElement>(null);
+  const mediaRef = useRef<HTMLDivElement>(null);
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const [snaps, setSnaps] = useState<number[]>([]);
+  const [dragHeight, setDragHeight] = useState<number | null>(null);
 
   if (!parsed.ok) {
     return (
@@ -71,16 +95,163 @@ export function IllustrationBlockView({
     );
   }
 
+  const scene = parsed.scene;
+  const savedWidth = scene.layout?.width ?? 100;
+  const savedHeight = scene.layout?.height ?? (compact ? COMPACT_ILLUSTRATION_HEIGHT : DEFAULT_ILLUSTRATION_HEIGHT);
+  const savedShowChrome = scene.layout?.showChrome ?? false;
+
+  const shownWidth = compact ? 100 : (dragWidth ?? savedWidth);
+  const shownHeight = dragHeight ?? savedHeight;
+  const canResize = editable && !compact && !!onChange;
+
+  function persistLayout(patch: Partial<IllustrationLayout>) {
+    if (!onChange) return;
+    const merged: IllustrationLayout = { ...scene.layout, ...patch };
+    const nextLayout: IllustrationLayout = {};
+    if (merged.width !== undefined && merged.width !== 100) nextLayout.width = merged.width;
+    if (merged.height !== undefined) nextLayout.height = clampHeight(merged.height);
+    if (merged.showChrome === true) nextLayout.showChrome = true;
+    const { layout: _prev, ...rest } = scene;
+    const nextScene: IllustrationScene = Object.keys(nextLayout).length > 0 ? { ...rest, layout: nextLayout } : rest;
+    onChange(serializeIllustrationScene(nextScene));
+  }
+
+  function startWidthResize(event: ReactPointerEvent, side: -1 | 1) {
+    if (!canResize) return;
+    const column = columnRef.current?.getBoundingClientRect().width;
+    const canvas = columnRef.current?.closest(".note-body")?.clientWidth;
+    const start = mediaRef.current?.getBoundingClientRect().width;
+    if (!column || !canvas || !start) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const widths = snapWidths(column, canvas);
+    setSnaps(widths);
+    setDragWidth(savedWidth);
+    const startX = event.clientX;
+    let snapped = savedWidth;
+    // Centered in the note column, so each edge moves by the drag and total width changes by twice it.
+    const move = (e: PointerEvent) => {
+      snapped = nearestWidth(((start + side * 2 * (e.clientX - startX)) / column) * 100, widths, (canvas / column) * 100);
+      setDragWidth(snapped);
+    };
+    const end = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      setDragWidth(null);
+      if (snapped !== savedWidth) persistLayout({ width: mediaWidth(snapped) ?? undefined });
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  }
+
+  function startHeightResize(event: ReactPointerEvent) {
+    if (!canResize) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startY = event.clientY;
+    const start = shownHeight;
+    let current = start;
+    setDragHeight(start);
+    const move = (e: PointerEvent) => {
+      current = clampHeight(start + e.clientY - startY);
+      setDragHeight(current);
+    };
+    const end = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      setDragHeight(null);
+      if (current !== start) persistLayout({ height: current });
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  }
+
+  const showSideHandles = selected || dragWidth !== null;
+
   return (
-    <div data-illustration-frame>
-      <IllustrationCard scene={parsed.scene} editable={editable} selected={selected} onRemove={onRemove} />
+    <div ref={columnRef} data-illustration-frame className="relative my-4">
+      {canResize && (
+        <span aria-hidden className={`media-guides ${dragWidth === null ? "" : "dragging"}`}>
+          {snaps.flatMap((w) =>
+            guideOffsets(w).map((left) => (
+              <span key={`${w}-${left}`} className={`media-guide ${w === shownWidth ? "on" : ""}`} style={{ left }} />
+            )),
+          )}
+        </span>
+      )}
+      <div
+        ref={mediaRef}
+        data-illustration-media
+        className={`note-media group/il relative ${dragWidth !== null ? "resizing" : ""}`}
+        style={shownWidth !== 100 ? ({ "--media-scale": shownWidth / 100 } as CSSProperties) : undefined}
+      >
+        <IllustrationCard
+          scene={scene}
+          compact={compact}
+          defaultChromeVisible={savedShowChrome}
+          chromeVisible={editable && onChange ? savedShowChrome : undefined}
+          onChromeVisibleChange={editable && onChange ? (v) => persistLayout({ showChrome: v || undefined }) : undefined}
+          chromeToggleable={true}
+          stageHeight={shownHeight}
+          editable={editable}
+          selected={selected}
+          onRemove={onRemove}
+          className="my-0"
+        />
+        {canResize && (
+          <>
+            <span
+              data-resize-handle="left"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize from the left"
+              onPointerDown={(e) => startWidthResize(e, -1)}
+              className={`${SIDE_HANDLE_CLASS} -left-1 ${
+                showSideHandles ? "opacity-100" : "opacity-0 group-hover/il:opacity-100"
+              }`}
+            />
+            <span
+              data-resize-handle="right"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize from the right"
+              onPointerDown={(e) => startWidthResize(e, 1)}
+              className={`${SIDE_HANDLE_CLASS} -right-1 ${
+                showSideHandles ? "opacity-100" : "opacity-0 group-hover/il:opacity-100"
+              }`}
+            />
+            <div
+              data-resize-handle="height"
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize illustration height"
+              onPointerDown={startHeightResize}
+              className="group/hhandle absolute inset-x-4 -bottom-1.5 z-10 flex h-3.5 cursor-ns-resize items-center justify-center print:hidden"
+            >
+              <span
+                className={`h-1 w-12 rounded-full transition-colors ${
+                  dragHeight !== null
+                    ? "bg-accent"
+                    : "bg-text-muted/45 group-hover/hhandle:bg-accent group-hover/il:bg-text-muted/75"
+                }`}
+              />
+            </div>
+          </>
+        )}
+        {dragWidth !== null && <span className="media-width-label">{widthLabel(dragWidth)}</span>}
+        {dragHeight !== null && <span className="media-width-label">{dragHeight}px</span>}
+      </div>
     </div>
   );
 }
 
 /**
  * TipTap node extension for ```illustration blocks in notes (see `IllustrationBlock` in `noteFormatting.ts`).
- * Owns its own pointer/keyboard events so zooming/panning never disturbs ProseMirror text selection.
+ * Owns its own pointer/keyboard events so zooming/panning/resizing never disturbs ProseMirror text selection.
  */
 export const IllustrationNode = IllustrationBlock.extend({
   addNodeView() {
@@ -88,12 +259,20 @@ export const IllustrationNode = IllustrationBlock.extend({
   },
 });
 
-function IllustrationNodeView({ node, editor, selected, deleteNode }: NodeViewProps) {
+function IllustrationNodeView({ node, editor, selected, updateAttributes, deleteNode }: NodeViewProps) {
   const editable = useEditorState({ editor, selector: ({ editor: e }) => e.isEditable });
   const data = typeof node.attrs.data === "string" ? node.attrs.data : "";
   return (
     <NodeViewWrapper className="illustration-node">
-      <IllustrationBlockView value={data} editable={editable} selected={selected} onRemove={deleteNode} />
+      <IllustrationBlockView
+        value={data}
+        editable={editable}
+        selected={selected}
+        onChange={(json) => {
+          if (json !== data) updateAttributes({ data: json });
+        }}
+        onRemove={deleteNode}
+      />
     </NodeViewWrapper>
   );
 }

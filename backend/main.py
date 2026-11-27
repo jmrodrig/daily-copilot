@@ -876,6 +876,30 @@ DEFAULT_PROMPTS = (
             "5) Actionable Recommendations with cited sources and URLs. Topic to investigate: "
         ),
     ),
+    schemas.SavedPromptIn(
+        command="/illustration",
+        description="Create a clean, simple conceptual SVG illustration",
+        instruction=(
+            "Create a clean, simple conceptual illustration of the following (or of the attached sketch) as a fenced "
+            "```illustration block. Focus on clear shapes, a clean visual hierarchy and true proportions. Do NOT add "
+            "CAD dimension lines (leave `dimensions` empty), engineering callout clutter or footer readouts (leave "
+            "`readouts` empty); keep labels and text to the minimal essentials, or none where the drawing is "
+            "self-explanatory. Subject: "
+        ),
+        whiteboard=True,
+    ),
+    schemas.SavedPromptIn(
+        command="/technical-illustration",
+        description="Create a detailed, dimensioned technical engineering SVG illustration",
+        instruction=(
+            "Create a detailed, dimensioned technical engineering illustration of the following (or of the attached "
+            "sketch) as a fenced ```illustration block. Use true physical coordinates and proportions in real units, "
+            "CAD cross-section hatches for sectioned material, engineering glyphs for supports, pivots and centres "
+            "(CG, CB, CF), force, reaction and moment vectors where relevant, precise dimensions, clear haloed "
+            "labels, and readouts for the key engineering results. Subject: "
+        ),
+        whiteboard=True,
+    ),
 )
 
 

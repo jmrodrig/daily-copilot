@@ -871,12 +871,12 @@ function ProjectRow({ project, onSaved }: { project: ProjectOption; onSaved: (pr
   );
 }
 
-type Draft = { command: string; description: string; instruction: string };
+type Draft = { command: string; description: string; instruction: string; whiteboard: boolean };
 type PromptsState = { state: "loading" } | { state: "ok"; prompts: SavedPrompt[] } | { state: "error"; message: string };
 /** Which form is open: a new command, or editing an existing one by id. */
 type Editing = null | "new" | number;
 
-const EMPTY_PROMPT: Draft = { command: "/", description: "", instruction: "" };
+const EMPTY_PROMPT: Draft = { command: "/", description: "", instruction: "", whiteboard: false };
 
 /** The space's slash commands for the Co-pilot chat. */
 function SavedPromptsEditor({ spaceId }: { spaceId: number }) {
@@ -942,7 +942,12 @@ function SavedPromptsEditor({ spaceId }: { spaceId: number }) {
           <div key={prompt.id} className="border-t border-border-default px-[22px] py-4">
             {editing === prompt.id ? (
               <PromptForm
-                initial={prompt}
+                initial={{
+                  command: prompt.command,
+                  description: prompt.description,
+                  instruction: prompt.instruction,
+                  whiteboard: Boolean(prompt.whiteboard),
+                }}
                 id={prompt.id}
                 spaceId={spaceId}
                 onCancel={() => setEditing(null)}
@@ -978,9 +983,18 @@ function PromptRow({ prompt, onEdit, onDeleted }: { prompt: SavedPrompt; onEdit:
   return (
     <div className="flex items-start gap-4">
       <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <span className="font-mono text-sm text-accent">{prompt.command}</span>
           {prompt.description && <span className="text-sm font-medium">{prompt.description}</span>}
+          {prompt.whiteboard && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full border border-accent/45 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent-soft"
+              title="Shown in the Whiteboard 'Send to assistant' menu"
+            >
+              <MagicWandBadgeIcon />
+              <span>Whiteboard</span>
+            </span>
+          )}
         </div>
         <p className="mt-1.5 whitespace-pre-wrap text-[15px] text-text-secondary">{prompt.instruction}</p>
         {error && <p className="mt-1.5 text-xs text-accent">Could not delete ({error}).</p>}
@@ -1014,6 +1028,7 @@ function PromptForm({
     command: initial.command,
     description: initial.description,
     instruction: initial.instruction,
+    whiteboard: Boolean(initial.whiteboard),
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1028,7 +1043,13 @@ function PromptForm({
       const res = await fetch(id === undefined ? "/api/prompts" : `/api/prompts/${id}`, {
         method: id === undefined ? "POST" : "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...draft, space_id: spaceId }),
+        body: JSON.stringify({
+          command: draft.command,
+          description: draft.description,
+          instruction: draft.instruction,
+          whiteboard: draft.whiteboard,
+          space_id: spaceId,
+        }),
       });
       if (!res.ok) throw new Error(await errorDetail(res));
       onSaved();
@@ -1074,6 +1095,15 @@ function PromptForm({
           required
         />
       </label>
+      <label className="flex w-fit cursor-pointer items-center gap-2 text-[14px] text-text-secondary">
+        <input
+          type="checkbox"
+          checked={draft.whiteboard}
+          onChange={(e) => setDraft({ ...draft, whiteboard: e.target.checked })}
+          className="h-4 w-4 rounded border-border-light accent-accent"
+        />
+        <span>Show in Whiteboard 'Send to assistant' menu</span>
+      </label>
       {error && <p className="text-xs text-accent">Could not save ({error}).</p>}
       <div className="flex gap-2">
         <button type="submit" className="btn-primary" disabled={!valid || saving}>
@@ -1084,5 +1114,13 @@ function PromptForm({
         </button>
       </div>
     </form>
+  );
+}
+
+function MagicWandBadgeIcon() {
+  return (
+    <svg aria-hidden width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.5 13.5L9.5 6.5 M8 5l3 3 M10.5 2.5v1.6 M10.5 2.5l1.2-1.2 M13.5 5.5h-1.6 M6.5 2.5v1.2 M13.5 9.5h-1.2" />
+    </svg>
   );
 }

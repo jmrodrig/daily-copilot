@@ -3,12 +3,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * Technical SVG Illustrations E2E QA suite (Phase 20).
+ * Technical SVG Illustrations E2E QA suite (Phase 20 + Refinements a–e).
  * Covers:
- * 1. Chat ```illustration rendering, interactive controls, zoom/hover/exaggeration, streaming draft & invalid fallback.
- * 2. Markup & Revise fullscreen modal -> composited PNG upload + world coordinates auto-sent to Co-Pilot chat.
- * 3. Whiteboard "Refine with Co-pilot" sketch staging -> refined CAD SVG -> "Pin to whiteboard" crisp vector element.
- * 4. Note ```illustration embed, `/illustration` slash command, `Insert into open note`, read-only publish & WidgetRemovalGuard.
+ * 1 & 2. Chat ```illustration rendering (full header/footer visible by default), controls, invalid fallback,
+ *        and Markup & Revise fullscreen auto-send with world coordinates.
+ * 3. Whiteboard selection scope (a), magic-wand "Send to assistant" dropdown + SpacePreferences whiteboard
+ *    allocation (b), slash menu dismissal on staged command, clean edge-to-edge pinned vector without title/units bar (c).
+ * 4. Note ```illustration clean default presentation with hover controls (c), chat-only source with no slash/toolbar
+ *    button (d), width snap & bottom height resize handles persisted through publish/reload (e), and WidgetRemovalGuard.
  *
  * Captures visual QA screenshots in `desktop/screenshots/`.
  */
@@ -16,6 +18,33 @@ import { fileURLToPath } from "node:url";
 const BASE_URL = process.env.BASE_URL ?? "http://localhost:5173";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCREENSHOTS_DIR = path.resolve(__dirname, "../screenshots");
+
+const SEEDED_PROMPTS = [
+  {
+    id: 1,
+    space_id: 1,
+    command: "/prep",
+    description: "Draft a meeting prep brief",
+    instruction: "Prepare a concise meeting brief.",
+    whiteboard: false,
+  },
+  {
+    id: 2,
+    space_id: 1,
+    command: "/illustration",
+    description: "Create a clean, simple conceptual SVG illustration",
+    instruction: "Create a clean conceptual SVG illustration without CAD dimensions.",
+    whiteboard: true,
+  },
+  {
+    id: 3,
+    space_id: 1,
+    command: "/technical-illustration",
+    description: "Create a detailed, dimensioned technical engineering SVG illustration",
+    instruction: "Create a detailed dimensioned engineering SVG illustration.",
+    whiteboard: true,
+  },
+];
 
 const BEAM_SCENE = {
   id: "beam-4m",
@@ -219,8 +248,18 @@ function fenceIllustration(scene: unknown): string {
   return "```illustration\n" + JSON.stringify(scene, null, 2) + "\n```";
 }
 
+function pngDimensions(buf: Buffer): { width: number; height: number } | null {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const idx = buf.indexOf(sig);
+  if (idx < 0 || idx + 24 > buf.length) return null;
+  return { width: buf.readUInt32BE(idx + 16), height: buf.readUInt32BE(idx + 20) };
+}
+
 async function mockApp(page: Page) {
   await page.emulateMedia({ colorScheme: "dark" });
+  const prompts = SEEDED_PROMPTS.map((p) => ({ ...p }));
+  const promptSaves: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
+
   await page.route("**/api/spaces*", (route) =>
     route.fulfill({
       json: [{ id: 1, name: "Naval Architecture", status_flow: null, custom_fields_schema: [], status_colors: {} }],
@@ -243,7 +282,42 @@ async function mockApp(page: Page) {
     }),
   );
   await page.route("**/api/projects*", (route) => route.fulfill({ json: [] }));
-  await page.route("**/api/prompts*", (route) => route.fulfill({ json: [] }));
+  await page.route(/\/api\/prompts(\/\d+)?(\?.*)?$/, (route) => {
+    const req = route.request();
+    const method = req.method();
+    if (method === "GET") return route.fulfill({ json: prompts });
+    if (method === "POST") {
+      const body = req.postDataJSON() as Record<string, unknown>;
+      promptSaves.push({ method, url: req.url(), body });
+      const created = {
+        id: prompts.length + 1,
+        space_id: Number(body.space_id ?? 1),
+        command: String(body.command ?? "/custom"),
+        description: String(body.description ?? ""),
+        instruction: String(body.instruction ?? ""),
+        whiteboard: Boolean(body.whiteboard),
+      };
+      prompts.push(created);
+      return route.fulfill({ status: 201, json: created });
+    }
+    if (method === "PUT") {
+      const id = Number(/\/api\/prompts\/(\d+)/.exec(req.url())?.[1] ?? 0);
+      const body = req.postDataJSON() as Record<string, unknown>;
+      promptSaves.push({ method, url: req.url(), body });
+      const idx = prompts.findIndex((p) => p.id === id);
+      const updated = {
+        id,
+        space_id: Number(body.space_id ?? 1),
+        command: String(body.command ?? ""),
+        description: String(body.description ?? ""),
+        instruction: String(body.instruction ?? ""),
+        whiteboard: Boolean(body.whiteboard),
+      };
+      if (idx >= 0) prompts[idx] = updated;
+      return route.fulfill({ json: updated });
+    }
+    return route.fulfill({ status: 204 });
+  });
   await page.route("**/api/models*", (route) => route.fulfill({ json: ["gemini-4-neon", "claude-opus-5-5"] }));
   await page.route("**/health", (route) => route.fulfill({ json: { chat_model: "gemini-4-neon" } }));
   await page.route("**/api/tasks*", (route) => route.fulfill({ json: [] }));
@@ -254,9 +328,11 @@ async function mockApp(page: Page) {
       ? route.fulfill({ json: { space_id: 1, threads: [], active_id: null } })
       : route.fulfill({ json: route.request().postDataJSON() }),
   );
+
+  return { prompts, promptSaves };
 }
 
-test("1 & 2. Chat illustration rendering, controls, invalid fallback, and Markup & Revise auto-send with world coordinates", async ({ page }) => {
+test("1 & 2. Chat illustration keeps full header & footer visible, controls, invalid fallback, and Markup & Revise", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (err) => errors.push(err.message));
 
@@ -303,20 +379,24 @@ test("1 & 2. Chat illustration rendering, controls, invalid fallback, and Markup
 
   await page.goto(`${BASE_URL}/`);
 
-  // Ensure wide enough chat drawer for crisp visual QA screenshot
   await page.evaluate(() => {
     localStorage.setItem("copilot.chatOpen", "true");
     localStorage.setItem("copilot.paneWidths", JSON.stringify({ left: 250, task: 400, chat: 560 }));
   });
   await page.reload();
 
-  // Ask Co-Pilot for a beam illustration
   const input = page.getByRole("textbox", { name: "Ask a question" });
   await input.fill("Illustrate a 4 m simply supported steel beam with a 12 kN point load at x=1.5 m");
   await page.getByRole("button", { name: "Send" }).click();
 
+  // Wait for the committed transcript entry (past LiveActivityCard's 400ms finished transition)
+  await expect(page.getByRole("button", { name: "Copy" }).first()).toBeVisible({ timeout: 10_000 });
   const card = page.locator('[data-illustration-card="beam-4m"]').first();
   await expect(card).toBeVisible({ timeout: 10_000 });
+  // Chat cards keep full header and footer visible by default
+  await expect(card).toHaveAttribute("data-illustration-chrome", "visible");
+  await expect(card.locator("[data-illustration-header]")).toBeVisible();
+  await expect(card.locator("[data-illustration-footer]")).toBeVisible();
   await expect(card.locator("svg.eng-stage-svg")).toBeVisible();
   await expect(card.locator('[data-layer="primary"]')).toBeVisible();
   await expect(card.locator('[data-layer="vectors"]')).toBeVisible();
@@ -324,7 +404,7 @@ test("1 & 2. Chat illustration rendering, controls, invalid fallback, and Markup
   await expect(card.locator('[data-layer="markers"]')).toBeVisible();
   await expect(card.getByText("11.25 kNm").first()).toBeVisible();
 
-  // Test interactive controls: Exaggeration toggle, Zoom in/Fit, Hover cursor world coordinates
+  // Interactive controls: Exaggeration toggle, Zoom in/Fit, Hover cursor world coordinates
   await card.getByRole("button", { name: "5×" }).click();
   await expect(card.getByText("Deflection 5×")).toBeVisible();
   await card.getByRole("button", { name: "Auto" }).click();
@@ -339,9 +419,6 @@ test("1 & 2. Chat illustration rendering, controls, invalid fallback, and Markup
   expect(svgBox).not.toBeNull();
   await page.mouse.move(svgBox!.x + svgBox!.width * 0.45, svgBox!.y + svgBox!.height * 0.5);
   await expect(card.getByTestId("illustration-cursor-coords")).toBeVisible();
-
-  // Screenshot 1: Chat illustration
-  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-chat-illustration.png"), fullPage: false });
 
   // Open Markup & Revise fullscreen modal
   await card.getByRole("button", { name: "Markup & Revise" }).click();
@@ -364,17 +441,12 @@ test("1 & 2. Chat illustration rendering, controls, invalid fallback, and Markup
   await modal.getByRole("button", { name: "Save" }).click();
   await expect(modal.getByText("1 comment")).toBeVisible();
 
-  // Optional revision notes
   await modal.getByRole("textbox", { name: "Revision notes" }).fill("Update support reactions and Mmax readout");
-
-  // Screenshot 2: Markup & Revise modal
-  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-markup-modal.png"), fullPage: false });
 
   // Auto-send revision to Co-Pilot
   await modal.getByRole("button", { name: "Send revision to Co-pilot" }).click();
   await expect(modal).toHaveCount(0, { timeout: 10_000 });
 
-  // Verify composited PNG was uploaded and auto-sent with world coordinates
   await expect.poll(() => streamPayloads.length, { timeout: 10_000 }).toBe(2);
   expect(uploadedFiles).toHaveLength(1);
   expect(uploadedFiles[0].isPng).toBe(true);
@@ -387,12 +459,12 @@ test("1 & 2. Chat illustration rendering, controls, invalid fallback, and Markup
   expect(revisionTurn.content).toMatch(/1\.\s*\(-?\d+(\.\d+)?,\s*-?\d+(\.\d+)?\)\s*m:\s*Move 12 kN point load/);
   expect(revisionTurn.content).toContain("Revision notes: Update support reactions and Mmax readout");
 
-  // Revised illustration renders in chat
   await expect(page.getByText("17.25 kNm")).toBeVisible({ timeout: 10_000 });
 
   // Verify invalid JSON fallback + raw JSON toggle
   await input.fill("Give me a broken illustration");
   await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(3, { timeout: 10_000 });
   const fallback = page.getByTestId("illustration-invalid-fallback");
   await expect(fallback).toBeVisible({ timeout: 10_000 });
   await fallback.getByRole("button", { name: "Show raw JSON" }).click();
@@ -401,13 +473,14 @@ test("1 & 2. Chat illustration rendering, controls, invalid fallback, and Markup
   expect(errors).toEqual([]);
 });
 
-test("3. Whiteboard Refine with Co-pilot stages sketch, and Pin to whiteboard lands crisp vector element", async ({ page }) => {
+test("3. Whiteboard selection scope, magic-wand Send to assistant dropdown, clean pinned vector & SpacePreferences allocation", async ({ page }) => {
   const errors: string[] = [];
   const saves: Record<string, unknown>[] = [];
+  const uploadedPngs: Array<{ width: number; height: number; filename: string }> = [];
   page.on("pageerror", (err) => errors.push(err.message));
 
   await page.setViewportSize({ width: 1440, height: 900 });
-  await mockApp(page);
+  const { promptSaves } = await mockApp(page);
 
   await page.route(/\/api\/notes\/file(\?|$)/, async (route) => {
     const req: Request = route.request();
@@ -433,7 +506,14 @@ test("3. Whiteboard Refine with Co-pilot stages sketch, and Pin to whiteboard la
 
   await page.route(
     (url) => url.pathname === "/api/notes/image",
-    (route) => route.fulfill({ json: { url: "/api/notes/image/whiteboard-sketch.png?space_id=1" } }),
+    (route) => {
+      const body = route.request().postDataBuffer() ?? Buffer.alloc(0);
+      const raw = body.toString("latin1");
+      const filename = /filename="([^"]+)"/.exec(raw)?.[1] ?? "unknown.png";
+      const dims = pngDimensions(body);
+      if (dims) uploadedPngs.push({ ...dims, filename });
+      return route.fulfill({ json: { url: `/api/notes/image/whiteboard-sketch-${uploadedPngs.length}.png?space_id=1` } });
+    },
   );
   await page.route(
     (url) => url.pathname === "/api/chat/stream",
@@ -444,7 +524,7 @@ test("3. Whiteboard Refine with Co-pilot stages sketch, and Pin to whiteboard la
     },
   );
 
-  // Start with chat collapsed so we verify Refine auto-opens the chat drawer
+  // Start with chat collapsed so we verify Send to assistant auto-opens the chat drawer
   await page.goto(`${BASE_URL}/note?space=1&path=C7801/Bracket+Sketch.md`);
   await page.evaluate(() => {
     localStorage.setItem("copilot.chatOpen", "false");
@@ -457,41 +537,94 @@ test("3. Whiteboard Refine with Co-pilot stages sketch, and Pin to whiteboard la
   const box = await stage.boundingBox();
   expect(box).not.toBeNull();
 
-  // Draw a bracket rectangle + freehand bolt holes on the whiteboard
+  // Draw two separate sketches: left bracket (small) and right bracket (far right)
   await page.getByRole("button", { name: /^Rectangle/ }).click();
-  await page.mouse.move(box!.x + 120, box!.y + 140);
+  await page.mouse.move(box!.x + 110, box!.y + 150);
   await page.mouse.down();
-  await page.mouse.move(box!.x + 420, box!.y + 240, { steps: 8 });
+  await page.mouse.move(box!.x + 260, box!.y + 230, { steps: 8 });
   await page.mouse.up();
 
-  // Click "Refine with Co-pilot"
-  await page.getByRole("button", { name: "Refine with Co-pilot" }).click();
+  await page.mouse.move(box!.x + 620, box!.y + 150);
+  await page.mouse.down();
+  await page.mouse.move(box!.x + 780, box!.y + 260, { steps: 8 });
+  await page.mouse.up();
 
-  // Chat drawer auto-opens with staged sketch PNG and editable prompt (NOT auto-sent)
+  // 1) Nothing selected -> main toolbar "Send to assistant" sends the whole whiteboard
+  const mainToolbar = page.getByRole("toolbar", { name: "Whiteboard tools" });
+  await expect(mainToolbar.getByRole("button", { name: "Refine with Co-pilot" })).toHaveCount(0);
+  await mainToolbar.getByRole("button", { name: "Send to assistant" }).click();
+
+  const wholeMenu = page.getByRole("menu", { name: "Send whiteboard to assistant" });
+  await expect(wholeMenu).toBeVisible();
+  await expect(wholeMenu.getByText("Send whiteboard to assistant")).toBeVisible();
+  await expect(wholeMenu.getByRole("menuitem", { name: /\/illustration/ })).toBeVisible();
+  await expect(wholeMenu.getByRole("menuitem", { name: /\/technical-illustration/ })).toBeVisible();
+  await expect(wholeMenu.getByRole("menuitem", { name: /\/prep/ })).toHaveCount(0);
+  await expect(wholeMenu.getByRole("menuitem", { name: "Send without command" })).toBeVisible();
+  await expect(wholeMenu.getByRole("menuitem", { name: "Manage commands…" })).toBeVisible();
+
+  // Send whole board without command to capture whole-board PNG dimensions for comparison
+  await wholeMenu.getByRole("menuitem", { name: "Send without command" }).click();
   const composer = page.getByTestId("chat-composer");
   await expect(composer).toBeVisible();
   await expect(composer.locator('[data-attachment="whiteboard-sketch.png"]')).toBeVisible({ timeout: 8_000 });
   const input = page.getByRole("textbox", { name: "Ask a question" });
-  await expect(input).toHaveValue(/Refine this whiteboard sketch/);
+  await expect(input).toHaveValue("");
+  // Clear attachment before testing selection scope
+  await composer.getByRole("button", { name: "Remove whiteboard-sketch.png" }).click();
 
-  // User adds real dimensions before sending
-  await input.fill("Refine this sketch: Length 600 mm, height 120 mm, 2x M12 holes in 5083 aluminum.");
-  await page.getByRole("button", { name: "Send" }).click();
+  // 2) Select ONLY the left rectangle -> both main toolbar & ElementToolbar switch to selection scope
+  await page.getByRole("button", { name: /^Select/ }).click();
+  // Re-measure stage box since opening the chat drawer may wrap the whiteboard toolbar and shift stage top
+  const boxAfterChat = await stage.boundingBox();
+  expect(boxAfterChat).not.toBeNull();
+  // Click the top edge of the left rectangle (drawn at stage-relative x: 110..260, y: 150..230)
+  await page.mouse.click(boxAfterChat!.x + 185, boxAfterChat!.y + 150);
+  const selectionToolbar = page.getByRole("toolbar", { name: "Selection" });
+  await expect(selectionToolbar).toBeVisible();
+  await expect(selectionToolbar.getByRole("button", { name: /Refine/ })).toHaveCount(0);
 
-  // Refined illustration appears in chat
+  // Open main toolbar magic-wand dropdown while selection is active & capture visual QA screenshot
+  await mainToolbar.getByRole("button", { name: "Send to assistant" }).click();
+  const selectionMenu = page.getByRole("menu", { name: "Send selection to assistant" });
+  await expect(selectionMenu).toBeVisible();
+  await expect(selectionMenu.getByText("Send selection to assistant")).toBeVisible();
+  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-whiteboard-magic-wand.png"), fullPage: false });
+  await page.keyboard.press("Escape");
+  await expect(selectionMenu).toHaveCount(0);
+
+  // Use ElementToolbar's magic-wand "Send to assistant" -> pick /technical-illustration
+  await selectionToolbar.getByRole("button", { name: "Send to assistant" }).click();
+  const elMenu = page.getByRole("menu", { name: "Send selection to assistant" });
+  await expect(elMenu).toBeVisible();
+  await elMenu.getByRole("menuitem", { name: /\/technical-illustration/ }).click();
+
+  // Staged /technical-illustration with slash autocomplete menu dismissed + selection-only PNG cropped much narrower
+  await expect(composer.locator('[data-attachment="whiteboard-sketch.png"]')).toBeVisible({ timeout: 8_000 });
+  await expect(input).toHaveValue("/technical-illustration ");
+  await expect(page.getByRole("listbox", { name: "Saved commands" })).toHaveCount(0);
+
+  await expect.poll(() => uploadedPngs.length).toBe(2);
+  // Selection snapshot covers only the 150px-wide left rectangle (+ padding), significantly narrower than whole 670px-wide board
+  expect(uploadedPngs[1].width).toBeLessThan(uploadedPngs[0].width * 0.6);
+
+  // Send to Co-Pilot and pin refined vector back to whiteboard
+  await input.fill("/technical-illustration Length 600 mm, height 120 mm, 2x M12 holes in 5083 aluminum.");
+  await composer.getByRole("button", { name: "Send", exact: true }).click();
+
   const bracketCard = page.locator('[data-illustration-card="bracket-600"]').first();
   await expect(bracketCard).toBeVisible({ timeout: 10_000 });
 
-  // Pin refined vector back to whiteboard
   await bracketCard.getByRole("button", { name: "Insert" }).click();
   await page.getByRole("menuitem", { name: "Pin to whiteboard" }).click();
 
   const pinnedVector = stage.locator('[data-board-element-kind="illustration"]');
   await expect(pinnedVector).toHaveCount(1);
   await expect(pinnedVector.locator("svg.eng-stage-svg")).toBeVisible();
+  // Clean edge-to-edge presentation on whiteboard: NO title/units header bar inside the pinned element
+  await expect(pinnedVector.getByText("Aluminum Mounting Bracket")).toHaveCount(0);
   await expect(page.getByRole("toolbar", { name: "Illustration" })).toBeVisible();
 
-  // Verify it persisted in the saved whiteboard JSON as kind: "illustration"
   await expect.poll(
     () =>
       saves.some((s) => {
@@ -505,19 +638,44 @@ test("3. Whiteboard Refine with Co-pilot stages sketch, and Pin to whiteboard la
     { timeout: 8_000 },
   ).toBe(true);
 
-  // Screenshot 4: Whiteboard with pinned crisp vector illustration + chat side-by-side
+  // Screenshot: Whiteboard with clean edge-to-edge pinned vector illustration + chat side-by-side
   await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-whiteboard-vector.png"), fullPage: false });
 
-  // Verify pinned vector can open fullscreen interactive card
+  // Opening fullscreen from ElementToolbar still shows full header & footer
   await page.getByRole("toolbar", { name: "Illustration" }).getByRole("button", { name: "Open fullscreen" }).click();
-  await expect(page.getByRole("dialog", { name: /Technical illustration: Aluminum Mounting Bracket/ })).toBeVisible();
+  const fullDialog = page.getByRole("dialog", { name: /Technical illustration: Aluminum Mounting Bracket/ });
+  await expect(fullDialog).toBeVisible();
+  await expect(fullDialog.locator("[data-illustration-header]")).toBeVisible();
+  await expect(fullDialog.locator("[data-illustration-footer]")).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog", { name: /Technical illustration: Aluminum Mounting Bracket/ })).toHaveCount(0);
+  await expect(fullDialog).toHaveCount(0);
+
+  // 3) Click "Manage commands…" -> SpacePreferences Saved prompts shows Whiteboard badge and round-trips whiteboard field on PUT
+  await mainToolbar.getByRole("button", { name: "Send to assistant" }).click();
+  await page.getByRole("menuitem", { name: "Manage commands…" }).click();
+  await expect(page).toHaveURL(/\/space-preferences#commands$/);
+
+  const promptsSection = page.locator("section#commands");
+  await expect(promptsSection).toBeVisible();
+  // /illustration and /technical-illustration show Whiteboard pill; /prep does not
+  await expect(promptsSection.getByText("Whiteboard", { exact: true })).toHaveCount(2);
+
+  // Edit /prep, toggle on "Show in Whiteboard 'Send to assistant' menu", and verify PUT sends whiteboard: true
+  await promptsSection.getByRole("button", { name: "Edit" }).first().click();
+  const wbCheckbox = promptsSection.getByLabel("Show in Whiteboard 'Send to assistant' menu");
+  await expect(wbCheckbox).not.toBeChecked();
+  await wbCheckbox.check();
+  await promptsSection.getByRole("button", { name: "Save" }).click();
+
+  await expect.poll(() => promptSaves.length).toBe(1);
+  expect(promptSaves[0].method).toBe("PUT");
+  expect(promptSaves[0].body.whiteboard).toBe(true);
+  await expect(promptsSection.getByText("Whiteboard", { exact: true })).toHaveCount(3);
 
   expect(errors).toEqual([]);
 });
 
-test("4. Note ```illustration embed, read-only rendering, /illustration slash command, and WidgetRemovalGuard", async ({ page }) => {
+test("4. Note illustration hides chrome by default, chat-only source, hover controls, width/height resize persistence & WidgetRemovalGuard", async ({ page }) => {
   const errors: string[] = [];
   const saves: Record<string, unknown>[] = [];
   page.on("pageerror", (err) => errors.push(err.message));
@@ -558,45 +716,121 @@ test("4. Note ```illustration embed, read-only rendering, /illustration slash co
   });
   await page.reload();
 
-  const noteCard = page.locator('[data-illustration-frame] [data-illustration-card="midship-section"]');
+  const noteFrame = page.locator("[data-illustration-frame]").first();
+  const noteCard = noteFrame.locator('[data-illustration-card="midship-section"]');
   await expect(noteCard).toBeVisible({ timeout: 10_000 });
   await expect(noteCard.locator('[data-datum-id="wl"]')).toBeVisible();
   await expect(noteCard.locator('[data-marker-id="G"]')).toBeVisible();
-  await expect(noteCard.getByText("0.84 m")).toBeVisible();
 
-  // Screenshot 3: Note with embedded hydrostatic technical illustration (scrolled so full card + footer readouts show)
-  await noteCard.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-note-illustration.png"), fullPage: false });
+  // (c) Header & footer are hidden by default in notes
+  await expect(noteCard).toHaveAttribute("data-illustration-chrome", "hidden");
+  await expect(noteCard.locator("[data-illustration-header]")).toHaveCount(0);
+  await expect(noteCard.locator("[data-illustration-footer]")).toHaveCount(0);
 
-  // Attempt removal -> WidgetRemovalGuard intercepts with alertdialog
-  await noteCard.getByRole("button", { name: "Insert" }).click();
-  await page.getByRole("menuitem", { name: "Remove illustration" }).click();
-  const guardDialog = page.getByRole("alertdialog");
-  await expect(guardDialog).toBeVisible();
-  await expect(guardDialog).toContainText("Remove technical illustration?");
-
-  // Click Keep Widget -> diagram stays intact
-  await guardDialog.getByRole("button", { name: "Keep Widget" }).click();
-  await expect(guardDialog).toHaveCount(0);
-  await expect(noteCard).toBeVisible();
-
-  // Test `/illustration` slash command inserts a starter illustration
+  // (d) Chat-only creation source: no toolbar button and no /illustration slash option
+  await expect(page.getByRole("button", { name: "Insert technical illustration" })).toHaveCount(0);
   const editor = page.locator(".ProseMirror");
   await editor.click();
   await page.keyboard.press("End");
   await page.keyboard.press("Enter");
   await page.keyboard.type("/illustration");
-  const slashOption = page.getByRole("option", { name: /Illustration/ });
-  await expect(slashOption).toBeVisible();
-  await slashOption.click();
-  await expect(page.locator('[data-illustration-card="starter-simply-supported-beam"]')).toBeVisible();
+  await expect(page.getByRole("option", { name: /Illustration/ })).toHaveCount(0);
+  // Clean up typed text
+  for (let i = 0; i < "/illustration".length; i++) await page.keyboard.press("Backspace");
 
-  // Publish note and verify read-only NoteMarkdown renders illustrations cleanly without raw <pre>
+  // (c) Hovering reveals top-right controls (Show details, Markup & Revise, Export, Expand, Remove)
+  await noteCard.scrollIntoViewIfNeeded();
+  await noteCard.hover();
+  const hoverControls = noteCard.locator("[data-illustration-hover-controls]");
+  await expect(hoverControls).toBeVisible();
+  await expect(hoverControls.getByRole("button", { name: "Show details" })).toBeVisible();
+  await expect(hoverControls.getByRole("button", { name: "Markup & Revise" })).toBeVisible();
+  await expect(hoverControls.getByRole("button", { name: "Export" })).toBeVisible();
+  await expect(hoverControls.getByRole("button", { name: "Expand fullscreen" })).toBeVisible();
+  await expect(hoverControls.getByRole("button", { name: "Remove illustration" })).toBeVisible();
+
+  // Capture clean note illustration screenshot (with subtle hover controls & resize handles visible)
+  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-note-illustration.png"), fullPage: false });
+
+  // Toggle Show details -> header & footer appear; Hide details -> hides again
+  await hoverControls.getByRole("button", { name: "Show details" }).click();
+  await expect(noteCard).toHaveAttribute("data-illustration-chrome", "visible");
+  await expect(noteCard.locator("[data-illustration-header]")).toBeVisible();
+  await expect(noteCard.locator("[data-illustration-footer]")).toBeVisible();
+  await expect(noteCard.getByText("0.84 m")).toBeVisible();
+  await noteCard.getByRole("button", { name: "Hide details" }).click();
+  await expect(noteCard).toHaveAttribute("data-illustration-chrome", "hidden");
+
+  // Attempt removal from hover bar -> WidgetRemovalGuard intercepts with alertdialog
+  await noteCard.hover();
+  await noteCard.locator("[data-illustration-hover-controls]").getByRole("button", { name: "Remove illustration" }).click();
+  const guardDialog = page.getByRole("alertdialog");
+  await expect(guardDialog).toBeVisible();
+  await expect(guardDialog).toContainText("Remove technical illustration?");
+  await guardDialog.getByRole("button", { name: "Keep Widget" }).click();
+  await expect(guardDialog).toHaveCount(0);
+  await expect(noteCard).toBeVisible();
+
+  // (e) Drag right width handle inward to snap to 75% and drag bottom height handle downward to grow height
+  const mediaEl = noteFrame.locator("[data-illustration-media]");
+  const beforeBox = await mediaEl.boundingBox();
+  expect(beforeBox).not.toBeNull();
+
+  await noteFrame.hover();
+  const rightHandle = noteFrame.locator('[data-resize-handle="right"]');
+  const rhBox = await rightHandle.boundingBox();
+  expect(rhBox).not.toBeNull();
+  await page.mouse.move(rhBox!.x + rhBox!.width / 2, rhBox!.y + rhBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rhBox!.x - beforeBox!.width * 0.13, rhBox!.y + rhBox!.height / 2, { steps: 10 });
+  await expect(noteFrame.locator(".media-width-label")).toHaveText("75%");
+  await page.mouse.up();
+
+  const heightHandle = noteFrame.locator('[data-resize-handle="height"]');
+  const hhBox = await heightHandle.boundingBox();
+  expect(hhBox).not.toBeNull();
+  await page.mouse.move(hhBox!.x + hhBox!.width / 2, hhBox!.y + hhBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(hhBox!.x + hhBox!.width / 2, hhBox!.y + 110, { steps: 10 });
+  await page.mouse.up();
+
+  // Wait for layout to persist in saved note markdown
+  await expect.poll(
+    () => {
+      const m = /```illustration\n(.*)\n```/.exec(noteContent);
+      if (!m) return null;
+      const parsed = JSON.parse(m[1]) as { layout?: { width?: number; height?: number } };
+      return parsed.layout ?? null;
+    },
+    { timeout: 8_000 },
+  ).toMatchObject({ width: 75 });
+
+  const persistedMatch = /```illustration\n(.*)\n```/.exec(noteContent);
+  const persistedLayout = (JSON.parse(persistedMatch![1]) as { layout: { width: number; height: number } }).layout;
+  expect(persistedLayout.width).toBe(75);
+  expect(persistedLayout.height).toBeGreaterThanOrEqual(480);
+
+  // Publish note and reload -> verify NoteMarkdown honors custom width, height, and hidden chrome in read-only mode
   await page.getByRole("button", { name: "Publish" }).click();
   await expect(page.locator("article.note-body")).toBeVisible({ timeout: 10_000 });
-  await expect(page.locator('article.note-body [data-illustration-card="midship-section"]')).toBeVisible();
-  await expect(page.locator('article.note-body [data-illustration-card="starter-simply-supported-beam"]')).toBeVisible();
+  await page.reload();
+
+  const roFrame = page.locator("article.note-body [data-illustration-frame]").first();
+  const roMedia = roFrame.locator("[data-illustration-media]");
+  const roCard = roFrame.locator('[data-illustration-card="midship-section"]');
+  await expect(roCard).toBeVisible({ timeout: 10_000 });
+  await expect(roCard).toHaveAttribute("data-illustration-chrome", "hidden");
+  await expect(roMedia).toHaveAttribute("style", /--media-scale:\s*0\.75/);
+  const roSvgBox = await roCard.locator("svg.eng-stage-svg").boundingBox();
+  expect(roSvgBox).not.toBeNull();
+  expect(Math.abs(roSvgBox!.height - persistedLayout.height)).toBeLessThanOrEqual(4);
   await expect(page.locator("article.note-body pre")).toHaveCount(0);
+
+  // Reader can still toggle details locally in read-only mode
+  await roCard.hover();
+  await roCard.locator("[data-illustration-hover-controls]").getByRole("button", { name: "Show details" }).click();
+  await expect(roCard).toHaveAttribute("data-illustration-chrome", "visible");
+  await expect(roCard.locator("[data-illustration-footer]")).toBeVisible();
 
   expect(errors).toEqual([]);
 });

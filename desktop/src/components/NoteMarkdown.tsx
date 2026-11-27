@@ -88,6 +88,12 @@ function ReadOnlyPdf({ value }: { value: string }) {
   return <PdfBlockView value={value} editable={false} compact={compact} />;
 }
 
+/** A technical illustration in the read-only note, honoring its saved layout width/height/chrome. */
+function ReadOnlyIllustration({ value }: { value: string }) {
+  const compact = useContext(MarkdownCompactContext);
+  return <IllustrationBlockView value={value} editable={false} compact={compact} />;
+}
+
 /**
  * A published note's image, in a box laid out as the image would be (taking its `note-media` class and width) with
  * its markup over it and an expand button on hover. Clicking it opens it fullscreen, read-only.
@@ -154,7 +160,7 @@ function notePre(interactive: boolean): Components["pre"] {
     if (fence("spreadsheet")) return <SpreadsheetBlockView value={text()} editable={false} />;
     if (fence("pdf")) return <ReadOnlyPdf value={text()} />;
     if (fence("listen")) return <ListenWidget value={text()} interactive={interactive} />;
-    if (fence("illustration")) return <IllustrationBlockView value={text()} editable={false} />;
+    if (fence("illustration")) return <ReadOnlyIllustration value={text()} />;
     return <pre {...props} />;
   };
 }

@@ -580,7 +580,7 @@ def test_checkin_with_nothing_to_report(client, triage_today):
 # --- Saved prompts (slash commands) -------------------------------------------
 
 
-DEFAULT_COMMANDS = ["/design-search", "/online-research", "/prep", "/rcd"]
+DEFAULT_COMMANDS = ["/design-search", "/illustration", "/online-research", "/prep", "/rcd", "/technical-illustration"]
 
 
 def commands(client, space_id=1):
@@ -600,7 +600,32 @@ def test_default_prompts_are_seeded_once(client):
     client.delete(f"/api/prompts/{prep['id']}")
     with database.SessionLocal() as db:
         main.seed_prompts(db, 1)
-    assert commands(client) == ["/design-search", "/online-research", "/rcd"]
+    assert commands(client) == [c for c in DEFAULT_COMMANDS if c != "/prep"]
+
+
+def test_illustration_prompts_are_seeded_for_the_whiteboard(client):
+    prompts = {p["command"]: p for p in client.get("/api/prompts?space_id=1").json()}
+    assert {c for c, p in prompts.items() if p["whiteboard"]} == {"/illustration", "/technical-illustration"}
+    simple, technical = prompts["/illustration"], prompts["/technical-illustration"]
+    assert "```illustration" in simple["instruction"] and "dimension" in simple["instruction"]
+    assert "```illustration" in technical["instruction"] and "hatches" in technical["instruction"]
+
+
+def test_prompt_whiteboard_flag_round_trips(client):
+    created = client.post("/api/prompts", json={"command": "/sketch", "instruction": "x", "whiteboard": True})
+    assert created.status_code == 201
+    prompt = created.json()
+    assert prompt["whiteboard"] is True
+    listed = next(p for p in client.get("/api/prompts?space_id=1").json() if p["id"] == prompt["id"])
+    assert listed["whiteboard"] is True
+
+    updated = client.put(f"/api/prompts/{prompt['id']}", json={"command": "/sketch", "instruction": "x"})
+    assert updated.json()["whiteboard"] is False
+    updated = client.put(
+        f"/api/prompts/{prompt['id']}", json={"command": "/sketch", "instruction": "x", "whiteboard": True}
+    )
+    assert updated.json()["whiteboard"] is True
+    assert client.post("/api/prompts", json={"command": "/plain", "instruction": "x"}).json()["whiteboard"] is False
 
 
 def test_new_spaces_get_their_own_default_prompts(client):

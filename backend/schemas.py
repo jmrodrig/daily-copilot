@@ -580,6 +580,7 @@ class SavedPromptIn(BaseModel):
     space_id: int = Field(default=1, description="The space the command belongs to (kept as is by `PUT`)")
     description: str = Field(default="", max_length=200, description="One line shown in the chat's command menu")
     instruction: str = Field(min_length=1, description="What the agent is told to do when the command is used")
+    whiteboard: bool = Field(default=False, description="Show this command in the whiteboard's Send to assistant dropdown")
 
     @field_validator("command")
     @classmethod

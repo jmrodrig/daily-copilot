@@ -11,7 +11,9 @@ import {
   type ReactNode,
 } from "react";
 
-import { message, uploadFile } from "../lib/api";
+import { useNavigate } from "react-router-dom";
+
+import { getJson, message, PROMPTS_CHANGED, uploadFile, type SavedPrompt } from "../lib/api";
 import {
   ILLUSTRATION_PIN_WHITEBOARD,
   stageChatAttachment,
@@ -271,10 +273,36 @@ export default function WhiteboardView({
   // The Locked layers menu, and the button it hangs from.
   const [layersMenu, setLayersMenu] = useState(false);
   const layersButtonRef = useRef<HTMLSpanElement>(null);
+  // The "Send to assistant" magic-wand menu and space saved prompts allocated to whiteboards.
+  const [assistantMenu, setAssistantMenu] = useState(false);
+  const assistantButtonRef = useRef<HTMLSpanElement>(null);
+  const [prompts, setPrompts] = useState<SavedPrompt[]>([]);
+  const navigate = useNavigate();
   const lockedLayers = doc.lockedLayers ?? [];
 
   const canInsert = editable && spaceId !== undefined;
   const isEmpty = !doc.elements.length && !doc.strokes.length && !doc.comments.length && !lockedLayers.length;
+  const hasSelection = selection.length > 0 || pickedElements.length > 0;
+  const whiteboardPrompts = prompts.filter((p) => p.whiteboard);
+
+  // Load space saved prompts allocated to the whiteboard's "Send to assistant" dropdown.
+  useEffect(() => {
+    if (!editable || spaceId === undefined) {
+      setPrompts([]);
+      return;
+    }
+    const controller = new AbortController();
+    const load = () =>
+      getJson<SavedPrompt[]>(`/api/prompts?space_id=${spaceId}`, controller.signal)
+        .then(setPrompts)
+        .catch(() => {});
+    load();
+    window.addEventListener(PROMPTS_CHANGED, load);
+    return () => {
+      controller.abort();
+      window.removeEventListener(PROMPTS_CHANGED, load);
+    };
+  }, [editable, spaceId]);
 
   // ---- The board's state and history ----
 
@@ -558,6 +586,7 @@ export default function WhiteboardView({
   function escape(): boolean {
     if (textEntryRef.current) cancelText();
     else if (eraserMenu) setEraserMenu(false);
+    else if (assistantMenu) setAssistantMenu(false);
     else if (layersMenu) setLayersMenu(false);
     else if (newComment || expanded) {
       setNewComment(null);
@@ -711,10 +740,11 @@ export default function WhiteboardView({
     setSelectedElements(new Set([element.id]));
   });
 
-  /** Rasterize the board (or current selection) and stage it in the Co-Pilot chat composer for optional notes/dimensions. */
-  async function refineWithCopilot(onlySelection: boolean) {
+  /** Rasterize the board (or current selection) and stage it in the Co-Pilot chat composer with an optional command. */
+  async function sendToAssistant(onlySelection: boolean, promptText: string) {
     if (refining) return;
     commitText();
+    setAssistantMenu(false);
     setRefining(true);
     setError(null);
     try {
@@ -723,15 +753,19 @@ export default function WhiteboardView({
         stageEl: stageRef.current,
         filename: "whiteboard-sketch.png",
       });
-      stageChatAttachment(
-        [file],
-        "Refine this whiteboard sketch into a clean, dimensioned technical illustration (```illustration block). Add or adjust dimensions/notes below if needed:\n",
-      );
+      onEscape?.();
+      stageChatAttachment([file], promptText);
     } catch (err) {
       setError(`Could not capture whiteboard sketch (${message(err)}).`);
     } finally {
       setRefining(false);
     }
+  }
+
+  function manageCommands() {
+    setAssistantMenu(false);
+    onEscape?.();
+    navigate("/space-preferences#commands");
   }
 
   // ---- Drawing ----
@@ -1158,17 +1192,41 @@ export default function WhiteboardView({
             <ToolIcon path="M2.5 2.5h11v11h-11z M6.2 2.5v11 M9.8 2.5v11 M2.5 6.2h11 M2.5 9.8h11" />
           </Segment>
           <ToolbarDivider />
-          <Segment
-            on={false}
-            label="Refine with Co-pilot"
-            disabled={isEmpty || refining}
-            onClick={() => void refineWithCopilot(false)}
+          <span ref={assistantButtonRef} className="flex">
+            <button
+              type="button"
+              title={hasSelection ? "Send selection to assistant" : "Send whiteboard to assistant"}
+              aria-label="Send to assistant"
+              aria-haspopup="menu"
+              aria-expanded={assistantMenu}
+              disabled={isEmpty || refining}
+              onClick={() => setAssistantMenu((open) => !open)}
+              className={`flex h-8 items-center gap-1.5 rounded px-2 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                assistantMenu
+                  ? "bg-accent/[0.18] text-accent-soft"
+                  : "text-accent-soft hover:bg-surface-raised hover:text-accent"
+              }`}
+            >
+              <MagicWandIcon />
+              <span>{refining ? "Capturing…" : "Send to assistant"}</span>
+              <DropdownChevronIcon />
+            </button>
+          </span>
+          <Popover
+            anchor={assistantButtonRef}
+            open={assistantMenu}
+            onClose={() => setAssistantMenu(false)}
+            label={hasSelection ? "Send selection to assistant" : "Send whiteboard to assistant"}
+            role="menu"
+            className="w-64"
           >
-            <span className="flex items-center gap-1.5 text-accent-soft">
-              <SparkIcon />
-              <span className="text-[13px] font-medium">{refining ? "Capturing…" : "Refine with Co-pilot"}</span>
-            </span>
-          </Segment>
+            <AssistantSendMenu
+              onlySelection={hasSelection}
+              prompts={whiteboardPrompts}
+              onPick={(promptText) => void sendToAssistant(hasSelection, promptText)}
+              onManage={manageCommands}
+            />
+          </Popover>
           {lockedLayers.length > 0 && (
             <>
               <span ref={layersButtonRef} className="flex">
@@ -1320,10 +1378,12 @@ export default function WhiteboardView({
             extent={selectionExtent(frame.box, frame.angle, view.zoom)}
             view={view}
             stageWidth={stageSize.width}
+            prompts={whiteboardPrompts}
             onRestack={restackSelected}
             onPage={(id, page) => void setElementPage(id, page)}
             onOpen={setOpened}
-            onRefine={() => void refineWithCopilot(true)}
+            onSendToAssistant={(promptText) => void sendToAssistant(true, promptText)}
+            onManageCommands={manageCommands}
             refining={refining}
             onLock={lockSelection}
             onDelete={deleteSelection}
@@ -1374,12 +1434,86 @@ export default function WhiteboardView({
   );
 }
 
-function SparkIcon() {
+function MagicWandIcon() {
   return (
     <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M8 1.5l1.4 3.6L13 6.5l-3.6 1.4L8 11.5l-1.4-3.6L3 6.5l3.6-1.4z" />
-      <path d="M12.8 11l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6z" />
+      <path d="M2.5 13.5L9.5 6.5" />
+      <path d="M8 5l3 3" />
+      <path d="M10.5 1.8v1.7M10.5 6.5v0M13.5 5.5h-1.7M12.6 2.9l-1 1M6.4 2.4l.7 1.3M13.6 9.6l-1.3-.7" />
     </svg>
+  );
+}
+
+function DropdownChevronIcon() {
+  return (
+    <svg aria-hidden width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="opacity-70">
+      <path d="M4 6l4 4 4-4" />
+    </svg>
+  );
+}
+
+function AssistantSendMenu({
+  onlySelection,
+  prompts,
+  onPick,
+  onManage,
+}: {
+  onlySelection: boolean;
+  prompts: SavedPrompt[];
+  onPick: (promptText: string) => void;
+  onManage: () => void;
+}) {
+  return (
+    <div className="flex flex-col">
+      <div className="flex items-center justify-between gap-2 border-b border-border-default px-2.5 py-1.5">
+        <span className="text-[11px] font-semibold tracking-wide text-text-secondary">
+          {onlySelection ? "Send selection to assistant" : "Send whiteboard to assistant"}
+        </span>
+        {onlySelection && (
+          <span className="rounded-full border border-accent/40 bg-accent/15 px-1.5 py-px font-mono text-[10px] text-accent-soft">
+            selection
+          </span>
+        )}
+      </div>
+      <div className="flex flex-col py-1">
+        {prompts.length > 0 ? (
+          prompts.map((prompt) => (
+            <button
+              key={prompt.id}
+              type="button"
+              role="menuitem"
+              onClick={() => onPick(`${prompt.command} `)}
+              className="flex w-full flex-col items-start gap-0.5 rounded-md px-2.5 py-1.5 text-left hover:bg-surface-hover focus:bg-surface-hover focus:outline-none"
+            >
+              <span className="font-mono text-xs font-semibold text-accent-soft">{prompt.command}</span>
+              {prompt.description && (
+                <span className="line-clamp-2 text-[11px] leading-snug text-text-secondary">{prompt.description}</span>
+              )}
+            </button>
+          ))
+        ) : (
+          <div className="px-2.5 py-1.5 text-[11px] text-text-secondary">No whiteboard commands enabled</div>
+        )}
+      </div>
+      <div className="my-0.5 h-px bg-border-default" />
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => onPick("")}
+        className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-text-primary hover:bg-surface-hover focus:bg-surface-hover focus:outline-none"
+      >
+        Send without command
+      </button>
+      <div className="my-0.5 h-px bg-border-default" />
+      <button
+        type="button"
+        role="menuitem"
+        onClick={onManage}
+        className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary focus:bg-surface-hover focus:outline-none"
+      >
+        <span>Manage commands…</span>
+      </button>
+    </div>
   );
 }
 
@@ -1412,19 +1546,13 @@ function BoardElement({ element, zoom }: { element: FloatingElement; zoom: numbe
 /** A technical illustration pinned on the whiteboard: vector SVG that stays razor-sharp at any board zoom. */
 function IllustrationBoardElement({ scene, width, height }: { scene: IllustrationScene; width: number; height: number }) {
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden rounded border border-border-strong bg-surface-raised">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border-default bg-surface-panel px-2 py-1 text-[11px]">
-        <span className="truncate font-semibold text-text-primary">{scene.title}</span>
-        {scene.units && <span className="font-mono text-[10px] text-text-muted">{scene.units}</span>}
-      </div>
-      <div className="min-h-0 flex-1">
-        <IllustrationStage
-          scene={scene}
-          width={Math.max(120, Math.round(width))}
-          height={Math.max(80, Math.round(height - 25))}
-          interactive={false}
-        />
-      </div>
+    <div className="h-full w-full overflow-hidden rounded border border-border-strong/70 bg-surface-raised">
+      <IllustrationStage
+        scene={scene}
+        width={Math.max(120, Math.round(width))}
+        height={Math.max(80, Math.round(height))}
+        interactive={false}
+      />
     </div>
   );
 }
@@ -1466,10 +1594,12 @@ function ElementToolbar({
   extent,
   view,
   stageWidth,
+  prompts,
   onRestack,
   onPage,
   onOpen,
-  onRefine,
+  onSendToAssistant,
+  onManageCommands,
   refining,
   onLock,
   onDelete,
@@ -1479,10 +1609,12 @@ function ElementToolbar({
   extent: Box;
   view: View;
   stageWidth: number;
+  prompts: SavedPrompt[];
   onRestack: (move: "forward" | "backward" | "front" | "back") => void;
   onPage: (id: string, page: number) => void;
   onOpen: (element: FloatingElement) => void;
-  onRefine: () => void;
+  onSendToAssistant: (promptText: string) => void;
+  onManageCommands: () => void;
   refining: boolean;
   onLock: () => void;
   onDelete: () => void;
@@ -1493,13 +1625,15 @@ function ElementToolbar({
   const pages = doc?.numPages ?? null;
   const page = pdf?.page ?? 0;
   const [pageDraft, setPageDraft] = useState(String(page + 1));
+  const [sendMenu, setSendMenu] = useState(false);
+  const sendButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => setPageDraft(String(page + 1)), [page]);
 
   const top = extent.top * view.zoom + view.y;
   const bottom = extent.bottom * view.zoom + view.y;
   const above = top > 52;
   // Kept on the stage, roughly half its own width in from either side.
-  const half = pdf ? 280 : element ? 195 : elements.length ? 165 : 105;
+  const half = pdf ? 310 : element ? 235 : elements.length ? 205 : 145;
   const center = Math.min(Math.max(((extent.left + extent.right) / 2) * view.zoom + view.x, half), Math.max(half, stageWidth - half));
 
   function commitPage() {
@@ -1571,12 +1705,44 @@ function ElementToolbar({
           <ToolIcon path="M9.5 2.5h4v4 M13.5 2.5L9 7 M6.5 13.5h-4v-4 M2.5 13.5L7 9" />
         </Segment>
       )}
-      <Segment on={false} label="Refine selection with Co-pilot" disabled={refining} onClick={onRefine}>
-        <span className="flex items-center gap-1 text-accent-soft">
-          <SparkIcon />
-          <span className="text-xs font-medium">Refine</span>
-        </span>
-      </Segment>
+      <button
+        ref={sendButtonRef}
+        type="button"
+        title="Send selection to assistant"
+        aria-label="Send to assistant"
+        aria-haspopup="menu"
+        aria-expanded={sendMenu}
+        disabled={refining}
+        onClick={() => setSendMenu((open) => !open)}
+        className={`flex h-8 items-center gap-1 rounded px-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          sendMenu ? "bg-accent/[0.18] text-accent-soft" : "text-accent-soft hover:bg-surface-hover hover:text-accent"
+        }`}
+      >
+        <MagicWandIcon />
+        <span>Send to assistant</span>
+        <DropdownChevronIcon />
+      </button>
+      <Popover
+        anchor={sendButtonRef}
+        open={sendMenu}
+        onClose={() => setSendMenu(false)}
+        label="Send selection to assistant"
+        role="menu"
+        className="w-64"
+      >
+        <AssistantSendMenu
+          onlySelection={true}
+          prompts={prompts}
+          onPick={(promptText) => {
+            setSendMenu(false);
+            onSendToAssistant(promptText);
+          }}
+          onManage={() => {
+            setSendMenu(false);
+            onManageCommands();
+          }}
+        />
+      </Popover>
       <Segment on={false} label="Lock to background" onClick={onLock}>
         <ToolIcon path={LOCK_ICON} />
       </Segment>

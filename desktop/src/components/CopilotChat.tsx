@@ -1198,12 +1198,12 @@ export default function CopilotChat({
     if (remote && target === spaceId && !sendingRef.current) void pullRemoteHistory(spaceId);
   });
 
-  // Whiteboard "Refine with Co-pilot": stage rasterized sketch + prompt in the composer so the user can add dimensions before sending.
+  // Whiteboard "Send to assistant": stage rasterized sketch + optional slash command in the composer.
   useChatEvent<ChatStageAttachmentDetail>(CHAT_STAGE_ATTACHMENT, ({ files, prompt }) => {
     if (files?.length) void attachFiles(files);
-    if (typeof prompt === "string" && prompt) {
+    if (typeof prompt === "string") {
       setInput(prompt);
-      setMenuDismissed(true);
+      setMenuDismissed(prompt.startsWith("/"));
       setTimeout(() => {
         const el = inputRef.current;
         if (el) {

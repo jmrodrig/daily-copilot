@@ -148,6 +148,15 @@ export interface IllustrationReadout {
   tone?: ReadoutTone;
 }
 
+export interface IllustrationLayout {
+  /** Width as percentage of the note text column (25–400; 100 is default and omitted). */
+  width?: number;
+  /** Custom inline stage height in pixels (180–900). */
+  height?: number;
+  /** Whether header & footer chrome are visible inline in a note. */
+  showChrome?: boolean;
+}
+
 export interface IllustrationScene {
   id: string;
   title: string;
@@ -164,6 +173,7 @@ export interface IllustrationScene {
   dimensions?: IllustrationDimension[];
   annotations?: IllustrationAnnotation[];
   readouts?: IllustrationReadout[];
+  layout?: IllustrationLayout;
 }
 
 export type ParseSceneResult =
@@ -553,6 +563,26 @@ export function parseIllustrationScene(input: string | unknown): ParseSceneResul
     }
   }
 
+  // Layout (note-specific width, height, and inline chrome visibility)
+  let layout: IllustrationLayout | undefined;
+  if (isRecord(raw.layout)) {
+    const rawW = raw.layout.width;
+    const width =
+      isFiniteNum(rawW) && Number.isInteger(rawW) && rawW >= 1 && rawW <= 400 && rawW !== 100
+        ? rawW
+        : undefined;
+    const rawH = raw.layout.height;
+    const height = isFiniteNum(rawH) ? Math.round(Math.min(900, Math.max(180, rawH))) : undefined;
+    const showChrome = typeof raw.layout.showChrome === "boolean" ? raw.layout.showChrome : undefined;
+    if (width !== undefined || height !== undefined || showChrome !== undefined) {
+      layout = {
+        ...(width !== undefined && { width }),
+        ...(height !== undefined && { height }),
+        ...(showChrome !== undefined && { showChrome }),
+      };
+    }
+  }
+
   const scene: IllustrationScene = {
     id: raw.id.trim(),
     title: raw.title,
@@ -569,6 +599,7 @@ export function parseIllustrationScene(input: string | unknown): ParseSceneResul
     ...(dimensions && dimensions.length > 0 && { dimensions }),
     ...(annotations && annotations.length > 0 && { annotations }),
     ...(readouts && readouts.length > 0 && { readouts }),
+    ...(layout && { layout }),
   };
 
   return { ok: true, scene };

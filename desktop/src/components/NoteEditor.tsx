@@ -30,7 +30,7 @@ import { message, uploadFile } from "../lib/api";
 import { ILLUSTRATION_INSERT_NOTE, useChatEvent, type IllustrationInsertNoteDetail } from "../lib/chat";
 import { checkLocalFile, isLocalHref, openLocalFile } from "../lib/localFiles";
 import type { TaskItem as TaskRow } from "../lib/tasks";
-import { IllustrationIcon, IllustrationNode } from "./IllustrationWidget";
+import { IllustrationNode } from "./IllustrationWidget";
 import MediaLightbox, { ExpandButton, isPdfUrl, MarkupOverlay } from "./MediaLightbox";
 import { LinkPanel, panelPosition, TaskPanel, type PanelDraft } from "./refPanels";
 import {
@@ -73,7 +73,6 @@ import {
   nearestWidth,
   snapWidths,
   widthLabel,
-  EMPTY_ILLUSTRATION_JSON,
   EMPTY_PDF_JSON,
   EMPTY_SPREADSHEET_WINDOW_JSON,
   EMPTY_WHITEBOARD_JSON,
@@ -463,10 +462,6 @@ export default function NoteEditor({
     if (!editor) return;
     if (item.id === "whiteboard") {
       editor.chain().focus().deleteRange(range).insertContent({ type: "whiteboard", attrs: { data: EMPTY_WHITEBOARD_JSON } }).run();
-      return;
-    }
-    if (item.id === "illustration") {
-      editor.chain().focus().deleteRange(range).insertContent({ type: "illustration", attrs: { data: EMPTY_ILLUSTRATION_JSON } }).run();
       return;
     }
     if (item.id === "spreadsheet") {
@@ -1640,14 +1635,6 @@ function Toolbar({
         onClick={() => chain().insertContent({ type: "whiteboard", attrs: { data: EMPTY_WHITEBOARD_JSON } }).run()}
       >
         <WhiteboardIcon />
-      </ToolButton>
-      <ToolButton
-        label="Insert technical illustration"
-        on={false}
-        disabled={off}
-        onClick={() => chain().insertContent({ type: "illustration", attrs: { data: EMPTY_ILLUSTRATION_JSON } }).run()}
-      >
-        <IllustrationIcon />
       </ToolButton>
       <ToolButton
         label="Insert spreadsheet"
