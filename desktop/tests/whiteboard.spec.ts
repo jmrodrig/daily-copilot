@@ -1,4 +1,6 @@
 import { test, expect, type Page, type Request } from "@playwright/test";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 /**
  * The whiteboard: a `type: whiteboard` note's page, and a ```whiteboard block embedded in a note. Needs `npm run dev`
@@ -6,6 +8,8 @@ import { test, expect, type Page, type Request } from "@playwright/test";
  */
 
 const BASE_URL = process.env.BASE_URL ?? "http://localhost:5173";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SCREENSHOTS_DIR = path.resolve(__dirname, "../screenshots");
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -43,7 +47,8 @@ function threePagePdf(): Buffer {
 type Board = {
   grid: boolean;
   elements: { id: string; kind: "image" | "pdf"; src: string; page?: number; x: number; y: number; w: number; h: number; z: number; angle?: number }[];
-  markup: { strokes: { type: string; points: unknown[] }[]; comments: unknown[] };
+  markup: { strokes: { type: string; points: { x: number; y: number; width: number }[] }[]; comments: unknown[] };
+  layout?: { width?: number; height?: number };
 };
 
 const board = (b: Partial<Board> = {}): Board => ({ grid: true, elements: [], markup: { strokes: [], comments: [] }, ...b });
@@ -298,5 +303,185 @@ test("a published note shows its embedded whiteboard read-only", async ({ page }
   await expect(page.locator("[data-whiteboard-stage]")).toBeVisible();
   await expect(page.getByRole("toolbar", { name: "Whiteboard tools" })).toHaveCount(0);
   await expect(page.locator("pre")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("selected strokes and floating elements duplicate via bubble button and Ctrl+D, and undo cleanly", async ({ page }) => {
+  const stroke = { type: "rect", color: "#ffffff", points: [{ x: 260, y: 10, width: 4 }, { x: 340, y: 90, width: 4 }] };
+  const content = JSON.stringify(
+    board({
+      elements: [{ id: "a", kind: "image", src: "/files/a.png", x: 0, y: 0, w: 200, h: 100, z: 0 }],
+      markup: { strokes: [stroke], comments: [] },
+    }),
+  );
+  const { errors, saves } = await openNote(page, { state: "draft", type: "whiteboard" }, content);
+  await page.getByRole("button", { name: /^Select/ }).click();
+
+  // Fitted at 100%, centered on content (0..340 × 0..100 -> center at 170, 50).
+  const box = await stageBox(page);
+  const origin = { x: box.x + box.width / 2 - 170, y: box.y + box.height / 2 - 50 };
+  const at = (x: number, y: number) => ({ x: origin.x + x, y: origin.y + y });
+
+  // Click floating element A -> selection bubble has icon-only Magic Wand and Duplicate button.
+  await page.mouse.click(at(100, 50).x, at(100, 50).y);
+  const imgToolbar = page.getByRole("toolbar", { name: "Image" });
+  await expect(imgToolbar).toBeVisible();
+  const wandBtn = imgToolbar.getByRole("button", { name: "Send to assistant" });
+  expect((await wandBtn.textContent())?.trim()).toBe("");
+  await imgToolbar.getByRole("button", { name: "Duplicate selection" }).click();
+
+  await expect.poll(() => saves.length && lastBoard(saves).elements.length, { timeout: 8000 }).toBe(2);
+  const afterFirstDup = lastBoard(saves).elements;
+  const copy1 = afterFirstDup.find((e) => e.id !== "a")!;
+  expect(copy1.x).toBe(24);
+  expect(copy1.y).toBe(24);
+  expect(copy1.z).toBe(1);
+
+  // Ctrl+D duplicates the newly selected copy again (+24, +24) on top, and Ctrl+Z reverts it.
+  await page.keyboard.press("Control+d");
+  await expect.poll(() => lastBoard(saves).elements.length, { timeout: 8000 }).toBe(3);
+  const copy2 = lastBoard(saves).elements.find((e) => e.id !== "a" && e.id !== copy1.id)!;
+  expect(copy2.x).toBe(48);
+  expect(copy2.y).toBe(48);
+  expect(copy2.z).toBe(2);
+
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => lastBoard(saves).elements.length, { timeout: 8000 }).toBe(2);
+
+  // Lasso both element A and the stroke, then Ctrl+D duplicates both together; Ctrl+Z reverts both.
+  await loop(page, [at(-40, -40), at(380, -40), at(380, 150), at(-40, 150)]);
+  await expect(page.getByRole("toolbar", { name: "Selection" })).toBeVisible();
+  await page.keyboard.press("Control+d");
+  await expect.poll(() => lastBoard(saves).markup.strokes.length, { timeout: 8000 }).toBe(2);
+  expect(lastBoard(saves).elements.length).toBe(4);
+  const dupStroke = lastBoard(saves).markup.strokes[1];
+  expect(dupStroke.points[0].x).toBe(284);
+  expect(dupStroke.points[0].y).toBe(34);
+
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => lastBoard(saves).markup.strokes.length, { timeout: 8000 }).toBe(1);
+  expect(lastBoard(saves).elements.length).toBe(2);
+  expect(errors).toEqual([]);
+});
+
+test("an embedded whiteboard supports width & height resize handles that persist into published view", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const errors: string[] = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+
+  let noteState: "draft" | "published" = "draft";
+  let noteContent = `Before the board.\n\n\`\`\`whiteboard\n${JSON.stringify(board())}\n\`\`\`\n\nAfter the board.`;
+
+  await page.route(/\/api\/notes\/file(\?|$)/, async (route) => {
+    const request: Request = route.request();
+    if (request.method() === "GET") {
+      return route.fulfill({ json: { path: "board.md", frontmatter: { title: "Resized Board", state: noteState }, content: noteContent } });
+    }
+    const body = request.postDataJSON() as Record<string, unknown>;
+    if (typeof body.content === "string") noteContent = body.content;
+    if (body.state === "published" || body.state === "draft") noteState = body.state;
+    return route.fulfill({ json: { path: "board.md", frontmatter: { title: "Resized Board", state: noteState }, content: noteContent } });
+  });
+  await page.route(/\/api\/tasks(\?|$)/, (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/spaces*", (route) =>
+    route.fulfill({ json: [{ id: 1, name: "Default", status_flow: null, custom_fields_schema: [], status_colors: {} }] }),
+  );
+  await page.route("**/api/tree*", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/prompts*", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/models*", (route) => route.fulfill({ json: [] }));
+  await page.route("**/health", (route) => route.fulfill({ json: {} }));
+  await page.route("**/api/chat/history*", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({ json: { space_id: 1, threads: [], active_id: null } })
+      : route.fulfill({ json: route.request().postDataJSON() }),
+  );
+
+  await page.goto(`${BASE_URL}/note?space=1&path=board.md`);
+  await page.evaluate(() => {
+    localStorage.setItem("copilot.chatOpen", "false");
+  });
+  await page.reload();
+
+  const frame = page.locator("[data-whiteboard-frame]").first();
+  const media = frame.locator("[data-whiteboard-media]");
+  await expect(frame.locator("[data-whiteboard-stage]")).toBeVisible({ timeout: 10_000 });
+  const beforeBox = await media.boundingBox();
+  expect(beforeBox).not.toBeNull();
+
+  // Drag right snap-width handle inward to 75%
+  await frame.hover();
+  const rightHandle = frame.locator('[data-resize-handle="right"]');
+  const heightHandle = frame.locator('[data-resize-handle="height"]');
+  await expect(heightHandle).toHaveAttribute("role", "separator");
+  await expect(heightHandle).toHaveAttribute("aria-orientation", "horizontal");
+  await expect(heightHandle).toHaveClass(/\bbg-accent\b/);
+  await expect(heightHandle).toHaveClass(/\bh-2\b/);
+  await expect(heightHandle).toHaveClass(/\bw-10\b/);
+  await expect(heightHandle).toHaveClass(/\brounded-full\b/);
+  await expect(heightHandle).toHaveClass(/\bborder-background\b/);
+  await expect(heightHandle).toHaveCSS("opacity", "1");
+  const rightHandleStyle = await rightHandle.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, border: cs.borderColor, radius: cs.borderRadius };
+  });
+  const heightHandleStyle = await heightHandle.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, border: cs.borderColor, radius: cs.borderRadius };
+  });
+  expect(heightHandleStyle).toEqual(rightHandleStyle);
+
+  const rhBox = await rightHandle.boundingBox();
+  expect(rhBox).not.toBeNull();
+  await page.mouse.move(rhBox!.x + rhBox!.width / 2, rhBox!.y + rhBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rhBox!.x - beforeBox!.width * 0.13, rhBox!.y + rhBox!.height / 2, { steps: 10 });
+  await expect(frame.locator(".media-width-label")).toHaveText("75%");
+  await page.mouse.up();
+
+  // Drag bottom height handle downward to grow height (~+100px from 520)
+  const hhBox = await heightHandle.boundingBox();
+  expect(hhBox).not.toBeNull();
+  await page.mouse.move(hhBox!.x + hhBox!.width / 2, hhBox!.y + hhBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(hhBox!.x + hhBox!.width / 2, hhBox!.y + 100, { steps: 10 });
+  await page.mouse.up();
+
+  // Draw a stroke after resizing to ensure WhiteboardView edits preserve layout
+  const stage = await stageBox(page);
+  await drag(page, { x: stage.x + 80, y: stage.y + 80 }, { x: stage.x + 200, y: stage.y + 140 });
+
+  await expect.poll(
+    () => {
+      const m = /```whiteboard\n(.*)\n```/.exec(noteContent);
+      if (!m) return null;
+      const parsed = JSON.parse(m[1]) as Board;
+      return parsed.markup.strokes.length > 0 ? parsed.layout ?? null : null;
+    },
+    { timeout: 8000 },
+  ).toMatchObject({ width: 75 });
+
+  const persisted = JSON.parse(/```whiteboard\n(.*)\n```/.exec(noteContent)![1]) as Board;
+  expect(persisted.layout?.width).toBe(75);
+  expect(persisted.layout?.height).toBeGreaterThanOrEqual(600);
+
+  // Screenshot: Resized embedded whiteboard in draft note with matching accent resize handles visible on hover
+  await frame.scrollIntoViewIfNeeded();
+  await frame.hover();
+  await expect(heightHandle).toHaveCSS("opacity", "1");
+  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "phase-20-whiteboard-resize.png"), fullPage: false });
+
+  // Publish & reload -> read-only Published view honors saved width & height and hides resize handles
+  await page.getByRole("button", { name: "Publish" }).click();
+  await expect(page.locator("article.note-body")).toBeVisible({ timeout: 10_000 });
+  await page.reload();
+
+  const roFrame = page.locator("article.note-body [data-whiteboard-frame]").first();
+  const roMedia = roFrame.locator("[data-whiteboard-media]");
+  await expect(roFrame.locator("[data-whiteboard-stage]")).toBeVisible({ timeout: 10_000 });
+  await expect(roMedia).toHaveAttribute("style", /--media-scale:\s*0\.75/);
+  const roBox = await roFrame.locator(".whiteboard-frame").boundingBox();
+  expect(roBox).not.toBeNull();
+  expect(Math.abs(roBox!.height - persisted.layout!.height!)).toBeLessThanOrEqual(4);
+  await expect(roFrame.locator("[data-resize-handle]")).toHaveCount(0);
   expect(errors).toEqual([]);
 });

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, typ
 import { Outlet } from "react-router-dom";
 
 import { CHAT_PROMPT } from "../lib/api";
-import { CHAT_OPEN_THREAD, CHAT_START_LINKED } from "../lib/chat";
+import { CHAT_OPEN_THREAD, CHAT_SEND_TURN, CHAT_STAGE_ATTACHMENT, CHAT_START_LINKED } from "../lib/chat";
 import { useTaskPanel } from "../lib/tasks";
 import CopilotChat from "./CopilotChat";
 import Sidebar, { AssistantButton, IconButton, ListeningDot } from "./Sidebar";
@@ -99,10 +99,10 @@ export default function Layout() {
   }, [widths]);
 
   // A question written into the chat from elsewhere (a listen widget's "Summarize Meeting"), or a conversation opened
-  // or started from a note's linked conversations, opens the chat to be seen.
+  // or started from a note's linked conversations, or a staged sketch / markup revision, opens the chat to be seen.
   useEffect(() => {
     const open = () => setChatOpen(true);
-    const events = [CHAT_PROMPT, CHAT_OPEN_THREAD, CHAT_START_LINKED];
+    const events = [CHAT_PROMPT, CHAT_OPEN_THREAD, CHAT_START_LINKED, CHAT_STAGE_ATTACHMENT, CHAT_SEND_TURN];
     for (const event of events) window.addEventListener(event, open);
     return () => {
       for (const event of events) window.removeEventListener(event, open);

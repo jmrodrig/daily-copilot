@@ -25,9 +25,12 @@ import { useEffect, useLayoutEffect, useRef, useState, useMemo, useCallback, typ
 import "katex/dist/katex.min.css";
 
 import { WIDGET_REMOVAL_CONFIRMED, WidgetRemovalGuard, type WidgetRemoval } from "../extensions/WidgetRemovalGuard";
+import { serializeIllustrationScene } from "../illustrations/schema/scene";
 import { message, uploadFile } from "../lib/api";
+import { ILLUSTRATION_INSERT_NOTE, useChatEvent, type IllustrationInsertNoteDetail } from "../lib/chat";
 import { checkLocalFile, isLocalHref, openLocalFile } from "../lib/localFiles";
 import type { TaskItem as TaskRow } from "../lib/tasks";
+import { IllustrationNode } from "./IllustrationWidget";
 import MediaLightbox, { ExpandButton, isPdfUrl, MarkupOverlay } from "./MediaLightbox";
 import { LinkPanel, panelPosition, TaskPanel, type PanelDraft } from "./refPanels";
 import {
@@ -194,6 +197,8 @@ export default function NoteEditor({
       ResizableImage.configure({ inline: true, allowBase64: false }),
       // A ```whiteboard block, shown as a live board (see WhiteboardWidget).
       WhiteboardNode.configure({ spaceId, onSave: () => onSaveRef.current() }),
+      // A ```illustration block, shown as an interactive technical SVG (see IllustrationWidget).
+      IllustrationNode,
       // A ```spreadsheet block, shown as its grid: a window onto a workbook file, or an embedded one (see SpreadsheetWidget).
       SpreadsheetNode.configure({ spaceId, onSave: () => onSaveRef.current() }),
       // A ```pdf block, shown as an inline PDF viewer (see PdfWidget).
@@ -436,6 +441,14 @@ export default function NoteEditor({
   useEffect(() => {
     editor?.setEditable(!disabled);
   }, [editor, disabled]);
+
+  // "Insert into open note" from a Co-Pilot chat illustration card: inserts the ```illustration block at cursor/end.
+  useChatEvent<IllustrationInsertNoteDetail>(ILLUSTRATION_INSERT_NOTE, (detail) => {
+    if (compact || disabled || detail.handled || !editor || editor.isDestroyed || !editor.isEditable) return;
+    detail.handled = true;
+    const data = serializeIllustrationScene(detail.scene);
+    editor.chain().focus().insertContent({ type: "illustration", attrs: { data } }).run();
+  });
 
   /** Open a panel for the text at `from`..`to` (or the caret, if they're the same). */
   function openPanel(type: "task" | "link", from: number, to: number) {

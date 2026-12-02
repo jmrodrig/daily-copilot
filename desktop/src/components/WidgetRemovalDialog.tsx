@@ -11,6 +11,13 @@ function wording(removal: WidgetRemoval): { title: string; text: string; remove:
       remove: "Remove",
     };
   }
+  if (removal.type === "illustration") {
+    return {
+      title: "Remove technical illustration?",
+      text: "This technical illustration diagram will be deleted from the note. Do you want to proceed?",
+      remove: "Remove",
+    };
+  }
   if (removal.type === "spreadsheet") {
     return {
       title: "Remove spreadsheet widget?",

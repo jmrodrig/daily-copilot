@@ -876,6 +876,33 @@ DEFAULT_PROMPTS = (
             "5) Actionable Recommendations with cited sources and URLs. Topic to investigate: "
         ),
     ),
+    schemas.SavedPromptIn(
+        command="/illustration",
+        description="Create a clean, simple conceptual SVG illustration",
+        instruction=(
+            "Create a clean, simple conceptual illustration of the following (or of the attached sketch) as a fenced "
+            "```illustration block. Focus on clear shapes, a clean visual hierarchy and true proportions. Leave "
+            "`subtitle`, `dimensions` and `readouts` empty: do NOT add CAD dimension lines, a header subtitle, "
+            "engineering callout clutter, footer readouts or other extra details unless explicitly requested, and "
+            "place any requested details directly inside the illustration body (as `annotations` or labels). Keep "
+            "labels and text to the minimal essentials, or none where the drawing is self-explanatory. Subject: "
+        ),
+        whiteboard=True,
+    ),
+    schemas.SavedPromptIn(
+        command="/technical-illustration",
+        description="Create a detailed, dimensioned technical engineering SVG illustration",
+        instruction=(
+            "Create a detailed, dimensioned technical engineering illustration of the following (or of the attached "
+            "sketch) as a fenced ```illustration block. Use true physical coordinates and proportions in real units, "
+            "CAD cross-section hatches for sectioned material, engineering glyphs for supports, pivots and centres "
+            "(CG, CB, CF), force, reaction and moment vectors where relevant, precise dimensions, clear haloed "
+            "labels. Leave `subtitle` and `readouts` empty: place any requested engineering values and details "
+            "directly inside the illustration body (as `annotations`, `dimensions` or labels), never in a header "
+            "subtitle or footer readouts. Subject: "
+        ),
+        whiteboard=True,
+    ),
 )
 
 

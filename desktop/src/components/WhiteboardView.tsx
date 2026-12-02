@@ -11,7 +11,18 @@ import {
   type ReactNode,
 } from "react";
 
-import { message, uploadFile } from "../lib/api";
+import { useNavigate } from "react-router-dom";
+
+import { getJson, message, PROMPTS_CHANGED, uploadFile, type SavedPrompt } from "../lib/api";
+import {
+  ILLUSTRATION_PIN_WHITEBOARD,
+  stageChatAttachment,
+  useChatEvent,
+  type IllustrationPinWhiteboardDetail,
+} from "../lib/chat";
+import { IllustrationCard } from "../illustrations/overlay/IllustrationCard";
+import type { IllustrationScene } from "../illustrations/schema/scene";
+import { IllustrationStage } from "../illustrations/svg/IllustrationStage";
 import MediaLightbox from "./MediaLightbox";
 import Popover from "./Popover";
 import {
@@ -61,6 +72,7 @@ import {
   acquirePdf,
   normalizeZ,
   parseWhiteboard,
+  renderWhiteboardSnapshot,
   restack,
   serializeWhiteboard,
   type FloatingElement,
@@ -97,6 +109,8 @@ const MAX_PDF_SIDE = 4096;
 const INSERT_FIT = 0.6;
 /** The room left around the content when fitting the view to it, in screen pixels. */
 const FIT_PADDING = 48;
+/** World-unit offset applied when duplicating selected strokes and floating elements. */
+const DUPLICATE_OFFSET = 24;
 
 /** The tools' keys (E picks the eraser last used). */
 const SHORTCUTS: Record<string, Tool> = { v: "select", p: "draw", e: "lasso-erase", r: "rect", o: "circle", l: "line", a: "arrow", t: "text", c: "comment", h: "pan" };
@@ -253,6 +267,7 @@ export default function WhiteboardView({
   const [newComment, setNewComment] = useState<Comment | null>(null);
 
   const [uploads, setUploads] = useState(0);
+  const [refining, setRefining] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dropping, setDropping] = useState(false);
   // The floating element opened in the lightbox.
@@ -260,10 +275,37 @@ export default function WhiteboardView({
   // The Locked layers menu, and the button it hangs from.
   const [layersMenu, setLayersMenu] = useState(false);
   const layersButtonRef = useRef<HTMLSpanElement>(null);
+  // The "Send to assistant" magic-wand menu and space saved prompts allocated to whiteboards.
+  const [assistantMenu, setAssistantMenu] = useState(false);
+  const assistantButtonRef = useRef<HTMLSpanElement>(null);
+  const [openInNewChat, setOpenInNewChat] = useState(false);
+  const [prompts, setPrompts] = useState<SavedPrompt[]>([]);
+  const navigate = useNavigate();
   const lockedLayers = doc.lockedLayers ?? [];
 
   const canInsert = editable && spaceId !== undefined;
   const isEmpty = !doc.elements.length && !doc.strokes.length && !doc.comments.length && !lockedLayers.length;
+  const hasSelection = selection.length > 0 || pickedElements.length > 0;
+  const whiteboardPrompts = prompts.filter((p) => p.whiteboard);
+
+  // Load space saved prompts allocated to the whiteboard's "Send to assistant" dropdown.
+  useEffect(() => {
+    if (!editable || spaceId === undefined) {
+      setPrompts([]);
+      return;
+    }
+    const controller = new AbortController();
+    const load = () =>
+      getJson<SavedPrompt[]>(`/api/prompts?space_id=${spaceId}`, controller.signal)
+        .then(setPrompts)
+        .catch(() => {});
+    load();
+    window.addEventListener(PROMPTS_CHANGED, load);
+    return () => {
+      controller.abort();
+      window.removeEventListener(PROMPTS_CHANGED, load);
+    };
+  }, [editable, spaceId]);
 
   // ---- The board's state and history ----
 
@@ -274,9 +316,20 @@ export default function WhiteboardView({
     lastValue.current = value;
     if (value === lastEmitted.current) return;
     const next = parseWhiteboard(value);
+    const nextJson = serializeWhiteboard(next);
+    if (serializeWhiteboard({ ...next, layout: undefined }) === serializeWhiteboard({ ...doc, layout: undefined })) {
+      // Only the embedded frame's layout changed: preserve undo/redo history and current selection.
+      const updated: WhiteboardDoc = { ...doc, layout: next.layout };
+      committed.current = updated;
+      undoStack.current = undoStack.current.map((entry) => ({ ...entry, layout: next.layout }));
+      redoStack.current = redoStack.current.map((entry) => ({ ...entry, layout: next.layout }));
+      lastEmitted.current = nextJson;
+      setDoc(updated);
+      return;
+    }
     discarded.current = doc;
     committed.current = next;
-    lastEmitted.current = serializeWhiteboard(next);
+    lastEmitted.current = nextJson;
     undoStack.current = [];
     redoStack.current = [];
     setHistoryVersion((n) => n + 1);
@@ -364,6 +417,35 @@ export default function WhiteboardView({
     }));
     setSelected(new Set());
     setSelectedElements(new Set());
+  }
+
+  /** Duplicate the selected strokes and/or floating elements offset by (+24, +24), stacked on top, and select the copies. */
+  function duplicateSelection() {
+    if (!editable || busy || dragging()) return;
+    if (!selection.length && !pickedElements.length) return;
+    commitText();
+    const newStrokes: Stroke[] = selection.map((s) => ({
+      ...s,
+      points: s.points.map((p) => ({ ...p, x: p.x + DUPLICATE_OFFSET, y: p.y + DUPLICATE_OFFSET })),
+    }));
+    const orderedPicked = [...pickedElements].sort((a, b) => a.z - b.z);
+    const newElements: FloatingElement[] = orderedPicked.map((el) => ({
+      ...el,
+      id: newId(),
+      x: el.x + DUPLICATE_OFFSET,
+      y: el.y + DUPLICATE_OFFSET,
+    }));
+    setDoc((d) => {
+      const maxZ = d.elements.reduce((m, e) => Math.max(m, e.z), -1);
+      const stackedCopies = newElements.map((el, i) => ({ ...el, z: maxZ + 1 + i }));
+      return {
+        ...d,
+        strokes: newStrokes.length ? [...d.strokes, ...newStrokes] : d.strokes,
+        elements: stackedCopies.length ? normalizeZ([...d.elements, ...stackedCopies]) : d.elements,
+      };
+    });
+    setSelected(new Set(newStrokes));
+    setSelectedElements(new Set(newElements.map((e) => e.id)));
   }
 
   /** Lock the selection into the background, as a new layer behind everything else. */
@@ -547,6 +629,7 @@ export default function WhiteboardView({
   function escape(): boolean {
     if (textEntryRef.current) cancelText();
     else if (eraserMenu) setEraserMenu(false);
+    else if (assistantMenu) setAssistantMenu(false);
     else if (layersMenu) setLayersMenu(false);
     else if (newComment || expanded) {
       setNewComment(null);
@@ -566,7 +649,10 @@ export default function WhiteboardView({
     else if (!editable) handled = false;
     else if (mod && key === "z") e.shiftKey ? redo() : undo();
     else if (mod && key === "y") redo();
-    else if (mod && key === "s") onSave?.();
+    else if (mod && key === "d") {
+      if (!frame || dragging()) handled = false;
+      else duplicateSelection();
+    } else if (mod && key === "s") onSave?.();
     else if (e.key === "Delete" || e.key === "Backspace") {
       if (!frame || dragging()) handled = false;
       else deleteSelection();
@@ -667,6 +753,65 @@ export default function WhiteboardView({
   function restackSelected(move: "forward" | "backward" | "front" | "back") {
     const ids = new Set(pickedElements.map((e) => e.id));
     if (ids.size) setElements((all) => restack(all, ids, move));
+  }
+
+  /** Pin an illustration scene from Co-Pilot onto the board as a crisp vector floating element. */
+  useChatEvent<IllustrationPinWhiteboardDetail>(ILLUSTRATION_PIN_WHITEBOARD, (detail) => {
+    if (!editable || detail.handled) return;
+    detail.handled = true;
+    const center = stageCenter();
+    const v = viewRef.current;
+    const { width, height } = stageSizeRef.current;
+    const baseW = 540;
+    const baseH = 340;
+    const scale =
+      width > 0 && height > 0
+        ? Math.min(1 / v.zoom, (width * INSERT_FIT) / v.zoom / baseW, (height * INSERT_FIT) / v.zoom / baseH)
+        : 1;
+    const w = Math.max(220, baseW * scale);
+    const h = Math.max(150, baseH * scale);
+    const element: FloatingElement = {
+      id: newId(),
+      kind: "illustration",
+      scene: detail.scene,
+      x: center.x - w / 2,
+      y: center.y - h / 2,
+      w,
+      h,
+      z: 0,
+    };
+    setDoc((d) => ({ ...d, elements: normalizeZ([...d.elements, { ...element, z: d.elements.length }]) }));
+    setTool("select");
+    setSelected(new Set());
+    setSelectedElements(new Set([element.id]));
+  });
+
+  /** Rasterize the board (or current selection) and stage it in the Co-Pilot chat composer with an optional command. */
+  async function sendToAssistant(onlySelection: boolean, promptText: string) {
+    if (refining) return;
+    commitText();
+    setAssistantMenu(false);
+    setRefining(true);
+    setError(null);
+    try {
+      const file = await renderWhiteboardSnapshot(doc, {
+        selection: onlySelection ? { strokes: selection, elements: pickedElements } : undefined,
+        stageEl: stageRef.current,
+        filename: "whiteboard-sketch.png",
+      });
+      onEscape?.();
+      stageChatAttachment([file], promptText, { newChat: openInNewChat });
+    } catch (err) {
+      setError(`Could not capture whiteboard sketch (${message(err)}).`);
+    } finally {
+      setRefining(false);
+    }
+  }
+
+  function manageCommands() {
+    setAssistantMenu(false);
+    onEscape?.();
+    navigate("/space-preferences#commands");
   }
 
   // ---- Drawing ----
@@ -1092,6 +1237,44 @@ export default function WhiteboardView({
           <Segment on={doc.grid} label="Grid (G)" onClick={toggleGrid}>
             <ToolIcon path="M2.5 2.5h11v11h-11z M6.2 2.5v11 M9.8 2.5v11 M2.5 6.2h11 M2.5 9.8h11" />
           </Segment>
+          <ToolbarDivider />
+          <span ref={assistantButtonRef} className="flex">
+            <button
+              type="button"
+              title={hasSelection ? "Send selection to assistant" : "Send whiteboard to assistant"}
+              aria-label="Send to assistant"
+              aria-haspopup="menu"
+              aria-expanded={assistantMenu}
+              disabled={isEmpty || refining}
+              onClick={() => setAssistantMenu((open) => !open)}
+              className={`flex h-8 items-center gap-1.5 rounded px-2 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                assistantMenu
+                  ? "bg-accent/[0.18] text-accent-soft"
+                  : "text-accent-soft hover:bg-surface-raised hover:text-accent"
+              }`}
+            >
+              <MagicWandIcon />
+              <span>{refining ? "Capturing…" : "Send to assistant"}</span>
+              <DropdownChevronIcon />
+            </button>
+          </span>
+          <Popover
+            anchor={assistantButtonRef}
+            open={assistantMenu}
+            onClose={() => setAssistantMenu(false)}
+            label={hasSelection ? "Send selection to assistant" : "Send whiteboard to assistant"}
+            role="menu"
+            className="w-64"
+          >
+            <AssistantSendMenu
+              onlySelection={hasSelection}
+              prompts={whiteboardPrompts}
+              openInNewChat={openInNewChat}
+              onOpenInNewChatChange={setOpenInNewChat}
+              onPick={(promptText) => void sendToAssistant(hasSelection, promptText)}
+              onManage={manageCommands}
+            />
+          </Popover>
           {lockedLayers.length > 0 && (
             <>
               <span ref={layersButtonRef} className="flex">
@@ -1243,9 +1426,16 @@ export default function WhiteboardView({
             extent={selectionExtent(frame.box, frame.angle, view.zoom)}
             view={view}
             stageWidth={stageSize.width}
+            prompts={whiteboardPrompts}
+            openInNewChat={openInNewChat}
+            onOpenInNewChatChange={setOpenInNewChat}
             onRestack={restackSelected}
             onPage={(id, page) => void setElementPage(id, page)}
             onOpen={setOpened}
+            onSendToAssistant={(promptText) => void sendToAssistant(true, promptText)}
+            onManageCommands={manageCommands}
+            refining={refining}
+            onDuplicate={duplicateSelection}
             onLock={lockSelection}
             onDelete={deleteSelection}
           />
@@ -1285,7 +1475,122 @@ export default function WhiteboardView({
           </Segment>
         </div>
       </div>
-      {opened && <MediaLightbox src={opened.src} onClose={() => setOpened(null)} editable={editable} />}
+      {opened &&
+        (opened.kind === "illustration" ? (
+          <IllustrationCard
+            scene={opened.scene}
+            initialFullscreen
+            allowMarkup={editable}
+            allowInsert={false}
+            onCloseFullscreen={() => setOpened(null)}
+          />
+        ) : (
+          <MediaLightbox src={opened.src} onClose={() => setOpened(null)} editable={editable} />
+        ))}
+    </div>
+  );
+}
+
+function MagicWandIcon() {
+  return (
+    <svg aria-hidden width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.5 13.5L9.5 6.5" />
+      <path d="M8 5l3 3" />
+      <path d="M10.5 1.8v1.7M10.5 6.5v0M13.5 5.5h-1.7M12.6 2.9l-1 1M6.4 2.4l.7 1.3M13.6 9.6l-1.3-.7" />
+    </svg>
+  );
+}
+
+function DropdownChevronIcon() {
+  return (
+    <svg aria-hidden width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="opacity-70">
+      <path d="M4 6l4 4 4-4" />
+    </svg>
+  );
+}
+
+function AssistantSendMenu({
+  onlySelection,
+  prompts,
+  openInNewChat,
+  onOpenInNewChatChange,
+  onPick,
+  onManage,
+}: {
+  onlySelection: boolean;
+  prompts: SavedPrompt[];
+  openInNewChat: boolean;
+  onOpenInNewChatChange: (checked: boolean) => void;
+  onPick: (promptText: string) => void;
+  onManage: () => void;
+}) {
+  return (
+    <div className="flex flex-col">
+      <div className="flex items-center justify-between gap-2 border-b border-border-default px-2.5 py-1.5">
+        <span className="text-[11px] font-semibold tracking-wide text-text-secondary">
+          {onlySelection ? "Send selection to assistant" : "Send whiteboard to assistant"}
+        </span>
+        {onlySelection && (
+          <span className="rounded-full border border-accent/40 bg-accent/15 px-1.5 py-px font-mono text-[10px] text-accent-soft">
+            selection
+          </span>
+        )}
+      </div>
+      <div className="flex flex-col py-1">
+        {prompts.length > 0 ? (
+          prompts.map((prompt) => (
+            <button
+              key={prompt.id}
+              type="button"
+              role="menuitem"
+              onClick={() => onPick(`${prompt.command} `)}
+              className="flex w-full flex-col items-start gap-0.5 rounded-md px-2.5 py-1.5 text-left hover:bg-surface-hover focus:bg-surface-hover focus:outline-none"
+            >
+              <span className="font-mono text-xs font-semibold text-accent-soft">{prompt.command}</span>
+              {prompt.description && (
+                <span className="line-clamp-2 text-[11px] leading-snug text-text-secondary">{prompt.description}</span>
+              )}
+            </button>
+          ))
+        ) : (
+          <div className="px-2.5 py-1.5 text-[11px] text-text-secondary">No whiteboard commands enabled</div>
+        )}
+      </div>
+      <div className="my-0.5 h-px bg-border-default" />
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => onPick("")}
+        className="flex w-full items-center rounded-md px-2.5 py-1.5 text-left text-xs text-text-primary hover:bg-surface-hover focus:bg-surface-hover focus:outline-none"
+      >
+        Send without command
+      </button>
+      <div className="my-0.5 h-px bg-border-default" />
+      <label
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        className="flex cursor-pointer select-none items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary"
+      >
+        <span>Open in new chat</span>
+        <input
+          type="checkbox"
+          checked={openInNewChat}
+          onChange={(e) => {
+            e.stopPropagation();
+            onOpenInNewChatChange(e.target.checked);
+          }}
+          className="h-3.5 w-3.5 cursor-pointer rounded border-border-strong accent-accent"
+        />
+      </label>
+      <div className="my-0.5 h-px bg-border-default" />
+      <button
+        type="button"
+        role="menuitem"
+        onClick={onManage}
+        className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary focus:bg-surface-hover focus:outline-none"
+      >
+        <span>Manage commands…</span>
+      </button>
     </div>
   );
 }
@@ -1300,14 +1605,32 @@ const LOCK_ICON = "M3.5 7.5h9v6h-9z M5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5";
 function BoardElement({ element, zoom }: { element: FloatingElement; zoom: number }) {
   return (
     <div
+      data-board-element={element.id}
+      data-board-element-kind={element.kind}
       className="absolute overflow-hidden shadow-lg shadow-black/40"
       style={{ left: element.x, top: element.y, width: element.w, height: element.h, transform: rotation(element) }}
     >
       {element.kind === "pdf" ? (
         <PdfPage src={element.src} page={element.page ?? 0} width={element.w} zoom={zoom} />
+      ) : element.kind === "illustration" ? (
+        <IllustrationBoardElement scene={element.scene} width={element.w} height={element.h} />
       ) : (
         <ImageElement src={element.src} />
       )}
+    </div>
+  );
+}
+
+/** A technical illustration pinned on the whiteboard: vector SVG that stays razor-sharp at any board zoom. */
+function IllustrationBoardElement({ scene, width, height }: { scene: IllustrationScene; width: number; height: number }) {
+  return (
+    <div className="h-full w-full overflow-hidden rounded border border-border-strong/70 bg-surface-raised">
+      <IllustrationStage
+        scene={scene}
+        width={Math.max(120, Math.round(width))}
+        height={Math.max(80, Math.round(height))}
+        interactive={false}
+      />
     </div>
   );
 }
@@ -1349,9 +1672,16 @@ function ElementToolbar({
   extent,
   view,
   stageWidth,
+  prompts,
+  openInNewChat,
+  onOpenInNewChatChange,
   onRestack,
   onPage,
   onOpen,
+  onSendToAssistant,
+  onManageCommands,
+  refining,
+  onDuplicate,
   onLock,
   onDelete,
 }: {
@@ -1360,9 +1690,16 @@ function ElementToolbar({
   extent: Box;
   view: View;
   stageWidth: number;
+  prompts: SavedPrompt[];
+  openInNewChat: boolean;
+  onOpenInNewChatChange: (checked: boolean) => void;
   onRestack: (move: "forward" | "backward" | "front" | "back") => void;
   onPage: (id: string, page: number) => void;
   onOpen: (element: FloatingElement) => void;
+  onSendToAssistant: (promptText: string) => void;
+  onManageCommands: () => void;
+  refining: boolean;
+  onDuplicate: () => void;
   onLock: () => void;
   onDelete: () => void;
 }) {
@@ -1372,13 +1709,15 @@ function ElementToolbar({
   const pages = doc?.numPages ?? null;
   const page = pdf?.page ?? 0;
   const [pageDraft, setPageDraft] = useState(String(page + 1));
+  const [sendMenu, setSendMenu] = useState(false);
+  const sendButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => setPageDraft(String(page + 1)), [page]);
 
   const top = extent.top * view.zoom + view.y;
   const bottom = extent.bottom * view.zoom + view.y;
   const above = top > 52;
   // Kept on the stage, roughly half its own width in from either side.
-  const half = pdf ? 245 : element ? 145 : elements.length ? 125 : 45;
+  const half = pdf ? 230 : element ? 165 : elements.length ? 145 : 80;
   const center = Math.min(Math.max(((extent.left + extent.right) / 2) * view.zoom + view.x, half), Math.max(half, stageWidth - half));
 
   function commitPage() {
@@ -1390,7 +1729,7 @@ function ElementToolbar({
   return (
     <div
       role="toolbar"
-      aria-label={pdf ? "PDF" : element ? "Image" : "Selection"}
+      aria-label={pdf ? "PDF" : element?.kind === "illustration" ? "Illustration" : element ? "Image" : "Selection"}
       className="absolute z-10 flex items-center gap-0.5 whitespace-nowrap rounded-lg border border-border-default bg-surface-raised px-1 py-0.5 shadow-xl"
       style={{ left: center, top: above ? top - 8 : bottom + 8, transform: `translate(-50%, ${above ? "-100%" : "0"})` }}
       onPointerDown={(e) => e.stopPropagation()}
@@ -1450,6 +1789,53 @@ function ElementToolbar({
           <ToolIcon path="M9.5 2.5h4v4 M13.5 2.5L9 7 M6.5 13.5h-4v-4 M2.5 13.5L7 9" />
         </Segment>
       )}
+      <button
+        ref={sendButtonRef}
+        type="button"
+        title="Send selection to assistant"
+        aria-label="Send to assistant"
+        aria-haspopup="menu"
+        aria-expanded={sendMenu}
+        disabled={refining}
+        onClick={() => setSendMenu((open) => !open)}
+        className={`flex h-8 w-8 items-center justify-center rounded transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          sendMenu ? "bg-accent/[0.18] text-accent-soft" : "text-accent-soft hover:bg-surface-hover hover:text-accent"
+        }`}
+      >
+        <MagicWandIcon />
+      </button>
+      <Popover
+        anchor={sendButtonRef}
+        open={sendMenu}
+        onClose={() => setSendMenu(false)}
+        label="Send selection to assistant"
+        role="menu"
+        className="w-64"
+      >
+        <AssistantSendMenu
+          onlySelection={true}
+          prompts={prompts}
+          openInNewChat={openInNewChat}
+          onOpenInNewChatChange={onOpenInNewChatChange}
+          onPick={(promptText) => {
+            setSendMenu(false);
+            onSendToAssistant(promptText);
+          }}
+          onManage={() => {
+            setSendMenu(false);
+            onManageCommands();
+          }}
+        />
+      </Popover>
+      <button
+        type="button"
+        title="Duplicate (Ctrl+D)"
+        aria-label="Duplicate selection"
+        onClick={onDuplicate}
+        className="flex h-8 min-w-8 items-center justify-center rounded px-2 text-[15px] text-text-secondary hover:bg-surface-raised hover:text-text-primary"
+      >
+        <ToolIcon path="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2 M5.5 6.5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1z M9.5 7.8v3.4 M7.8 9.5h3.4" />
+      </button>
       <Segment on={false} label="Lock to background" onClick={onLock}>
         <ToolIcon path={LOCK_ICON} />
       </Segment>

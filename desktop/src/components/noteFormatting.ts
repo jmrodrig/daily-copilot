@@ -21,6 +21,7 @@ import katex from "katex";
 import { defaultSchema, type Options as SanitizeSchema } from "rehype-sanitize";
 
 import { isLocalHref } from "../lib/localFiles";
+import { serializeIllustrationScene, STARTER_ILLUSTRATION_SCENE } from "../illustrations/schema/scene";
 
 /**
  * Text color and alignment for notes. Markdown has no syntax for either, so they're saved as inline HTML the
@@ -716,6 +717,55 @@ export const ListenBlock = Node.create({
     // On one line, with no backtick in it, so it can't end its fence early.
     const data = String(node.attrs?.data ?? EMPTY_LISTEN_JSON).replace(/\r?\n/g, " ").replace(/`/g, "\\u0060");
     return "```listen\n" + data + "\n```";
+  },
+});
+
+/** Starter technical illustration JSON inserted via `/illustration` or the note toolbar. */
+export const EMPTY_ILLUSTRATION_JSON = serializeIllustrationScene(STARTER_ILLUSTRATION_SCENE);
+const ILLUSTRATION_FENCE = /^ {0,3}```illustration[ \t]*\n([\s\S]*?)\n? {0,3}```[ \t]*(?:\n+|$)/;
+
+/**
+ * A technical engineering illustration (see `desktop/src/illustrations/`): a block atom holding an
+ * `IllustrationScene` JSON payload in `data`, read from and saved as a ```illustration fenced block.
+ * The live SVG card is a node view, added by the editor (see `IllustrationWidget`).
+ */
+export const IllustrationBlock = Node.create({
+  name: "illustration",
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: false,
+  addAttributes() {
+    return {
+      data: {
+        default: EMPTY_ILLUSTRATION_JSON,
+        parseHTML: (element: HTMLElement) => element.getAttribute("data-illustration") ?? EMPTY_ILLUSTRATION_JSON,
+        renderHTML: (attrs: Record<string, unknown>) => ({ "data-illustration": String(attrs.data ?? EMPTY_ILLUSTRATION_JSON) }),
+      },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "div[data-illustration]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["div", HTMLAttributes];
+  },
+  markdownTokenName: "illustration",
+  markdownTokenizer: {
+    name: "illustration",
+    level: "block",
+    start: (src: string) => src.indexOf("```illustration"),
+    tokenize(src) {
+      const match = ILLUSTRATION_FENCE.exec(src);
+      if (!match) return undefined;
+      return { type: "illustration", raw: match[0], text: match[1].trim() };
+    },
+  },
+  parseMarkdown: (token, h) => h.createNode("illustration", { data: (token.text as string | undefined) || EMPTY_ILLUSTRATION_JSON }),
+  renderMarkdown: (node) => {
+    // On one line, with no backtick in it, so it can't end its fence early.
+    const data = String(node.attrs?.data ?? EMPTY_ILLUSTRATION_JSON).replace(/\r?\n/g, " ").replace(/`/g, "\\u0060");
+    return "```illustration\n" + data + "\n```";
   },
 });
 

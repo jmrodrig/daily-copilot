@@ -10,8 +10,8 @@ import { SpreadsheetIcon } from "./SpreadsheetWidget";
 import { PillIcon, type RefKind } from "./referencePill";
 
 /**
- * What `/` offers: insert a new task, a link to a task, a note or a web page, a whiteboard, a spreadsheet, an embedded
- * PDF, or a listen widget.
+ * What `/` offers: insert a new task, a link to a task, a note or a web page, a whiteboard,
+ * a spreadsheet, an embedded PDF, or a listen widget.
  */
 export type SlashItem = {
   id: "task" | "link" | "whiteboard" | "spreadsheet" | "pdf" | "listen";

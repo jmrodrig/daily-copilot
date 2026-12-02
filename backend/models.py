@@ -249,6 +249,8 @@ class SavedPrompt(Versioned, Base):
     command: Mapped[str] = mapped_column(String(32), index=True)
     description: Mapped[str] = mapped_column(default="")
     instruction: Mapped[str]
+    # Listed in the whiteboard's "Send to assistant" menu.
+    whiteboard: Mapped[bool] = mapped_column(default=False, server_default="0")
     created_at: Mapped[dt.datetime] = mapped_column(server_default=func.now())
 
     def __repr__(self) -> str:

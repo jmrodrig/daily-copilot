@@ -11,6 +11,7 @@ import "katex/dist/katex.min.css";
 import { isLocalHref, openLocalFile } from "../lib/localFiles";
 import { notePath, useSpace } from "../lib/space";
 import { taskIdFromHref, useTaskPanel } from "../lib/tasks";
+import { IllustrationBlockView } from "./IllustrationWidget";
 import ListenWidget from "./ListenWidget";
 import MediaLightbox, { ExpandButton, isPdfUrl, MarkupOverlay } from "./MediaLightbox";
 import { NOTE_HTML_SCHEMA, copyCleanSelection, layoutMedia, liftCellColors } from "./noteFormatting";
@@ -87,6 +88,18 @@ function ReadOnlyPdf({ value }: { value: string }) {
   return <PdfBlockView value={value} editable={false} compact={compact} />;
 }
 
+/** A technical illustration in the read-only note, honoring its saved layout width/height/chrome. */
+function ReadOnlyIllustration({ value }: { value: string }) {
+  const compact = useContext(MarkdownCompactContext);
+  return <IllustrationBlockView value={value} editable={false} compact={compact} />;
+}
+
+/** An embedded whiteboard in the read-only note, honoring its saved layout width & height. */
+function ReadOnlyWhiteboard({ value }: { value: string }) {
+  const compact = useContext(MarkdownCompactContext);
+  return <WhiteboardFrame value={value} editable={false} compact={compact} />;
+}
+
 /**
  * A published note's image, in a box laid out as the image would be (taking its `note-media` class and width) with
  * its markup over it and an expand button on hover. Clicking it opens it fullscreen, read-only.
@@ -149,10 +162,11 @@ function notePre(interactive: boolean): Components["pre"] {
     const fence = (lang: string) => code?.type === "element" && Array.isArray(classes) && classes.includes(`language-${lang}`);
     const text = () =>
       code?.type === "element" ? code.children.map((child) => (child.type === "text" ? child.value : "")).join("").trim() : "";
-    if (fence("whiteboard")) return <WhiteboardFrame value={text()} editable={false} />;
+    if (fence("whiteboard")) return <ReadOnlyWhiteboard value={text()} />;
     if (fence("spreadsheet")) return <SpreadsheetBlockView value={text()} editable={false} />;
     if (fence("pdf")) return <ReadOnlyPdf value={text()} />;
     if (fence("listen")) return <ListenWidget value={text()} interactive={interactive} />;
+    if (fence("illustration")) return <ReadOnlyIllustration value={text()} />;
     return <pre {...props} />;
   };
 }
