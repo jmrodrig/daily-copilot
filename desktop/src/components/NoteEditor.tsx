@@ -694,9 +694,14 @@ function CheckboxIcon() {
  * The menu under a selected web-page or local-file pill in an editable note: open it, or edit the pill's text and URL.
  */
 function PillMenuWrapper({ editor }: { editor: Editor }) {
+  const menuRef = useRef<HTMLDivElement>(null);
   const options = useMemo(() => ({ placement: "bottom" as const, offset: 8 }), []);
   const shouldShow = useCallback(
-    ({ editor: e }: { editor: Editor }) => e.isEditable && e.isActive("referencePill") && e.getAttributes("referencePill").kind === "url",
+    ({ editor: e, element }: { editor: Editor; element: HTMLElement }) =>
+      (e.view.hasFocus() || element.contains(document.activeElement)) &&
+      e.isEditable &&
+      e.isActive("referencePill") &&
+      e.getAttributes("referencePill").kind === "url",
     [],
   );
   const pill = useEditorState({
@@ -709,6 +714,24 @@ function PillMenuWrapper({ editor }: { editor: Editor }) {
   const [editing, setEditing] = useState(false);
   const [label, setLabel] = useState("");
   const [href, setHref] = useState("");
+
+  // Recover if React StrictMode's cleanup rAF detaches the shared BubbleMenu element after a first-frame click.
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      if (editor.isDestroyed || !menuRef.current || menuRef.current.isConnected) return;
+      if (
+        (editor.view.hasFocus() || menuRef.current.contains(document.activeElement)) &&
+        editor.isEditable &&
+        editor.isActive("referencePill") &&
+        editor.getAttributes("referencePill").kind === "url"
+      ) {
+        editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false).setMeta("pillMenu", "hide"));
+        editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false).setMeta("pillMenu", "show"));
+        editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false).setMeta("pillMenu", "updatePosition"));
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [editor]);
 
   // Another pill (or none) selected: back to the buttons.
   useEffect(() => setEditing(false), [pill.pos]);
@@ -730,6 +753,7 @@ function PillMenuWrapper({ editor }: { editor: Editor }) {
 
   return (
     <BubbleMenu
+      ref={menuRef}
       editor={editor}
       pluginKey="pillMenu"
       options={options}
@@ -829,8 +853,13 @@ function isAttachmentHref(href: string | undefined): href is string {
  * openLocalFile), from the Open button. Extracted so its props memoize without cluttering NoteEditor's top-level hooks.
  */
 function BubbleMenuWrapper({ editor }: { editor: Editor }) {
+  const menuRef = useRef<HTMLDivElement>(null);
   const options = useMemo(() => ({ placement: "bottom" as const, offset: 8 }), []);
-  const shouldShow = useCallback(({ editor: e }: { editor: Editor }) => e.isActive("link"), []);
+  const shouldShow = useCallback(
+    ({ editor: e, element }: { editor: Editor; element: HTMLElement }) =>
+      (e.view.hasFocus() || element.contains(document.activeElement)) && e.isActive("link"),
+    [],
+  );
   // Anchor the menu to the link's full pill/anchor box rather than the collapsed caret position so clicking the
   // leading ::before icon or either edge centers the menu cleanly beneath the pill.
   const getReferencedVirtualElement = useCallback(() => {
@@ -862,10 +891,19 @@ function BubbleMenuWrapper({ editor }: { editor: Editor }) {
 
   useEffect(() => {
     const dom = editor.view.dom;
+    // Recover if React StrictMode's cleanup rAF detaches the shared BubbleMenu element after a first-frame click.
+    const raf = window.requestAnimationFrame(() => {
+      if (editor.isDestroyed || !menuRef.current || menuRef.current.isConnected) return;
+      if ((editor.view.hasFocus() || menuRef.current.contains(document.activeElement)) && editor.isActive("link")) {
+        editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false).setMeta("linkMenu", "hide"));
+        editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false).setMeta("linkMenu", "show"));
+        editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false).setMeta("linkMenu", "updatePosition"));
+      }
+    });
     // In an editable draft note, clicking an attachment pill or link selects it and shows its bubble menu (Open,
-    // Embed, Remove) rather than immediately opening a viewer. Clicking the pill's leading ::before icon or left
-    // padding lands at the link mark's start boundary where ProseMirror doesn't report the mark as active, so nudge
-    // the caret one position inside the link and ensure the bubble menu shows.
+    // Embed, Remove) rather than immediately opening a viewer. Focus first so shouldShow sees editor focus, reset any
+    // detached menu element state, and nudge the caret inside the link mark so clicking the leading ::before icon,
+    // left padding, or initial unfocused pos=1 boundary always lands strictly inside the link.
     const click = (event: MouseEvent) => {
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
@@ -873,22 +911,30 @@ function BubbleMenuWrapper({ editor }: { editor: Editor }) {
       if (!anchor || !href || anchor.closest("[data-node-view-wrapper]")) return;
       event.preventDefault();
       if (editor.isEditable) {
+        if (!editor.view.hasFocus()) editor.view.focus();
+        if (menuRef.current && !menuRef.current.isConnected) {
+          editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false).setMeta("linkMenu", "hide"));
+        }
         const { state } = editor;
         let tr = state.tr.setMeta("addToHistory", false);
-        if (!editor.isActive("link") || editor.getAttributes("link").href !== href) {
-          try {
-            const pos = editor.view.posAtDOM(anchor, 0);
-            const range = getMarkRange(state.doc.resolve(pos), state.schema.marks.link);
-            if (range && range.to > range.from) {
-              tr = tr.setSelection(TextSelection.create(state.doc, Math.min(range.from + 1, range.to)));
-            }
-          } catch {
-            // Ignore detached DOM nodes.
+        try {
+          const pos = editor.view.posAtDOM(anchor, 0);
+          const range = getMarkRange(state.doc.resolve(pos), state.schema.marks.link);
+          if (
+            range &&
+            range.to > range.from &&
+            (state.selection.from <= range.from ||
+              state.selection.to > range.to ||
+              !editor.isActive("link") ||
+              editor.getAttributes("link").href !== href)
+          ) {
+            tr = tr.setSelection(TextSelection.create(state.doc, Math.min(range.from + 1, range.to)));
           }
+        } catch {
+          // Ignore detached DOM nodes.
         }
         editor.view.dispatch(tr.setMeta("linkMenu", "show"));
         editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false).setMeta("linkMenu", "updatePosition"));
-        editor.view.focus();
         return;
       }
       if (!isAttachmentHref(href)) return;
@@ -899,7 +945,10 @@ function BubbleMenuWrapper({ editor }: { editor: Editor }) {
       }
     };
     dom.addEventListener("click", click);
-    return () => dom.removeEventListener("click", click);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      dom.removeEventListener("click", click);
+    };
   }, [editor]);
 
   /**
@@ -956,6 +1005,7 @@ function BubbleMenuWrapper({ editor }: { editor: Editor }) {
   return (
     <>
       <BubbleMenu
+        ref={menuRef}
         editor={editor}
         pluginKey="linkMenu"
         role="toolbar"

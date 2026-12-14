@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCREENSHOTS_DIR = path.resolve(__dirname, '../screenshots');
 const PDF_URL = '/api/notes/image/1/report.pdf';
+const PDF_URL_2 = '/api/notes/image/1/jp3.pdf';
 
 /** A valid minimal 1-page %PDF-1.4 document so pdf.js renders cleanly in both MediaLightbox and PdfWidget. */
 function minimalPdf(heading = 'C7801 Stability Report'): Buffer {
@@ -66,13 +67,13 @@ async function mockSharedApis(page: Page) {
   await page.route('**/api/chat/history*', (route) => route.fulfill({ json: { space_id: 1, threads: [], active_id: null } }));
   await page.route('**/health', (route) => route.fulfill({ json: { chat_model: 'gemini-2.5-pro' } }));
 
-  await page.route('**/api/notes/image/1/report.pdf.markup.json*', (route) =>
+  await page.route('**/api/notes/image/1/*.pdf.markup.json*', (route) =>
     route.fulfill({ json: { strokes: [], comments: [] } }),
   );
-  await page.route('**/api/notes/image/1/report.pdf/markup*', (route) =>
+  await page.route('**/api/notes/image/1/*.pdf/markup*', (route) =>
     route.fulfill({ json: { strokes: [], comments: [] } }),
   );
-  await page.route('**/api/notes/image/1/report.pdf', (route) =>
+  await page.route('**/api/notes/image/1/*.pdf', (route) =>
     route.fulfill({ contentType: 'application/pdf', body: pdfBuffer }),
   );
 }
@@ -207,4 +208,74 @@ test('published mode PDF attachment pill opens lightbox directly on single-click
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('canvas[data-page="1"]')).toBeVisible();
   await expect(page.getByRole('toolbar', { name: 'Link actions' })).toHaveCount(0);
+});
+
+test('initial click on a PDF pill right after load and reload opens the bubble menu immediately without focusing text first', async ({ page }) => {
+  await mockSharedApis(page);
+
+  const content = `[SPIRIT.PDF](${PDF_URL})\n\nasdfa\n\n[JP3.pdf](${PDF_URL_2})\n\nasdadfasf`;
+  await page.route('**/api/notes/file*', (route) => {
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON();
+      return route.fulfill({ json: { path: 'C7801/test.md', frontmatter: { state: 'draft', title: 'R70 - Spirit of Aura' }, content: body.content } });
+    }
+    return route.fulfill({
+      json: { path: 'C7801/test.md', frontmatter: { state: 'draft', title: 'R70 - Spirit of Aura' }, content },
+    });
+  });
+
+  await page.goto('http://localhost:5173/note?space=1&path=C7801/test.md');
+
+  const editor = page.locator('.note-body');
+  const pill1 = editor.locator(`a[href="${PDF_URL}"]:not([download])`);
+  const pill2 = editor.locator(`a[href="${PDF_URL_2}"]:not([download])`);
+  const menu = page.getByRole('toolbar', { name: 'Link actions' });
+  const openLink = menu.getByRole('link', { name: 'Open' });
+  const embedButton = menu.getByRole('button', { name: 'Embed PDF' });
+  const removeButton = menu.getByRole('button', { name: 'Remove attachment' });
+  const dialogs = page.getByRole('dialog');
+
+  // Do NOT click `.note-body` first — verify the menu is hidden before any click.
+  await expect(pill1).toBeVisible();
+  await expect(pill2).toBeVisible();
+  await expect(menu).toHaveCount(0);
+
+  // Click the first pill directly while the editor is unfocused.
+  await pill1.click();
+  await expect(menu).toBeVisible();
+  await expect(openLink).toBeVisible();
+  await expect(embedButton).toBeVisible();
+  await expect(removeButton).toBeVisible();
+  await expect(dialogs).toHaveCount(0);
+
+  // Remain visible past ProseMirror's 20ms focus timer and next animation frame.
+  await page.waitForTimeout(100);
+  await expect(menu).toBeVisible();
+  const pill1Box = (await pill1.boundingBox())!;
+  await expect
+    .poll(async () => (await menu.boundingBox())?.y ?? -1)
+    .toBeGreaterThanOrEqual(pill1Box.y + pill1Box.height);
+
+  // Click the second pill directly: bubble menu stays visible and moves beneath the second pill.
+  await pill2.click();
+  await expect(menu).toBeVisible();
+  await expect(dialogs).toHaveCount(0);
+  const pill2Box = (await pill2.boundingBox())!;
+  await expect
+    .poll(async () => (await menu.boundingBox())?.y ?? -1)
+    .toBeGreaterThanOrEqual(pill2Box.y + pill2Box.height);
+
+  // Reload the page and click the first pill directly without focusing any text first.
+  await page.reload();
+  await expect(pill1).toBeVisible();
+  await expect(menu).toHaveCount(0);
+
+  await pill1.click();
+  await expect(menu).toBeVisible();
+  await expect(openLink).toBeVisible();
+  await expect(embedButton).toBeVisible();
+  await expect(removeButton).toBeVisible();
+  await expect(dialogs).toHaveCount(0);
+  await page.waitForTimeout(100);
+  await expect(menu).toBeVisible();
 });
