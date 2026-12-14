@@ -441,21 +441,21 @@ body {
   @apply hidden;
 }
 
-/* File attachments styled as Confluence-like pills */
-.note-body a[href*="/api/notes/image/"] {
+/* File attachments styled as Confluence-like pills (excluding widget download controls like PdfWidget's) */
+.note-body a[href*="/api/notes/image/"]:not([download]) {
   @apply inline-flex items-center gap-1.5 rounded-full border border-border-default bg-surface-raised px-2.5 py-0.5 text-xs font-medium text-text-primary no-underline align-middle mx-1;
 }
-.note-body a[href*="/api/notes/image/"]:hover {
+.note-body a[href*="/api/notes/image/"]:not([download]):hover {
   @apply bg-surface-hover border-border-strong;
 }
 /* A contenteditable shows the text cursor over links (and over the marks and icon inside them) unless told otherwise,
    so the whole pill, everything in it, and its icon ask for the pointer explicitly. */
-.note-body a[href*="/api/notes/image/"],
-.note-body a[href*="/api/notes/image/"] *,
-.note-body a[href*="/api/notes/image/"]::before {
+.note-body a[href*="/api/notes/image/"]:not([download]),
+.note-body a[href*="/api/notes/image/"]:not([download]) *,
+.note-body a[href*="/api/notes/image/"]:not([download])::before {
   cursor: pointer;
 }
-.note-body a[href*="/api/notes/image/"]::before {
+.note-body a[href*="/api/notes/image/"]:not([download])::before {
   content: "";
   display: inline-block;
   width: 12px;
@@ -470,6 +470,13 @@ body {
   -webkit-mask-repeat: no-repeat;
   -webkit-mask-position: center;
   opacity: 0.7;
+}
+/* Keep PdfWidget's header download button styled like its sibling toolbar buttons rather than a prose link. */
+.note-body .pdf-frame a[download] {
+  @apply text-text-secondary no-underline;
+}
+.note-body .pdf-frame a[download]:hover {
+  @apply text-text-primary;
 }
 
 /* Links to local files and folders (file:///…, C:\…, \\server\…; see lib/localFiles): pills like attachments', with a

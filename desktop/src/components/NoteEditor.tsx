@@ -821,16 +821,37 @@ function isAttachmentHref(href: string | undefined): href is string {
 }
 
 /**
- * The menu under a link: open it, and for an uploaded file in an editable note, remove it. A linked PDF opens in the
- * lightbox, to be marked up while the note is editable, as does a click on its pill; a linked spreadsheet (.xlsx,
- * .csv, …) in full view, to be edited while the note is (see SpreadsheetModal), as does a click on its link. A link to a local file or folder
- * opens on this machine, or from the network share through a shortcut on a remote one (see openLocalFile), from the
- * Open button. Extracted so its props memoize
- * without cluttering NoteEditor's top-level hooks.
+ * The menu under a link: open it, and for an uploaded file in an editable note, embed (for PDFs) or remove it. In an
+ * editable (draft) note, clicking any link or uploaded attachment pill (PDF, spreadsheet, or other file) selects it so
+ * the user can choose Open, Embed, or Remove from its bubble menu. In a read-only editor, a click on an uploaded PDF's
+ * pill opens it in the lightbox, and an uploaded spreadsheet's link in full view (see SpreadsheetModal). A link to a
+ * local file or folder opens on this machine, or from the network share through a shortcut on a remote one (see
+ * openLocalFile), from the Open button. Extracted so its props memoize without cluttering NoteEditor's top-level hooks.
  */
 function BubbleMenuWrapper({ editor }: { editor: Editor }) {
   const options = useMemo(() => ({ placement: "bottom" as const, offset: 8 }), []);
   const shouldShow = useCallback(({ editor: e }: { editor: Editor }) => e.isActive("link"), []);
+  // Anchor the menu to the link's full pill/anchor box rather than the collapsed caret position so clicking the
+  // leading ::before icon or either edge centers the menu cleanly beneath the pill.
+  const getReferencedVirtualElement = useCallback(() => {
+    const { state } = editor;
+    const range = getMarkRange(state.selection.$from, state.schema.marks.link);
+    if (!range) return null;
+    try {
+      const { node } = editor.view.domAtPos(Math.min(range.from + 1, range.to));
+      const el = node instanceof Element ? node : node.parentElement;
+      const anchor = el?.closest("a[href]");
+      if (anchor) {
+        return {
+          getBoundingClientRect: () => anchor.getBoundingClientRect(),
+          getClientRects: () => anchor.getClientRects(),
+        };
+      }
+    } catch {
+      // Fall back to ProseMirror selection rect.
+    }
+    return null;
+  }, [editor]);
   const link = useEditorState({
     editor,
     selector: ({ editor: e }) => ({ href: e.getAttributes("link").href as string | undefined, editable: e.isEditable }),
@@ -841,18 +862,39 @@ function BubbleMenuWrapper({ editor }: { editor: Editor }) {
 
   useEffect(() => {
     const dom = editor.view.dom;
-    // A click on a link (or a local file's pill) only selects it, to open or edit from its menu; an uploaded PDF's pill
-    // opens it in the lightbox, and an uploaded spreadsheet's link in full view.
+    // In an editable draft note, clicking an attachment pill or link selects it and shows its bubble menu (Open,
+    // Embed, Remove) rather than immediately opening a viewer. Clicking the pill's leading ::before icon or left
+    // padding lands at the link mark's start boundary where ProseMirror doesn't report the mark as active, so nudge
+    // the caret one position inside the link and ensure the bubble menu shows.
     const click = (event: MouseEvent) => {
-      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
       const href = anchor?.getAttribute("href") ?? undefined;
-      if (!anchor || !isAttachmentHref(href)) return;
+      if (!anchor || !href || anchor.closest("[data-node-view-wrapper]")) return;
+      event.preventDefault();
+      if (editor.isEditable) {
+        const { state } = editor;
+        let tr = state.tr.setMeta("addToHistory", false);
+        if (!editor.isActive("link") || editor.getAttributes("link").href !== href) {
+          try {
+            const pos = editor.view.posAtDOM(anchor, 0);
+            const range = getMarkRange(state.doc.resolve(pos), state.schema.marks.link);
+            if (range && range.to > range.from) {
+              tr = tr.setSelection(TextSelection.create(state.doc, Math.min(range.from + 1, range.to)));
+            }
+          } catch {
+            // Ignore detached DOM nodes.
+          }
+        }
+        editor.view.dispatch(tr.setMeta("linkMenu", "show"));
+        editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false).setMeta("linkMenu", "updatePosition"));
+        editor.view.focus();
+        return;
+      }
+      if (!isAttachmentHref(href)) return;
       if (isPdfUrl(href)) {
-        event.preventDefault();
         setPdf({ href, name: anchor.textContent ?? "" });
       } else if (isSpreadsheetFile(href)) {
-        event.preventDefault();
         setSheet({ href, name: anchor.textContent ?? "" });
       }
     };
@@ -915,14 +957,20 @@ function BubbleMenuWrapper({ editor }: { editor: Editor }) {
     <>
       <BubbleMenu
         editor={editor}
+        pluginKey="linkMenu"
+        role="toolbar"
+        aria-label="Link actions"
         options={options}
         shouldShow={shouldShow}
-        className="flex items-center overflow-hidden rounded-lg border border-border-default bg-surface-raised shadow-xl"
+        getReferencedVirtualElement={getReferencedVirtualElement}
+        className="z-30 flex items-center overflow-hidden rounded-lg border border-border-default bg-surface-raised shadow-xl"
       >
         <a
           href={link.href}
           target="_blank"
           rel="noopener noreferrer"
+          // Keep the editor's selection on the link until the click lands.
+          onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             if (isLocalHref(link.href)) {
               event.preventDefault();
@@ -934,10 +982,11 @@ function BubbleMenuWrapper({ editor }: { editor: Editor }) {
             const { state } = editor;
             const range = getMarkRange(state.selection.$from, state.schema.marks.link);
             const opened = { href: link.href, name: range ? state.doc.textBetween(range.from, range.to) : "" };
+            editor.view.dispatch(state.tr.setMeta("addToHistory", false).setMeta("linkMenu", "hide"));
             if (isPdfUrl(link.href)) setPdf(opened);
             else setSheet(opened);
           }}
-          className="px-4 py-2 text-xs font-bold uppercase tracking-wider text-accent hover:bg-surface-hover focus:outline-none"
+          className="px-4 py-2 text-xs font-bold uppercase tracking-wider text-accent hover:bg-surface-hover focus:outline-none focus-visible:bg-surface-hover"
         >
           Open
         </a>
@@ -949,7 +998,7 @@ function BubbleMenuWrapper({ editor }: { editor: Editor }) {
             // Keep the editor's selection on the link until the click lands.
             onMouseDown={(event) => event.preventDefault()}
             onClick={embedPdf}
-            className="flex items-center gap-1.5 border-l border-border-default px-3 py-2 text-xs font-bold uppercase tracking-wider text-text-secondary hover:bg-surface-hover hover:text-accent focus:outline-none"
+            className="flex items-center gap-1.5 border-l border-border-default px-3 py-2 text-xs font-bold uppercase tracking-wider text-text-secondary hover:bg-surface-hover hover:text-accent focus:outline-none focus-visible:bg-surface-hover focus-visible:text-accent"
           >
             <PdfIcon size={12} />
             Embed
@@ -963,7 +1012,7 @@ function BubbleMenuWrapper({ editor }: { editor: Editor }) {
             // Keep the editor's selection on the link until the click lands.
             onMouseDown={(event) => event.preventDefault()}
             onClick={removeAttachment}
-            className="flex items-center gap-1.5 border-l border-border-default px-3 py-2 text-xs font-bold uppercase tracking-wider text-text-secondary hover:bg-surface-hover hover:text-accent focus:outline-none"
+            className="flex items-center gap-1.5 border-l border-border-default px-3 py-2 text-xs font-bold uppercase tracking-wider text-text-secondary hover:bg-surface-hover hover:text-accent focus:outline-none focus-visible:bg-surface-hover focus-visible:text-accent"
           >
             <TrashIcon />
             Remove
