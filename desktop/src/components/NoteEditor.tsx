@@ -194,7 +194,7 @@ export default function NoteEditor({
       // Inline, as markdown images are: `![](url)` sits in a paragraph, so saved notes parse back the same. Shown
       // column-wide and centered, with handles to resize it to a layout column or the page (see noteFormatting). Its
       // markup is kept beside it (see MediaLightbox), so the image itself is never changed.
-      ResizableImage.configure({ inline: true, allowBase64: false }),
+      ResizableImage.configure({ inline: true, allowBase64: false, onSave: () => onSaveRef.current() }),
       // A ```whiteboard block, shown as a live board (see WhiteboardWidget).
       WhiteboardNode.configure({ spaceId, onSave: () => onSaveRef.current() }),
       // A ```illustration block, shown as an interactive technical SVG (see IllustrationWidget).
@@ -1120,7 +1120,22 @@ const NoteLink = Link.extend({
   },
 });
 
-const ResizableImage = SizedImage.extend<ImageOptions>({
+type ResizableImageOptions = ImageOptions & {
+  /** Ctrl/Cmd+S while editing the caption: stopEvent keeps caption keys out of the editor's handler. */
+  onSave?: () => void;
+};
+
+const ResizableImage = SizedImage.extend<ResizableImageOptions>({
+  addOptions() {
+    return {
+      ...this.parent?.(),
+      inline: false,
+      allowBase64: false,
+      HTMLAttributes: {},
+      resize: false,
+      onSave: undefined,
+    };
+  },
   addNodeView() {
     return ReactNodeViewRenderer(ImageView, {
       className: "note-image",
@@ -1138,8 +1153,9 @@ const ResizableImage = SizedImage.extend<ImageOptions>({
  * it, or its expand button on hover, to open it fullscreen, where it can be marked up while the note is editable.
  * Its caption, below it, is its markdown title (`![alt](src "title")`), editable while it's selected.
  */
-function ImageView({ node, selected, editor, updateAttributes }: NodeViewProps) {
+function ImageView({ node, selected, editor, extension, updateAttributes }: NodeViewProps) {
   const { src, alt, title } = node.attrs as { src: string; alt: string | null; title: string | null };
+  const onSave = (extension.options as ResizableImageOptions).onSave;
   const width = (node.attrs.width as number | null) ?? 100;
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   // Kept after a drag, so the guides fade out where they were.
@@ -1151,6 +1167,15 @@ function ImageView({ node, selected, editor, updateAttributes }: NodeViewProps) 
   const [opened, setOpened] = useState(0);
   // Kept while the caption is typed in, which may move the editor's selection off the image.
   const [captioning, setCaptioning] = useState(false);
+  // Local synchronous mirror of `node.attrs.title`: TipTap's ReactNodeViewRenderer notifies portals in a microtask
+  // after React's discrete `onChange` commit, so binding `value` directly to `title` causes React to revert `dom.value`
+  // and jump the caret to the end when inserting before or inside an existing caption.
+  const [caption, setCaption] = useState(title ?? "");
+  const [syncedTitle, setSyncedTitle] = useState(title);
+  if (title !== syncedTitle) {
+    setSyncedTitle(title);
+    if ((title ?? "") !== caption) setCaption(title ?? "");
+  }
   const shown = dragWidth ?? width;
   const editable = editor.isEditable;
 
@@ -1210,11 +1235,21 @@ function ImageView({ node, selected, editor, updateAttributes }: NodeViewProps) 
         )}
         {dragWidth !== null && <span className="media-width-label">{widthLabel(dragWidth)}</span>}
       </span>
-      {editable && (selected || captioning || title) ? (
+      {editable && (selected || captioning || caption || title) ? (
         <input
           data-image-caption
-          value={title ?? ""}
-          onChange={(e) => updateAttributes({ title: e.target.value || null })}
+          value={caption}
+          onChange={(e) => {
+            const next = e.target.value;
+            setCaption(next);
+            updateAttributes({ title: next || null });
+          }}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+              e.preventDefault();
+              onSave?.();
+            }
+          }}
           onFocus={() => setCaptioning(true)}
           onBlur={() => setCaptioning(false)}
           placeholder="Add a caption"
