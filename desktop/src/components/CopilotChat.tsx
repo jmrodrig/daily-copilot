@@ -1318,6 +1318,7 @@ export default function CopilotChat({
     const controller = new AbortController();
     abortControllerRef.current = controller;
     stopPayoutRef.current = null;
+    const turnMode = mode;
     try {
       const res = await fetch("/api/chat/stream", {
         method: "POST",
@@ -1329,7 +1330,7 @@ export default function CopilotChat({
             content: historyContent(entry),
             attachments: entry.role === "user" ? (entry.attachments ?? []) : [],
           })),
-          access_mode: mode,
+          access_mode: turnMode,
           space_id: spaceId,
           note_path: context.notePath,
           model: model ?? undefined,
@@ -1344,7 +1345,7 @@ export default function CopilotChat({
       const body = await readResponse(res, (event) => {
         if (event.type === "tool_start" && event.arguments) {
           toolArgs.set(event.id, event.arguments);
-        } else if (event.type === "tool_end" && event.name === "write_note" && event.ok) {
+        } else if (event.type === "tool_end" && event.name === "write_note" && event.ok && turnMode === "write_directly") {
           const args = toolArgs.get(event.id);
           const p = args?.path;
           if (typeof p === "string") notifyNoteUpdated(spaceId, p);
