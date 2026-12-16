@@ -225,6 +225,7 @@ export default function NoteEditor({
     // Parsed once: the editor owns the text from here, and NotePage remounts it for another note.
     content: value,
     contentType: "markdown",
+    editable: !disabled,
     editorProps: {
       attributes: {
         class: `note-body markdown ${compact ? `note-body-compact ${minHeight} px-3 text-[14px]` : `${minHeight} text-[16px]`} leading-relaxed text-text-secondary focus:outline-none`,
@@ -294,7 +295,10 @@ export default function NoteEditor({
         return true;
       },
     },
-    onUpdate: ({ editor }) => onChangeRef.current(editor.getMarkdown()),
+    onUpdate: ({ editor, transaction, appendedTransactions }) => {
+      if (!transaction.docChanged && !appendedTransactions.some((tr) => tr.docChanged)) return;
+      onChangeRef.current(editor.getMarkdown());
+    },
     // A note saved before images kept their paragraph may hold one loose in the doc: repair it quietly, so it
     // neither counts as an edit nor breaks the next one.
     onCreate: ({ editor }) => {
@@ -439,7 +443,9 @@ export default function NoteEditor({
   };
 
   useEffect(() => {
-    editor?.setEditable(!disabled);
+    if (editor && editor.isEditable !== !disabled) {
+      editor.setEditable(!disabled, false);
+    }
   }, [editor, disabled]);
 
   // "Insert into open note" from a Co-Pilot chat illustration card: inserts the ```illustration block at cursor/end.
