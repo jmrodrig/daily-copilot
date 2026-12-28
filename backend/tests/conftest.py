@@ -14,6 +14,8 @@ import spaces  # noqa: E402
 import voice  # noqa: E402
 from config import Settings  # noqa: E402
 
+_REAL_SEED_CAD_RULES = spaces._seed_cad_rules
+
 
 @pytest.fixture(autouse=True)
 def data_dirs(tmp_path, monkeypatch):
@@ -52,3 +54,16 @@ def default_db(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine, autoflush=False, expire_on_commit=False))
     yield engine
     engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def no_cad_rules_seed(monkeypatch):
+    """New and migrated spaces get a default CAD rules note in real use; most tests want empty spaces, so they don't.
+    Tests of the seeding use the `seeding_cad_rules` fixture."""
+    monkeypatch.setattr(spaces, "_seed_cad_rules", lambda db, space_id: None)
+
+
+@pytest.fixture
+def seeding_cad_rules(monkeypatch, no_cad_rules_seed):
+    """Turn the default CAD rules note seeding of `spaces.create_space` / `spaces.migrate` back on."""
+    monkeypatch.setattr(spaces, "_seed_cad_rules", _REAL_SEED_CAD_RULES)

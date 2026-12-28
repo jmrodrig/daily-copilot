@@ -1,12 +1,20 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 import ColorPicker from "../components/ColorPicker";
 import { Tag } from "../components/TriageBoard";
 import { errorDetail, getJson, message, PROMPTS_CHANGED, sendJson, type SavedPrompt } from "../lib/api";
 import { checkLocalFile, copyText } from "../lib/localFiles";
 import { pillStyle } from "../lib/colors";
-import { useSpace, type CustomFieldDef, type CustomFieldType, type Space } from "../lib/space";
+import {
+  notePath,
+  useSpace,
+  type CustomFieldDef,
+  type CustomFieldType,
+  type InventorVaultMcpSettings,
+  type Space,
+  type SpaceMcpSettings,
+} from "../lib/space";
 import { DEFAULT_STATUS_COLORS, statusColor, STATUS_LABELS, STATUSES, type ProjectOption, type ProjectUpdate, type StatusFlow, type TaskStatus } from "../lib/tasks";
 import { useTitle } from "../lib/title";
 
@@ -19,9 +27,10 @@ export default function SpacePreferences() {
   useTitle("Space preferences");
   const { hash } = useLocation();
 
-  // `/space-preferences#projects` (from a project folder's menu) scrolls to that section once it's there.
+  // `/space-preferences#projects` (from a project folder's menu) scrolls to that section once it's there; the older
+  // `#cad-vault` link opens MCP servers.
   useEffect(() => {
-    if (hash && space) document.getElementById(hash.slice(1))?.scrollIntoView();
+    if (hash && space) document.getElementById(hash === "#cad-vault" ? "mcp-servers" : hash.slice(1))?.scrollIntoView();
   }, [hash, space?.id]);
 
   // Reset the form when the active space changes (or the spaces finish loading).
@@ -106,6 +115,7 @@ export default function SpacePreferences() {
       {space && (
         <RagFoldersEditor key={`rag-${space.id}`} space={space} onSave={(rag_folders) => updateSpace(space.id, { rag_folders })} />
       )}
+      {space && <McpServersSection key={`mcp-${space.id}`} space={space} />}
       {space && <SavedPromptsEditor key={`prompts-${space.id}`} spaceId={space.id} />}
       {space && <ProjectsEditor key={`projects-${space.id}`} spaceId={space.id} />}
     </div>
@@ -252,6 +262,746 @@ function RagFoldersEditor({ space, onSave }: { space: Space; onSave: (folders: s
         </p>
       </div>
     </section>
+  );
+}
+
+// --- MCP servers --------------------------------------------------------------------
+
+const DEFAULT_CAD_RULES_NOTE = "CAD Rules/Autodesk Inventor CAD Rules.md";
+
+const DEFAULT_INVENTOR_VAULT: InventorVaultMcpSettings = {
+  enabled: true,
+  use_vault: true,
+  vault_folder: null,
+  inventor_working_folder: null,
+  rules_note_path: DEFAULT_CAD_RULES_NOTE,
+};
+
+type InventorDocStatus = {
+  path: string;
+  name: string;
+  type: string;
+  dirty: boolean;
+  read_only: boolean;
+  active: boolean;
+};
+
+// GET /api/cad/status?space_id= (see CadStatusResponse in backend/schemas.py).
+type CadStatusResponse = {
+  inventor: {
+    ok?: boolean;
+    running?: boolean;
+    modal_dialog_blocking?: boolean;
+    version?: string;
+    active_project_folder?: string | null;
+    documents?: InventorDocStatus[];
+    error?: string;
+  };
+  vault: {
+    ok?: boolean;
+    connected?: boolean;
+    skipped?: boolean;
+    auth_source?: string;
+    server?: string;
+    vault_name?: string;
+    user_name?: string;
+    local_root?: string | null;
+    local_root_exists?: boolean;
+    reason?: string;
+    error?: string;
+  };
+  bridge_built: boolean;
+  addin_installed: boolean;
+  settings: InventorVaultMcpSettings;
+  working_folder: string | null;
+  working_folder_exists: boolean;
+  rules_note_exists: boolean;
+};
+
+type InstallAddinResponse = {
+  ok: boolean;
+  manifest: string;
+  restart_inventor: boolean;
+};
+
+type EnsureRulesNoteResponse = {
+  path: string;
+  created: boolean;
+  mcp_settings: SpaceMcpSettings;
+};
+
+type NoteListItem = { path: string; title?: string };
+
+function vaultSourceBadge(vault: CadStatusResponse["vault"]): { label: string; dot: string; tone: string } {
+  if (vault.auth_source === "inventor_addin") {
+    return {
+      label: "Inventor Add-in",
+      dot: "bg-project-p5002",
+      tone: "border-project-p5002/45 bg-project-p5002/10 text-project-p5002",
+    };
+  }
+  if (vault.auth_source === "standalone_vdf") {
+    return {
+      label: "Standalone VDF",
+      dot: "bg-project-p5002",
+      tone: "border-project-p5002/45 bg-project-p5002/10 text-project-p5002",
+    };
+  }
+  return {
+    label: "Local Workspace",
+    dot: vault.local_root_exists === false ? "bg-project-neutral" : "bg-accent",
+    tone:
+      vault.local_root_exists === false
+        ? "border-border-light bg-surface-raised text-text-muted"
+        : "border-accent/45 bg-accent/10 text-accent-soft",
+  };
+}
+
+/**
+ * The space's connections to external MCP servers: each connector is a card that can be switched on or off and
+ * pointed at this space's own folders and notes. Opened from `#mcp-servers` (or the older `#cad-vault`).
+ */
+function McpServersSection({ space }: { space: Space }) {
+  return (
+    <section id="mcp-servers" className="panel flex scroll-mt-4 flex-col gap-4" aria-label="MCP servers">
+      <div>
+        <h2 className="text-base font-semibold">MCP servers</h2>
+        <p className="mt-1 text-[15px] text-text-muted">
+          External tools the Co-pilot can reach through the Model Context Protocol in this space. Switch each connector
+          on or off and point it at this space&apos;s own folders and notes.
+        </p>
+      </div>
+      <InventorVaultCard space={space} />
+    </section>
+  );
+}
+
+/**
+ * The `Autodesk Inventor & Vault link` connector: which folder the CAD tools work in (a Vault working folder, or an
+ * Inventor working folder without Vault), live Inventor / Vault status, and the note CAD rule proposals go to.
+ * Every change saves the space's `mcp_settings` at once and re-checks `/api/cad/status`.
+ */
+function InventorVaultCard({ space }: { space: Space }) {
+  const { updateSpace, refreshTree } = useSpace();
+  const settings: InventorVaultMcpSettings = { ...DEFAULT_INVENTOR_VAULT, ...space.mcp_settings?.inventor_vault };
+  const folderKey = settings.use_vault ? "vault_folder" : "inventor_working_folder";
+  const savedFolder = settings[folderKey] ?? "";
+  const rulesNotePath = settings.rules_note_path || DEFAULT_CAD_RULES_NOTE;
+
+  const [status, setStatus] = useState<CadStatusResponse | null>(null);
+  const [notes, setNotes] = useState<NoteListItem[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const [folderDraft, setFolderDraft] = useState(savedFolder);
+  const [folderChecking, setFolderChecking] = useState(false);
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [folderSaved, setFolderSaved] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [pickHint, setPickHint] = useState<string | null>(null);
+
+  const [installing, setInstalling] = useState(false);
+  const [installResult, setInstallResult] = useState<InstallAddinResponse | null>(null);
+  const [installError, setInstallError] = useState<string | null>(null);
+
+  const [ensuring, setEnsuring] = useState(false);
+  const [ensureResult, setEnsureResult] = useState<EnsureRulesNoteResponse | null>(null);
+  const [ensureError, setEnsureError] = useState<string | null>(null);
+
+  async function loadStatus(signal?: AbortSignal) {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const cadStatus = await getJson<CadStatusResponse>(`/api/cad/status?space_id=${space.id}`, signal);
+      if (!signal?.aborted) setStatus(cadStatus);
+    } catch (err: unknown) {
+      if (!signal?.aborted) setLoadError(message(err));
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }
+
+  async function loadNotes(signal?: AbortSignal) {
+    const list = await getJson<NoteListItem[]>(`/api/notes?space_id=${space.id}`, signal).catch(() => null);
+    if (list && !signal?.aborted) setNotes(list);
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadStatus(controller.signal);
+    void loadNotes(controller.signal);
+    return () => controller.abort();
+  }, [space.id]);
+
+  // The folder field follows the saved folder of the selected mode.
+  useEffect(() => {
+    setFolderDraft(savedFolder);
+    setFolderError(null);
+    setPickHint(null);
+  }, [savedFolder, settings.use_vault]);
+
+  /** Save a change to this connector (keeping the space's other MCP connectors), then re-check the live status. */
+  async function save(changes: Partial<InventorVaultMcpSettings>): Promise<boolean> {
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await updateSpace(space.id, { mcp_settings: { ...space.mcp_settings, inventor_vault: { ...settings, ...changes } } });
+      void loadStatus();
+      return true;
+    } catch (err: unknown) {
+      setSaveError(message(err));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveFolder(event: FormEvent) {
+    event.preventDefault();
+    const folder = folderDraft.trim();
+    if (!folder || folderChecking || saving) return;
+    setFolderError(null);
+    setFolderSaved(false);
+    setFolderChecking(true);
+    const check = await checkLocalFile(folder);
+    setFolderChecking(false);
+    if (!check.exists) return setFolderError(check.error ?? `No folder at ${folder}.`);
+    if (check.type === "file") return setFolderError(`${folder} is a file, not a folder.`);
+    if (await save({ [folderKey]: folder })) setFolderSaved(true);
+  }
+
+  async function clearFolder() {
+    setFolderError(null);
+    setFolderSaved(false);
+    await save({ [folderKey]: null });
+  }
+
+  async function browseFolder() {
+    if (picking) return;
+    setPicking(true);
+    setFolderError(null);
+    setPickHint(null);
+    try {
+      const res = await fetch("/api/local-files/pick-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          initial_path: folderDraft.trim() || null,
+          title: settings.use_vault ? "Choose your Vault working folder" : "Choose your Inventor working folder",
+        }),
+      });
+      if (res.status === 403) {
+        setPickHint("The folder picker only opens on the computer running Daily Copilot. Type or paste the folder path instead.");
+        return;
+      }
+      if (!res.ok) throw new Error(await errorDetail(res));
+      const picked: { path: string | null } = await res.json();
+      if (picked.path) {
+        setFolderDraft(picked.path);
+        setFolderSaved(false);
+      }
+    } catch (err: unknown) {
+      setFolderError(`Could not open the folder picker (${message(err)}).`);
+    } finally {
+      setPicking(false);
+    }
+  }
+
+  async function handleInstallAddin() {
+    if (installing) return;
+    setInstalling(true);
+    setInstallError(null);
+    setInstallResult(null);
+    try {
+      setInstallResult(await sendJson<InstallAddinResponse>("POST", "/api/cad/install-addin"));
+      await loadStatus();
+    } catch (err: unknown) {
+      setInstallError(message(err));
+    } finally {
+      setInstalling(false);
+    }
+  }
+
+  async function ensureRulesNote() {
+    if (ensuring) return;
+    setEnsuring(true);
+    setEnsureError(null);
+    setEnsureResult(null);
+    try {
+      const res = await sendJson<EnsureRulesNoteResponse>("POST", "/api/cad/ensure-rules-note", { space_id: space.id });
+      // The backend linked the note; bring the space's settings up to date without changing anything else.
+      await updateSpace(space.id, { mcp_settings: res.mcp_settings });
+      setEnsureResult(res);
+      refreshTree();
+      await Promise.all([loadNotes(), loadStatus()]);
+    } catch (err: unknown) {
+      setEnsureError(message(err));
+    } finally {
+      setEnsuring(false);
+    }
+  }
+
+  const inventor = status?.inventor;
+  const vault = status?.vault;
+  const openDocs = inventor?.documents ?? [];
+  const dirtyDocs = openDocs.filter((d) => d.dirty);
+  const vaultBadge = vault && !vault.skipped ? vaultSourceBadge(vault) : null;
+  const activeProject = inventor?.active_project_folder?.trim() ?? "";
+  const showProjectFill = activeProject !== "" && activeProject.toLowerCase() !== folderDraft.trim().toLowerCase();
+  const noteList = [...(notes ?? [])].sort((a, b) => a.path.localeCompare(b.path));
+  const linkedMissing = !noteList.some((n) => n.path === rulesNotePath) || status?.rules_note_exists === false;
+  const showCreate = notes !== null && (!noteList.some((n) => n.path === DEFAULT_CAD_RULES_NOTE) || status?.rules_note_exists === false);
+  const folderMissing = status !== null && !!status.working_folder && status.working_folder_exists === false && savedFolder !== "";
+
+  return (
+    <div
+      data-testid="mcp-card-inventor-vault"
+      className="flex flex-col gap-4 rounded-xl border border-border-default bg-surface-raised/60 p-4"
+    >
+      {/* Header */}
+      <div className="flex flex-wrap items-start gap-3">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent/40 bg-accent/10">
+          <CadSectionCubeIcon />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-[15px] font-semibold text-text-primary">Autodesk Inventor &amp; Vault link</h3>
+          <p className="mt-0.5 text-[13px] text-text-muted">
+            Inventor 2025 and Vault Basic 2025 tools for Co-pilot CAD mode in this space.
+          </p>
+          {settings.enabled && status && (
+            <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Connection status">
+              {inventor?.modal_dialog_blocking ? (
+                <span className="chip border-accent/50 bg-accent/15 !py-0.5 !text-[11px] text-accent-soft">
+                  <span className="h-2 w-2 rounded-full bg-accent" />
+                  Inventor: dialog open
+                </span>
+              ) : inventor?.running ? (
+                <span className="chip border-project-p5002/45 bg-project-p5002/10 !py-0.5 !text-[11px] text-project-p5002">
+                  <span className="h-2 w-2 rounded-full bg-project-p5002" />
+                  Inventor running
+                </span>
+              ) : (
+                <span className="chip !py-0.5 !text-[11px]">
+                  <span className="h-2 w-2 rounded-full bg-project-neutral" />
+                  Inventor closed
+                </span>
+              )}
+              {settings.use_vault ? (
+                vault?.connected ? (
+                  <span className="chip border-project-p5002/45 bg-project-p5002/10 !py-0.5 !text-[11px] text-project-p5002">
+                    <span className="h-2 w-2 rounded-full bg-project-p5002" />
+                    Vault connected
+                  </span>
+                ) : (
+                  <span className="chip !py-0.5 !text-[11px]">
+                    <span className="h-2 w-2 rounded-full bg-project-neutral" />
+                    Vault offline
+                  </span>
+                )
+              ) : (
+                <span className="chip !py-0.5 !text-[11px] text-text-muted">No Vault</span>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-3">
+          <button
+            type="button"
+            role="switch"
+            data-testid="mcp-inventor-enabled"
+            aria-checked={settings.enabled}
+            aria-label="Autodesk Inventor & Vault link enabled"
+            disabled={saving}
+            onClick={() => void save({ enabled: !settings.enabled })}
+            className="flex items-center gap-2 text-xs text-text-secondary disabled:opacity-50"
+          >
+            <span className={`relative h-4 w-7 shrink-0 rounded-full transition-colors ${settings.enabled ? "bg-accent" : "bg-surface-hover"}`}>
+              <span
+                className={`absolute top-0.5 h-3 w-3 rounded-full bg-text-primary transition-[left] ${settings.enabled ? "left-3.5" : "left-0.5"}`}
+              />
+            </span>
+            {settings.enabled ? "On" : "Off"}
+          </button>
+          <button
+            type="button"
+            className="btn min-h-8 !px-2.5 !text-xs"
+            disabled={loading}
+            onClick={() => void Promise.all([loadStatus(), loadNotes()])}
+          >
+            {loading ? "Checking…" : "Refresh"}
+          </button>
+        </div>
+      </div>
+
+      {saveError && <p className="text-xs text-accent">Could not save ({saveError}).</p>}
+
+      {!settings.enabled ? (
+        <p className="rounded-lg border border-dashed border-border-default px-3 py-2 text-[13px] text-text-muted">
+          Switched off for this space: Co-pilot CAD mode won&apos;t use Inventor or Vault tools until you switch it back on.
+        </p>
+      ) : (
+        <>
+          {/* Workspace directory */}
+          <div className="flex flex-col gap-2.5 border-t border-border-default pt-3.5">
+            <span className="text-[13px] font-semibold tracking-[0.08em] text-text-muted">WORKSPACE DIRECTORY</span>
+            <div
+              role="group"
+              aria-label="Workspace directory mode"
+              data-testid="cad-workspace-mode"
+              className="inline-flex w-fit rounded-lg border border-border-default bg-background/60 p-0.5"
+            >
+              {(
+                [
+                  [true, "Vault directory"],
+                  [false, "Inventor working folder (no Vault)"],
+                ] as const
+              ).map(([useVault, label]) => (
+                <button
+                  key={label}
+                  type="button"
+                  aria-pressed={settings.use_vault === useVault}
+                  disabled={saving}
+                  onClick={() => {
+                    if (settings.use_vault === useVault) return;
+                    setFolderSaved(false);
+                    void save({ use_vault: useVault });
+                  }}
+                  className={`rounded-md px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed ${
+                    settings.use_vault === useVault
+                      ? "border border-accent/60 bg-accent/15 font-semibold text-accent-soft"
+                      : "border border-transparent font-medium text-text-secondary hover:text-text-primary"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <form onSubmit={saveFolder} className="flex flex-wrap items-end gap-2">
+              <label className="flex min-w-[16rem] flex-1 flex-col gap-1.5">
+                <span className="text-xs text-text-muted">
+                  {settings.use_vault ? "Local Vault working folder" : "Folder of CAD files Inventor works in"}
+                </span>
+                <input
+                  data-testid="cad-working-folder-input"
+                  value={folderDraft}
+                  onChange={(e) => {
+                    setFolderDraft(e.target.value);
+                    setFolderError(null);
+                    setFolderSaved(false);
+                  }}
+                  placeholder={settings.use_vault ? "e.g. C:\\VaultWorkspace" : "e.g. C:\\InventorProjects"}
+                  className="field py-1.5 font-mono"
+                />
+              </label>
+              <button
+                type="button"
+                data-testid="browse-cad-folder"
+                className="btn min-h-9"
+                disabled={picking}
+                onClick={() => void browseFolder()}
+              >
+                {picking ? "Opening…" : "Browse…"}
+              </button>
+              <button
+                type="submit"
+                data-testid="save-cad-folder"
+                className="btn-primary min-h-9"
+                disabled={!folderDraft.trim() || folderDraft.trim() === savedFolder || folderChecking || saving}
+              >
+                {folderChecking ? "Checking…" : "Save"}
+              </button>
+              {savedFolder && (
+                <button type="button" className="btn min-h-9" disabled={saving} onClick={() => void clearFolder()}>
+                  Clear
+                </button>
+              )}
+            </form>
+            {showProjectFill && (
+              <button
+                type="button"
+                data-testid="use-inventor-project-folder"
+                className="flex w-fit items-center gap-1.5 rounded-md border border-dashed border-border-strong px-2.5 py-1 text-xs text-text-secondary hover:border-accent/60 hover:text-text-primary"
+                onClick={() => {
+                  setFolderDraft(activeProject);
+                  setFolderError(null);
+                  setFolderSaved(false);
+                }}
+                title={activeProject}
+              >
+                <span>Use active Inventor project folder</span>
+                <span className="max-w-[18rem] truncate font-mono text-[11px] text-text-muted">{activeProject}</span>
+              </button>
+            )}
+            {pickHint && <p className="text-xs text-text-muted">{pickHint}</p>}
+            {folderError && <p className="text-xs text-accent">{folderError}</p>}
+            {folderSaved && !folderError && <p className="text-xs text-text-secondary">Saved.</p>}
+            {folderMissing && (
+              <p className="text-xs text-accent">The saved folder {status?.working_folder} isn&apos;t reachable from this computer.</p>
+            )}
+            {!savedFolder && !folderError && (
+              <p className="text-xs text-text-muted">
+                No folder set yet: CAD tools can still inspect open Inventor documents and files you name in chat.
+              </p>
+            )}
+          </div>
+
+          {/* Live connection status */}
+          <div className="flex flex-col gap-2.5 border-t border-border-default pt-3.5">
+            <span className="text-[13px] font-semibold tracking-[0.08em] text-text-muted">LIVE CONNECTION STATUS</span>
+            {loadError && <p className="text-xs text-accent">Could not check Inventor &amp; Vault status ({loadError}).</p>}
+            {loading && !status && !loadError && <p className="text-[13px] text-text-muted">Checking Inventor &amp; Vault status…</p>}
+            {status && (
+              <div className={`grid gap-3 ${settings.use_vault ? "md:grid-cols-2" : ""}`}>
+                {/* Inventor 2025 */}
+                <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border-default bg-surface-panel/70 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13px] font-semibold tracking-[0.06em] text-text-primary">AUTODESK INVENTOR 2025</span>
+                      {inventor?.version && <span className="font-mono text-xs text-text-muted">{inventor.version}</span>}
+                    </div>
+                    {inventor?.modal_dialog_blocking ? (
+                      <span className="chip border-accent/50 bg-accent/15 text-accent-soft">
+                        <span className="h-2 w-2 rounded-full bg-accent" />
+                        Modal dialog open
+                      </span>
+                    ) : inventor?.running ? (
+                      <span className="chip border-project-p5002/45 bg-project-p5002/10 text-project-p5002">
+                        <span className="h-2 w-2 rounded-full bg-project-p5002" />
+                        Running
+                      </span>
+                    ) : (
+                      <span className="chip">
+                        <span className="h-2 w-2 rounded-full bg-project-neutral" />
+                        Closed
+                      </span>
+                    )}
+                  </div>
+                  {inventor?.modal_dialog_blocking && (
+                    <p className="rounded-md border border-accent/45 bg-accent/10 px-2.5 py-1.5 text-xs text-accent-soft">
+                      A modal dialog is open in Inventor. Dismiss it in Inventor before running live feature inspection or COM
+                      scripts.
+                    </p>
+                  )}
+                  {inventor?.error && !inventor.modal_dialog_blocking && <p className="text-xs text-accent">{inventor.error}</p>}
+                  {inventor?.running ? (
+                    openDocs.length === 0 ? (
+                      <p className="text-xs text-text-muted">No visible CAD documents currently open.</p>
+                    ) : (
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                          <span>
+                            {openDocs.length} open document{openDocs.length === 1 ? "" : "s"}
+                          </span>
+                          {dirtyDocs.length > 0 && (
+                            <span className="font-medium text-accent-soft">
+                              · {dirtyDocs.length} unsaved{settings.use_vault ? " (save in Inventor before Vault check-in)" : ""}
+                            </span>
+                          )}
+                        </div>
+                        <ul className="divide-y divide-border-default/60 rounded-md border border-border-default bg-background/70">
+                          {openDocs.map((doc) => (
+                            <li key={doc.path || doc.name} className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 text-xs">
+                              <span className="min-w-0 flex-1 truncate font-mono text-text-primary" title={doc.path}>
+                                {doc.name}
+                              </span>
+                              <span className="font-mono text-[11px] uppercase text-text-muted">{doc.type}</span>
+                              {doc.active && (
+                                <span className="rounded border border-accent/45 bg-accent/15 px-1.5 py-px font-mono text-[10px] font-medium text-accent-soft">
+                                  Active
+                                </span>
+                              )}
+                              {doc.dirty && (
+                                <span className="rounded border border-accent/55 bg-accent/15 px-1.5 py-px text-[11px] font-medium text-accent-soft">
+                                  Unsaved
+                                </span>
+                              )}
+                              {doc.read_only && (
+                                <span className="rounded border border-border-default bg-surface-raised px-1.5 py-px text-[11px] text-text-muted">
+                                  Read-only
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )
+                  ) : (
+                    <p className="text-xs text-text-muted">
+                      Inventor is not running. Headless ApprenticeServer inspection still works in CAD mode.
+                    </p>
+                  )}
+                </div>
+
+                {/* Vault Basic 2025 */}
+                {settings.use_vault ? (
+                  <div className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border-default bg-surface-panel/70 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[13px] font-semibold tracking-[0.06em] text-text-primary">AUTODESK VAULT BASIC 2025</span>
+                      {vaultBadge && (
+                        <span className={`chip ${vaultBadge.tone}`}>
+                          <span className={`h-2 w-2 rounded-full ${vaultBadge.dot}`} />
+                          {vaultBadge.label}
+                        </span>
+                      )}
+                    </div>
+                    <dl className="grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+                      {vault?.connected && vault.server && (
+                        <>
+                          <dt className="text-text-muted">Vault server</dt>
+                          <dd className="truncate font-mono text-text-primary">
+                            {vault.server}
+                            {vault.vault_name ? ` / ${vault.vault_name}` : ""}
+                          </dd>
+                        </>
+                      )}
+                      {vault?.connected && vault.user_name && (
+                        <>
+                          <dt className="text-text-muted">Signed in as</dt>
+                          <dd className="truncate font-mono text-text-primary">{vault.user_name}</dd>
+                        </>
+                      )}
+                      {vault?.local_root && (
+                        <>
+                          <dt className="text-text-muted">Working folder</dt>
+                          <dd className="truncate font-mono text-text-secondary" title={vault.local_root}>
+                            {vault.local_root}
+                            {vault.local_root_exists === false && <span className="ml-1.5 font-sans text-accent">(not found)</span>}
+                          </dd>
+                        </>
+                      )}
+                      <dt className="text-text-muted">Bridge add-in</dt>
+                      <dd className="flex flex-wrap items-center gap-x-2 text-text-secondary">
+                        <span>{status.addin_installed ? "Installed for Inventor 2025" : "Not installed"}</span>
+                        <span className="text-text-muted">·</span>
+                        <span className="text-text-muted">{status.bridge_built ? "Bridge compiled" : "Builds on first use"}</span>
+                      </dd>
+                    </dl>
+                    {(vault?.reason || vault?.error) && !vault?.connected && (
+                      <p className="text-xs text-text-muted">{vault.error || vault.reason}</p>
+                    )}
+                    {!status.addin_installed && (
+                      <div className="flex flex-col gap-1.5 border-t border-border-default pt-2.5">
+                        <button
+                          type="button"
+                          data-testid="install-inventor-addin"
+                          className="btn-primary w-fit !min-h-8 !px-3 !text-xs"
+                          disabled={installing}
+                          onClick={() => void handleInstallAddin()}
+                        >
+                          {installing ? "Installing…" : "Install Inventor Bridge Add-in"}
+                        </button>
+                        <span className="text-xs text-text-muted">
+                          Shares Inventor&apos;s active Vault Basic sign-in without storing a separate Vault password.
+                        </span>
+                      </div>
+                    )}
+                    {installResult && (
+                      <p className="rounded-md border border-project-p5002/40 bg-project-p5002/10 px-2.5 py-1.5 text-xs text-text-primary">
+                        Installed add-in manifest at <span className="break-all font-mono">{installResult.manifest}</span>.
+                        {installResult.restart_inventor && " Restart Inventor 2025 once to load the bridge add-in."}
+                      </p>
+                    )}
+                    {installError && <p className="text-xs text-accent">Could not install add-in ({installError}).</p>}
+                  </div>
+                ) : (
+                  <p
+                    data-testid="cad-no-vault-note"
+                    className="rounded-lg border border-dashed border-border-default px-3 py-2 text-xs text-text-muted"
+                  >
+                    Inventor working folder mode: CAD files are read straight from the folder above, and Vault check-out /
+                    check-in is bypassed.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* CAD rules note */}
+          <div className="flex flex-col gap-2.5 border-t border-border-default pt-3.5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <span className="text-[13px] font-semibold tracking-[0.08em] text-text-muted">CAD RULES NOTE</span>
+              <span className="text-xs text-text-muted">Where CAD rule proposals from chat are written.</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                data-testid="cad-rules-note-select"
+                aria-label="CAD rules note"
+                value={rulesNotePath}
+                disabled={saving || notes === null}
+                onChange={(e) => {
+                  setEnsureResult(null);
+                  void save({ rules_note_path: e.target.value });
+                }}
+                className="field min-w-[16rem] flex-1 py-1.5 font-mono text-[13px]"
+              >
+                {linkedMissing && <option value={rulesNotePath}>{rulesNotePath} (not created yet)</option>}
+                {noteList.map((note) => (
+                  <option key={note.path} value={note.path}>
+                    {note.path}
+                  </option>
+                ))}
+              </select>
+              {status?.rules_note_exists && (
+                <Link
+                  data-testid="open-cad-rules-note"
+                  to={notePath(space.id, rulesNotePath)}
+                  className="btn min-h-9 !text-xs"
+                >
+                  Open note
+                </Link>
+              )}
+            </div>
+            {showCreate && (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  data-testid="ensure-cad-rules-note"
+                  className="btn !min-h-8 !px-3 !text-xs"
+                  disabled={ensuring}
+                  onClick={() => void ensureRulesNote()}
+                >
+                  {ensuring ? "Creating…" : 'Create "Autodesk Inventor CAD Rules" note'}
+                </button>
+                <span className="text-xs text-text-muted">
+                  Adds <span className="font-mono text-text-secondary">{DEFAULT_CAD_RULES_NOTE}</span> as Reference Data and
+                  links it.
+                </span>
+              </div>
+            )}
+            {ensureResult && (
+              <p className="rounded-md border border-project-p5002/40 bg-project-p5002/10 px-2.5 py-1.5 text-xs text-text-primary">
+                {ensureResult.created ? "Created and linked " : "Linked "}
+                <span className="font-mono">{ensureResult.path}</span>.
+              </p>
+            )}
+            {ensureError && <p className="text-xs text-accent">Could not create the CAD rules note ({ensureError}).</p>}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function CadSectionCubeIcon() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinejoin="round"
+      className="shrink-0 text-accent"
+      aria-hidden
+    >
+      <polygon points="8,1.5 14,5 8,8.5 2,5" fill="currentColor" fillOpacity="0.25" />
+      <path d="M2 5v6l6 3.5 6-3.5V5" />
+      <path d="M8 8.5v6" />
+    </svg>
   );
 }
 

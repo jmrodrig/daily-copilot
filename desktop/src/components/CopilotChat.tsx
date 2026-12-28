@@ -42,7 +42,7 @@ import {
 import { IllustrationCard } from "../illustrations/overlay/IllustrationCard";
 import { parseIllustrationScene } from "../illustrations/schema/scene";
 import { notifyNoteUpdated } from "../lib/notes";
-import { notePath, useSpace } from "../lib/space";
+import { notePath, useSpace, type InventorVaultMcpSettings } from "../lib/space";
 import MediaLightbox, { isPdfUrl } from "./MediaLightbox";
 import { cleanMathForClipboard, copyCleanSelection } from "./noteFormatting";
 import Popover from "./Popover";
@@ -59,8 +59,42 @@ type ProposedEdit = {
   previous_frontmatter: Frontmatter | null;
   base_hash: string | null;
 };
+type VaultCheckinFileItem = {
+  path: string;
+  vault_path: string | null;
+  file_hash: string;
+  kind: string;
+  is_new: boolean;
+  current_version: number | null;
+  checked_out_to_me: boolean | null;
+  child_vault_paths: string[];
+};
+type ProposedVaultCheckin = {
+  files: VaultCheckinFileItem[];
+  comment: string;
+  keep_checked_out: boolean;
+  dirty_documents: string[];
+  warnings: string[];
+};
+type VaultCheckinResultItem = {
+  path: string;
+  vault_path?: string;
+  version?: number;
+  ok?: boolean;
+};
+type ApplyVaultCheckinResponse = {
+  ok: boolean;
+  results: VaultCheckinResultItem[];
+  error?: string | null;
+};
 type ToolCall = { name: string; arguments: Record<string, unknown>; ok: boolean };
-type ChatResponse = { reply: string; proposed_edits: ProposedEdit[]; written_paths: string[]; tool_calls: ToolCall[] };
+type ChatResponse = {
+  reply: string;
+  proposed_edits: ProposedEdit[];
+  proposed_checkins?: ProposedVaultCheckin[];
+  written_paths: string[];
+  tool_calls: ToolCall[];
+};
 // The NDJSON lines of POST /api/chat/stream (see stream_chat in backend/agent.py).
 type StreamEvent =
   | { type: "thought"; subject: string | null; text: string }
@@ -98,6 +132,7 @@ type EditStatus =
   | { state: "rejected" }
   | { state: "error"; message: string };
 type Edit = ProposedEdit & { status: EditStatus };
+type VaultCheckin = ProposedVaultCheckin & { status: EditStatus; results?: VaultCheckinResultItem[] };
 /** A saved prompt used at the start of a message, e.g. "/prep Friday design review". */
 type UsedPrompt = { command: string; instruction: string; rest: string };
 /** A file attached to a question, stored in the space's assets (see ChatAttachment in backend/schemas.py). */
@@ -105,7 +140,7 @@ type ChatAttachment = { name: string; url: string; size?: number | null; content
 type Entry =
   // `attachments` is missing from questions saved before files could be attached.
   | { role: "user"; content: string; prompt: UsedPrompt | null; context: string | null; attachments?: ChatAttachment[] }
-  | { role: "assistant"; content: string; edits: Edit[]; written: string[]; toolCalls: ToolCall[] };
+  | { role: "assistant"; content: string; edits: Edit[]; checkins?: VaultCheckin[]; written: string[]; toolCalls: ToolCall[] };
 /** A conversation, kept in the space's chat history; `linkedNotes` are the notes it's linked to (paths in content/). */
 type ChatThread = {
   id: string;
@@ -124,6 +159,7 @@ const MODES: { value: AccessMode; label: string }[] = [
   { value: "write_directly", label: "Write directly" },
 ];
 const MODE_KEY = "copilot.accessMode";
+const CAD_MODE_KEY = "copilot.cadMode";
 // The model last picked in the chat (a bare name, e.g. "gemini-2.5-pro" or "claude-opus-4-6").
 const MODEL_KEY = "copilot_chat_model";
 type Effort = "auto" | "low" | "medium" | "high";
@@ -143,6 +179,9 @@ const activeChatKey = (spaceId: number) => `copilot.activeChat.${spaceId}`;
 const NEW_CHAT = "__new__";
 const MAX_THREADS = 50;
 const TITLE_LENGTH = 60;
+// How close to the end of the messages (px) counts as being there, and the tallest the question box grows (px).
+const NEAR_BOTTOM = 48;
+const MAX_INPUT_HEIGHT = 160;
 const NO_ENTRIES: Entry[] = [];
 
 // The model picker's sections: Claude models run on the local `claude` CLI (signed in with the user's account, no
@@ -166,6 +205,10 @@ function storedEffort(): Effort {
 function storedMode(): AccessMode {
   const value = localStorage.getItem(MODE_KEY);
   return MODES.some((m) => m.value === value) ? (value as AccessMode) : "ask_first";
+}
+
+function storedCadMode(): boolean {
+  return localStorage.getItem(CAD_MODE_KEY) === "true";
 }
 
 const isLinked = (thread: ChatThread) => (thread.linkedNotes?.length ?? 0) > 0;
@@ -198,7 +241,7 @@ type ChatHistoryResponse = {
   active_id: string | null;
 };
 
-/** Ensure an edit left "Saving…" when the page closed is reset to "Waiting for approval". */
+/** Ensure an edit or check-in left applying when the page closed is reset to "Waiting for approval". */
 function sanitizeThread(thread: ChatThread): ChatThread {
   const { linkedNotes, ...rest } = thread;
   return {
@@ -211,6 +254,13 @@ function sanitizeThread(thread: ChatThread): ChatThread {
             edits: (entry.edits || []).map((e) =>
               e.status.state === "applying" ? { ...e, status: { state: "pending" } } : e,
             ),
+            ...(entry.checkins
+              ? {
+                  checkins: entry.checkins.map((c) =>
+                    c.status.state === "applying" ? { ...c, status: { state: "pending" } } : c,
+                  ),
+                }
+              : {}),
           }
         : entry,
     ),
@@ -361,10 +411,18 @@ function historyContent(entry: Entry): string {
     }
     return parts.join("\n\n");
   }
-  const outcomes = entry.edits
+  const editOutcomes = entry.edits
     .filter((e) => e.status.state === "applied" || e.status.state === "rejected")
     .map((e) => `[The user ${e.status.state === "applied" ? "approved and saved" : "rejected"} the edit to ${e.path}]`);
-  return [entry.content, ...outcomes].join("\n\n");
+  const checkinOutcomes = (entry.checkins ?? [])
+    .filter((c) => c.status.state === "applied" || c.status.state === "rejected")
+    .map((c) => {
+      const paths = c.files.map((f) => f.vault_path ?? f.path).join(", ");
+      return c.status.state === "applied"
+        ? `[The user approved and checked into Vault: ${paths}]`
+        : `[The user rejected the Vault check-in of ${paths}]`;
+    });
+  return [entry.content, ...editOutcomes, ...checkinOutcomes].join("\n\n");
 }
 
 type ProgressEvent = Exclude<StreamEvent, { type: "done" } | { type: "error" }>;
@@ -631,10 +689,11 @@ function shortUrl(url: string): string {
   }
 }
 
-/** What a tool call does, in words: our own tools, and the Claude and Gemini CLIs' ones. */
+/** What a tool call does, in words: our own tools, CAD/Vault MCP tools, and the Claude and Gemini CLIs' ones. */
 function describeToolCall(name: string, args: Record<string, unknown>): { action: string; target: string } {
+  const bareName = name.replace(/^mcp__cad__/, "");
   const text = (...values: unknown[]) => String(values.find((v) => v !== undefined && v !== null && v !== "") ?? "");
-  switch (name) {
+  switch (bareName) {
     case "search_local_files":
     case "Glob":
     case "glob":
@@ -665,8 +724,52 @@ function describeToolCall(name: string, args: Record<string, unknown>): { action
     case "WebFetch":
     case "web_fetch":
       return { action: "Reading web page", target: shortUrl(text(args.url)) };
+    case "vault_status":
+      return { action: "Checking Vault status", target: "" };
+    case "vault_search": {
+      const q = text(args.query);
+      const folder = text(args.vault_folder);
+      return { action: "Searching Vault", target: q && folder ? `${q} · ${folder}` : q || folder || "all files" };
+    }
+    case "vault_list_folder":
+      return { action: "Listing Vault folder", target: text(args.vault_folder) || "$" };
+    case "vault_file_details":
+      return { action: "Checking Vault file", target: basename(text(args.vault_path)) };
+    case "vault_acquire_readonly":
+      return { action: "Downloading from Vault", target: basename(text(args.vault_path)) };
+    case "vault_checkout":
+      return { action: "Checking out from Vault", target: basename(text(args.vault_path)) };
+    case "vault_undo_checkout":
+      return { action: "Undoing Vault check-out", target: basename(text(args.vault_path)) };
+    case "vault_propose_checkin": {
+      const paths = Array.isArray(args.paths) ? args.paths.map(String) : [];
+      const target = paths.length === 1 ? basename(paths[0]) : paths.length > 1 ? `${paths.length} files` : text(args.comment);
+      return { action: "Proposing Vault check-in", target };
+    }
+    case "cad_inspect_file":
+      return { action: "Inspecting CAD file", target: basename(text(args.path)) };
+    case "cad_compare_designs": {
+      const paths = Array.isArray(args.paths) ? args.paths : [];
+      return { action: "Comparing CAD designs", target: paths.length > 0 ? `${paths.length} files` : "" };
+    }
+    case "inventor_status":
+      return { action: "Checking Inventor session", target: "" };
+    case "inventor_inspect_live_features":
+      return {
+        action: "Inspecting live Inventor features",
+        target: args.doc_path ? basename(text(args.doc_path)) : "active document",
+      };
+    case "inventor_capture_view":
+      return {
+        action: "Capturing Inventor view",
+        target: args.width && args.height ? `${args.width}×${args.height}` : "",
+      };
+    case "inventor_run_com":
+      return { action: "Running Inventor script", target: text(args.language) || "python" };
+    case "propose_cad_rule":
+      return { action: "Proposing CAD rule", target: text(args.rule_title, args.topic) };
     default:
-      return { action: name, target: Object.values(args).map((v) => (typeof v === "string" ? v : JSON.stringify(v))).join(", ") };
+      return { action: bareName, target: Object.values(args).map((v) => (typeof v === "string" ? v : JSON.stringify(v))).join(", ") };
   }
 }
 
@@ -713,6 +816,7 @@ export default function CopilotChat({
   const entries = activeThread?.entries ?? NO_ENTRIES;
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<AccessMode>(storedMode);
+  const [cadMode, setCadMode] = useState<boolean>(storedCadMode);
   const [sending, setSending] = useState(false);
   const [liveProgress, setLiveProgress] = useState<LiveProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -736,7 +840,12 @@ export default function CopilotChat({
   // Aborts the question in flight (Stop, a space change, or unmounting).
   const abortControllerRef = useRef<AbortController | null>(null);
   const stopPayoutRef = useRef<(() => void) | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  // The messages' scroll container and its content; while pinned, it follows the conversation's end as it grows.
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // Files attached to the question being written, the ones still uploading, and why one couldn't be.
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
@@ -964,8 +1073,74 @@ export default function CopilotChat({
     localStorage.setItem(MODE_KEY, mode);
   }, [mode]);
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [entries, sending, liveProgress]);
+    localStorage.setItem(CAD_MODE_KEY, String(cadMode));
+  }, [cadMode]);
+
+  /** Puts the messages at their very end, at once. Only their own container scrolls, never its ancestors. */
+  const snapToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+  }, []);
+
+  /** Goes to the end of the messages, and follows it from there on. */
+  function scrollToBottom(behavior: ScrollBehavior = "auto") {
+    pinnedToBottomRef.current = true;
+    setShowScrollToBottom(false);
+    if (behavior === "auto") snapToBottom();
+    else scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior });
+  }
+
+  /**
+   * Scrolling up, however little, stops following the end; coming back near it resumes. The direction matters: a
+   * smooth jump down passes through positions far from the end, and the first frames of a wheel up are still near it.
+   */
+  function handleMessagesScroll() {
+    const el = scrollRef.current;
+    if (!el || el.clientHeight === 0) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const movedUp = el.scrollTop < lastScrollTopRef.current;
+    const movedDown = el.scrollTop > lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
+    if (dist <= 1 || (movedDown && dist <= NEAR_BOTTOM)) pinnedToBottomRef.current = true;
+    else if (movedUp) pinnedToBottomRef.current = false;
+    setShowScrollToBottom(!pinnedToBottomRef.current && dist > NEAR_BOTTOM);
+  }
+
+  // Another conversation (or space) opens at its end.
+  useLayoutEffect(() => {
+    pinnedToBottomRef.current = true;
+    setShowScrollToBottom(false);
+  }, [activeThread?.id, spaceId]);
+  useLayoutEffect(() => {
+    if (pinnedToBottomRef.current) snapToBottom();
+  }, [entries, sending, liveProgress, activeThread?.id, spaceId, snapToBottom]);
+  // Sizes also change between renders: tables, math and images laid out late, a diff opened, the pane resized.
+  useEffect(() => {
+    const el = scrollRef.current;
+    const content = contentRef.current;
+    if (!el || !content) return;
+    const settle = () => {
+      if (el.clientHeight === 0) return; // the chat is collapsed
+      if (pinnedToBottomRef.current) snapToBottom();
+      else setShowScrollToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > NEAR_BOTTOM);
+    };
+    // A smooth jump interrupted on its way (e.g. the scrollbar was grabbed) no longer follows the end.
+    const scrollEnded = () => {
+      if (el.clientHeight === 0 || el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM) return;
+      pinnedToBottomRef.current = false;
+      setShowScrollToBottom(true);
+    };
+    const observer = new ResizeObserver(settle);
+    observer.observe(el);
+    observer.observe(content);
+    el.addEventListener("scrollend", scrollEnded);
+    return () => {
+      observer.disconnect();
+      el.removeEventListener("scrollend", scrollEnded);
+    };
+  }, [snapToBottom]);
   useEffect(() => {
     if (active) inputRef.current?.focus();
   }, [active]);
@@ -975,8 +1150,15 @@ export default function CopilotChat({
     const el = inputRef.current;
     if (!el) return;
     const adjust = () => {
+      const messages = scrollRef.current;
+      const messagesTop = messages?.scrollTop ?? 0;
       el.style.height = "auto";
-      el.style.height = `${el.scrollHeight}px`;
+      const height = el.scrollHeight + el.offsetHeight - el.clientHeight; // with its borders
+      el.style.height = `${Math.min(height, MAX_INPUT_HEIGHT)}px`;
+      el.style.overflowY = height > MAX_INPUT_HEIGHT ? "auto" : "hidden";
+      // Measuring at `auto` height resized the messages for a moment, which may have moved them: put them back.
+      if (pinnedToBottomRef.current) snapToBottom();
+      else if (messages) messages.scrollTop = messagesTop;
     };
     adjust();
     let lastWidth = el.offsetWidth;
@@ -988,7 +1170,7 @@ export default function CopilotChat({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [input, multiline]);
+  }, [input, multiline, snapToBottom]);
 
   // The command menu is open while the input is a lone "/word" (no space yet).
   const menuItems = useMemo(() => {
@@ -1315,10 +1497,12 @@ export default function CopilotChat({
     setError(null);
     setSending(true);
     setLiveProgress(NO_PROGRESS);
+    scrollToBottom();
     const controller = new AbortController();
     abortControllerRef.current = controller;
     stopPayoutRef.current = null;
     const turnMode = mode;
+    const turnCadMode = cadMode;
     try {
       const res = await fetch("/api/chat/stream", {
         method: "POST",
@@ -1331,6 +1515,7 @@ export default function CopilotChat({
             attachments: entry.role === "user" ? (entry.attachments ?? []) : [],
           })),
           access_mode: turnMode,
+          cad_mode: turnCadMode,
           space_id: spaceId,
           note_path: context.notePath,
           model: model ?? undefined,
@@ -1394,12 +1579,18 @@ export default function CopilotChat({
       }));
       await new Promise((resolve) => setTimeout(resolve, 400));
 
+      const proposedCheckins: VaultCheckin[] = (body.proposed_checkins ?? []).map((checkin) => ({
+        ...checkin,
+        status: { state: "pending" },
+      }));
+
       updateThread(threadId, (prev) => [
         ...prev,
         {
           role: "assistant",
           content: body.reply,
           edits: body.proposed_edits.map((edit) => ({ ...edit, status: { state: "pending" } })),
+          ...(proposedCheckins.length > 0 ? { checkins: proposedCheckins } : {}),
           written: body.written_paths,
           toolCalls: body.tool_calls,
         },
@@ -1518,6 +1709,59 @@ export default function CopilotChat({
     }
   }
 
+  function updateCheckin(threadId: string, entryIndex: number, checkinIndex: number, patch: Partial<VaultCheckin>) {
+    updateThread(threadId, (prev) =>
+      prev.map((entry, i) =>
+        i === entryIndex && entry.role === "assistant" && entry.checkins
+          ? {
+              ...entry,
+              checkins: entry.checkins.map((c, ci) => (ci === checkinIndex ? { ...c, ...patch } : c)),
+            }
+          : entry,
+      ),
+    );
+  }
+
+  async function approveCheckin(
+    threadId: string,
+    entryIndex: number,
+    checkinIndex: number,
+    checkin: VaultCheckin,
+    comment: string,
+    keepCheckedOut: boolean,
+  ) {
+    updateCheckin(threadId, entryIndex, checkinIndex, {
+      comment,
+      keep_checked_out: keepCheckedOut,
+      status: { state: "applying" },
+    });
+    try {
+      const res = await fetch("/api/cad/apply-checkin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          space_id: spaceId,
+          files: checkin.files,
+          comment,
+          keep_checked_out: keepCheckedOut,
+        }),
+      });
+      if (!res.ok) throw new Error(await errorDetail(res));
+      const body = (await res.json()) as ApplyVaultCheckinResponse;
+      if (!body.ok) {
+        throw new Error(body.error || "Vault check-in failed");
+      }
+      updateCheckin(threadId, entryIndex, checkinIndex, {
+        status: { state: "applied" },
+        results: body.results,
+      });
+    } catch (err: unknown) {
+      updateCheckin(threadId, entryIndex, checkinIndex, {
+        status: { state: "error", message: message(err) },
+      });
+    }
+  }
+
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (menuItems.length > 0) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -1554,8 +1798,8 @@ export default function CopilotChat({
   );
 
   return (
-    <section aria-label="Ask the knowledge base" className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center justify-between border-b border-border-default px-3.5 py-2">
+    <section aria-label="Ask the knowledge base" className="flex h-full min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center justify-between border-b border-border-default px-3.5 py-2">
         <h2 className="text-xs font-semibold tracking-wide text-text-secondary">Ask the knowledge base</h2>
         <div className="flex items-center gap-1">
           <HeaderButton label="New chat" onClick={startNewChat} disabled={sending || !activeThread}>
@@ -1703,7 +1947,7 @@ export default function CopilotChat({
       </div>
 
       {activeLinkedNotes.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1 border-b border-border-default px-3.5 py-1.5" aria-label="Linked notes">
+        <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border-default px-3.5 py-1.5" aria-label="Linked notes">
           <span className="text-[10px] font-medium uppercase tracking-wider text-text-muted">Linked:</span>
           {activeLinkedNotes.map((p) => (
             <span key={p} className="chip !gap-1 !py-0.5 !pl-1.5 !pr-1 !text-[10px]">
@@ -1725,100 +1969,131 @@ export default function CopilotChat({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3.5 py-2.5 text-xs">
-        {entries.length === 0 && (
-          <p className="text-xs text-text-muted">
-            Ask about your projects and notes, e.g. “What is overdue on C7801?”. Type <span className="font-mono">/</span>{" "}
-            for your saved commands.
-          </p>
-        )}
-        {activeThread?.entries.map((entry, i) =>
-          entry.role === "user" ? (
-            <div key={i} className="group flex max-w-[85%] flex-col items-end gap-1 self-end">
-              {!!entry.attachments?.length && (
-                <div className="flex flex-wrap justify-end gap-1">
-                  {entry.attachments.map((attachment) => (
-                    <AttachmentPill key={attachment.url} attachment={attachment} onOpen={() => openAttachment(attachment)} />
-                  ))}
-                </div>
-              )}
-              {(entry.prompt || entry.content) && (
-                <div className="whitespace-pre-wrap rounded-lg bg-surface-active px-2.5 py-1.5 text-xs leading-relaxed">
-                  {entry.prompt ? (
-                    <>
-                      <span className="font-mono text-accent" title={entry.prompt.instruction}>
-                        {entry.prompt.command}
-                      </span>
-                      {entry.prompt.rest && ` ${entry.prompt.rest}`}
-                    </>
-                  ) : (
-                    entry.content
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {/* A plain block, its flex column inside: Chromium could keep a stale scroll range for a scrolling flex column
+            as its turns were swapped. */}
+        <div
+          ref={scrollRef}
+          data-testid="chat-messages-scroll"
+          onScroll={handleMessagesScroll}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-3.5 py-2.5 text-xs [overflow-anchor:none]"
+        >
+          <div ref={contentRef} className="flex flex-col gap-2.5">
+            {entries.length === 0 && (
+              <p className="text-xs text-text-muted">
+                Ask about your projects and notes, e.g. “What is overdue on C7801?”. Type <span className="font-mono">/</span>{" "}
+                for your saved commands.
+              </p>
+            )}
+            {activeThread?.entries.map((entry, i) =>
+              entry.role === "user" ? (
+                <div key={i} className="group flex max-w-[85%] flex-col items-end gap-1 self-end">
+                  {!!entry.attachments?.length && (
+                    <div className="flex flex-wrap justify-end gap-1">
+                      {entry.attachments.map((attachment) => (
+                        <AttachmentPill key={attachment.url} attachment={attachment} onOpen={() => openAttachment(attachment)} />
+                      ))}
+                    </div>
                   )}
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={() => editPrompt(entry)}
-                title="Edit prompt"
-                className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-text-muted opacity-60 hover:bg-surface-raised hover:text-text-primary focus-visible:opacity-100 group-hover:opacity-100"
-              >
-                <PencilIcon />
-                Edit
-              </button>
-            </div>
-          ) : (
-            <div key={i} className="flex flex-col gap-2">
-              <div className="rounded-lg border border-border-default bg-surface-raised px-3 py-2 text-xs leading-relaxed text-text-secondary">
-                {entry.toolCalls.length > 0 && <ToolCalls calls={entry.toolCalls} />}
-                <div className="markdown" onCopy={copyCleanSelection}>
-                  <ChatMarkdown content={entry.content} />
-                </div>
-                {entry.written.length > 0 && (
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    {entry.written.map((path) => (
-                      <Link key={path} to={notePath(spaceId, path)} className="chip" title={path}>
-                        <span className="h-1.5 w-1.5 rounded-full bg-project-p5002" />
-                        Wrote {path.split("/").pop()}
-                      </Link>
-                    ))}
-                  </div>
-                )}
-                <div className="mt-2 flex items-center justify-between">
-                  <span className="flex items-center gap-1 text-[11px] text-text-muted">
-                    <CheckIcon className="h-3 w-3 text-project-p5002 shrink-0" />
-                    Finished answering
-                  </span>
+                  {(entry.prompt || entry.content) && (
+                    <div className="whitespace-pre-wrap rounded-lg bg-surface-active px-2.5 py-1.5 text-xs leading-relaxed">
+                      {entry.prompt ? (
+                        <>
+                          <span className="font-mono text-accent" title={entry.prompt.instruction}>
+                            {entry.prompt.command}
+                          </span>
+                          {entry.prompt.rest && ` ${entry.prompt.rest}`}
+                        </>
+                      ) : (
+                        entry.content
+                      )}
+                    </div>
+                  )}
                   <button
                     type="button"
-                    onClick={(e) =>
-                      copyReply(i, entry.content, e.currentTarget.closest(".rounded-lg")?.querySelector<HTMLElement>(".markdown"))
-                    }
-                    title="Copy response"
-                    className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-text-muted hover:bg-surface-active hover:text-text-primary"
+                    onClick={() => editPrompt(entry)}
+                    title="Edit prompt"
+                    className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-text-muted opacity-60 hover:bg-surface-raised hover:text-text-primary focus-visible:opacity-100 group-hover:opacity-100"
                   >
-                    {copiedIndex === i ? <CheckIcon /> : <CopyIcon />}
-                    {copiedIndex === i ? "Copied" : "Copy"}
+                    <PencilIcon />
+                    Edit
                   </button>
                 </div>
-              </div>
-              {entry.edits.map((edit) => (
-                <EditCard
-                  key={edit.path}
-                  edit={edit}
-                  onApprove={() => approve(activeThread.id, i, edit)}
-                  onReject={() => setEditStatus(activeThread.id, i, edit.path, { state: "rejected" })}
-                />
-              ))}
-            </div>
-          ),
+              ) : (
+                <div key={i} className="flex flex-col gap-2">
+                  <div className="rounded-lg border border-border-default bg-surface-raised px-3 py-2 text-xs leading-relaxed text-text-secondary">
+                    {entry.toolCalls.length > 0 && <ToolCalls calls={entry.toolCalls} />}
+                    <div className="markdown" onCopy={copyCleanSelection}>
+                      <ChatMarkdown content={entry.content} />
+                    </div>
+                    {entry.written.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {entry.written.map((path) => (
+                          <Link key={path} to={notePath(spaceId, path)} className="chip" title={path}>
+                            <span className="h-1.5 w-1.5 rounded-full bg-project-p5002" />
+                            Wrote {path.split("/").pop()}
+                          </Link>
+                        ))}
+                      </div>
+                    )}
+                    <div className="mt-2 flex items-center justify-between">
+                      <span className="flex items-center gap-1 text-[11px] text-text-muted">
+                        <CheckIcon className="h-3 w-3 text-project-p5002 shrink-0" />
+                        Finished answering
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) =>
+                          copyReply(i, entry.content, e.currentTarget.closest(".rounded-lg")?.querySelector<HTMLElement>(".markdown"))
+                        }
+                        title="Copy response"
+                        className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-text-muted hover:bg-surface-active hover:text-text-primary"
+                      >
+                        {copiedIndex === i ? <CheckIcon /> : <CopyIcon />}
+                        {copiedIndex === i ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                  </div>
+                  {entry.edits.map((edit) => (
+                    <EditCard
+                      key={edit.path}
+                      edit={edit}
+                      onApprove={() => approve(activeThread.id, i, edit)}
+                      onReject={() => setEditStatus(activeThread.id, i, edit.path, { state: "rejected" })}
+                    />
+                  ))}
+                  {(entry.checkins ?? []).map((checkin, ci) => (
+                    <VaultCheckinCard
+                      key={`${activeThread.id}-${i}-${ci}`}
+                      checkin={checkin}
+                      onApprove={(comment, keepCheckedOut) => approveCheckin(activeThread.id, i, ci, checkin, comment, keepCheckedOut)}
+                      onReject={() => updateCheckin(activeThread.id, i, ci, { status: { state: "rejected" } })}
+                    />
+                  ))}
+                </div>
+              ),
+            )}
+            {sending && <LiveActivityCard progress={liveProgress ?? NO_PROGRESS} onStop={stop} />}
+            {error && <p className="text-xs text-accent">Could not get an answer ({error}).</p>}
+          </div>
+        </div>
+        {showScrollToBottom && (
+          <button
+            type="button"
+            data-testid="chat-scroll-to-bottom"
+            aria-label="Scroll to bottom"
+            title="Jump to the latest message"
+            onClick={() => scrollToBottom(window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth")}
+            className="absolute bottom-3 right-4 z-10 flex h-8 items-center gap-1.5 rounded-full border border-border-strong bg-surface-raised/95 pl-2.5 pr-3 text-xs font-medium text-text-primary shadow-md shadow-black/30 transition-colors hover:border-accent hover:text-accent-soft focus-visible:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            <ChevronDownIcon />
+            Jump to bottom
+          </button>
         )}
-        {sending && <LiveActivityCard progress={liveProgress ?? NO_PROGRESS} onStop={stop} />}
-        {error && <p className="text-xs text-accent">Could not get an answer ({error}).</p>}
-        <div ref={bottomRef} />
       </div>
 
       <div
-        className={`flex flex-col gap-1.5 border-t px-3.5 pb-3 pt-2 ${dragOver ? "border-accent bg-accent/5" : "border-border-default"}`}
+        className={`flex shrink-0 flex-col gap-1.5 border-t px-3.5 pb-3 pt-2 ${dragOver ? "border-accent bg-accent/5" : "border-border-default"}`}
         onDragOver={(e) => {
           if (!e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
@@ -1999,6 +2274,22 @@ export default function CopilotChat({
           </div>
           <button
             type="button"
+            data-testid="cad-mode-toggle"
+            aria-pressed={cadMode}
+            disabled={sending}
+            onClick={() => setCadMode((v) => !v)}
+            title="Enable Autodesk Inventor & Vault CAD tools"
+            className={`inline-flex h-[22px] items-center gap-1 rounded-full border px-2 text-[10px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+              cadMode
+                ? "border-accent/60 bg-accent/15 font-semibold text-accent-soft"
+                : "border-border-strong bg-surface-panel font-medium text-text-secondary hover:text-text-primary"
+            }`}
+          >
+            <CadCubeIcon active={cadMode} />
+            <span>CAD</span>
+          </button>
+          <button
+            type="button"
             onClick={startNewChat}
             disabled={sending || !activeThread}
             className="ml-auto rounded px-1.5 py-0.5 text-[11px] text-text-muted hover:bg-surface-raised hover:text-text-primary disabled:opacity-40"
@@ -2044,6 +2335,22 @@ export default function CopilotChat({
             <span className="chip !px-2 !py-0.5 !text-[10px]">Context: {context.label}</span>
           )}
           <span className="chip !px-2 !py-0.5 !text-[10px]">{MODE_CHIP[mode]}</span>
+          {cadMode && (
+            <span
+              data-testid="cad-mode-chip"
+              className={`chip !gap-1 !px-2 !py-0.5 !text-[10px] font-medium ${
+                space?.mcp_settings?.inventor_vault?.enabled === false
+                  ? "border-dashed text-text-muted"
+                  : "border-accent/50 bg-accent/10 text-accent-soft"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${space?.mcp_settings?.inventor_vault?.enabled === false ? "bg-project-neutral" : "bg-accent"}`}
+                aria-hidden
+              />
+              {cadModeChip(mode, space?.mcp_settings?.inventor_vault)}
+            </span>
+          )}
         </div>
         {(pendingAttachments.length > 0 || uploading.length > 0) && (
           <div className="flex flex-wrap gap-1" aria-label="Attached files">
@@ -2098,7 +2405,7 @@ export default function CopilotChat({
               onPaste={handlePaste}
               rows={multiline ? 3 : 1}
               placeholder="Ask, or type / for commands"
-              className={`block min-h-9 w-full resize-none rounded-lg ${multiline ? "" : "overflow-hidden"} border border-border-light bg-surface-raised px-2.5 py-1.5 text-xs leading-5 placeholder:text-text-muted focus:border-accent/70 focus:outline-none`}
+              className="block max-h-40 min-h-9 w-full resize-none rounded-lg border border-border-light bg-surface-raised px-2.5 py-1.5 text-xs leading-5 placeholder:text-text-muted focus:border-accent/70 focus:outline-none"
               aria-autocomplete="list"
               aria-expanded={menuItems.length > 0}
             />
@@ -2211,6 +2518,65 @@ const MODE_CHIP: Record<AccessMode, string> = {
   write_directly: "Notes: read and write",
 };
 
+const CAD_MODE_CHIP: Record<AccessMode, string> = {
+  read_only: "CAD: read & inspect",
+  ask_first: "CAD: rules & proposals",
+  write_directly: "CAD: live Inventor & Vault",
+};
+
+/**
+ * The CAD context chip, following the space's Autodesk Inventor & Vault link (Space preferences → MCP servers): off when
+ * the link is disabled there, and without Vault when the space works in an Inventor working folder.
+ */
+function cadModeChip(mode: AccessMode, inventorVault: InventorVaultMcpSettings | undefined): string {
+  if (inventorVault?.enabled === false) return "CAD: disabled in MCP servers";
+  if (mode === "write_directly" && inventorVault?.use_vault === false) return "CAD: live Inventor";
+  return CAD_MODE_CHIP[mode];
+}
+
+function CadCubeIcon({ active = false, className = "shrink-0" }: { active?: boolean; className?: string }) {
+  return (
+    <svg
+      width="11"
+      height="11"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden
+    >
+      <polygon
+        points="8,1.5 14,5 8,8.5 2,5"
+        fill={active ? "currentColor" : "none"}
+        fillOpacity={active ? "0.28" : undefined}
+      />
+      <path d="M2 5v6l6 3.5 6-3.5V5" />
+      <path d="M8 8.5v6" />
+    </svg>
+  );
+}
+
+function WarningTriangleIcon({ className = "h-3.5 w-3.5 shrink-0 text-accent" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden
+    >
+      <path d="M8 2.2L14.2 13H1.8L8 2.2z" />
+      <path d="M8 6.2v3.3" />
+      <circle cx="8" cy="11.3" r="0.6" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 function BrainIcon() {
   return (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-text-muted" aria-hidden>
@@ -2224,6 +2590,14 @@ function SendChevronIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0" aria-hidden>
       <path d="M6 3.5l4.5 4.5L6 12.5" />
+    </svg>
+  );
+}
+
+function ChevronDownIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0" aria-hidden>
+      <path d="M3.5 6l4.5 4.5L12.5 6" />
     </svg>
   );
 }
@@ -2565,6 +2939,222 @@ function EditCard({ edit, onApprove, onReject }: { edit: Edit; onApprove: () => 
   );
 }
 
+const CHECKIN_STATUS: Record<EditStatus["state"], { label: string; dot: string }> = {
+  pending: { label: "Waiting for approval", dot: "bg-accent" },
+  applying: { label: "Checking in…", dot: "bg-accent" },
+  applied: { label: "Checked in", dot: "bg-project-p5002" },
+  rejected: { label: "Rejected", dot: "bg-project-neutral" },
+  error: { label: "Could not check in", dot: "bg-red-400" },
+};
+
+function normCadPath(path: string): string {
+  return path.replace(/\\/g, "/").trim().toLowerCase();
+}
+
+function cadExtensionBadge(file: VaultCheckinFileItem): { label: string; className: string } {
+  const source = file.vault_path ?? file.path;
+  const match = /\.[a-z0-9]+$/i.exec(source);
+  const ext = match ? match[0].toUpperCase() : "";
+  const label = ext || file.kind.replace(/_/g, " ").toUpperCase();
+  if (ext === ".IPT" || file.kind === "part" || file.kind === "derived_part") {
+    return { label, className: "border-project-c7801/50 bg-project-c7801/15 text-project-c7801" };
+  }
+  if (ext === ".IAM" || file.kind === "assembly") {
+    return { label, className: "border-accent/55 bg-accent/15 text-accent-soft" };
+  }
+  if (ext === ".DWG" || ext === ".IDW" || file.kind === "drawing") {
+    return { label, className: "border-project-r5301/50 bg-project-r5301/15 text-project-r5301" };
+  }
+  return { label, className: "border-border-strong bg-surface-raised text-text-muted" };
+}
+
+function VaultCheckinCard({
+  checkin,
+  onApprove,
+  onReject,
+}: {
+  checkin: VaultCheckin;
+  onApprove: (comment: string, keepCheckedOut: boolean) => void;
+  onReject: () => void;
+}) {
+  const { state } = checkin.status;
+  const [comment, setComment] = useState(checkin.comment);
+  const [keepCheckedOut, setKeepCheckedOut] = useState(checkin.keep_checked_out);
+  const locked = state === "applying" || state === "applied" || state === "rejected";
+  const dirtySet = useMemo(() => new Set((checkin.dirty_documents ?? []).map(normCadPath)), [checkin.dirty_documents]);
+  const resultByPath = useMemo(() => {
+    const map = new Map<string, VaultCheckinResultItem>();
+    for (const item of checkin.results ?? []) {
+      map.set(normCadPath(item.path), item);
+      if (item.vault_path) map.set(normCadPath(item.vault_path), item);
+    }
+    return map;
+  }, [checkin.results]);
+
+  return (
+    <div
+      data-testid="vault-checkin-card"
+      className={`flex flex-col gap-2.5 rounded-xl border bg-surface-panel px-3.5 py-3 text-xs text-text-secondary ${
+        state === "pending" ? "border-accent/50" : "border-border-light"
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium tracking-wider text-text-muted">
+          <CadCubeIcon active={state === "pending" || state === "applying"} className="shrink-0 text-accent" />
+          VAULT CHECK-IN
+        </span>
+        <span className="chip">
+          <span className={`h-2 w-2 rounded-full ${CHECKIN_STATUS[state].dot}`} />
+          {CHECKIN_STATUS[state].label}
+        </span>
+      </div>
+
+      {checkin.warnings.length > 0 && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-accent/45 bg-accent/10 px-2.5 py-2 text-[11px] text-accent-soft"
+        >
+          <WarningTriangleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+          <ul className="min-w-0 flex-1 space-y-0.5">
+            {checkin.warnings.map((warning, idx) => (
+              <li key={idx}>{warning}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <ol className="divide-y divide-border-default/60 overflow-hidden rounded-lg border border-border-default bg-background">
+        {checkin.files.map((file, idx) => {
+          const badge = cadExtensionBadge(file);
+          const displayPath = file.vault_path ?? file.path;
+          const isDirty = dirtySet.has(normCadPath(file.path));
+          const notCheckedOut = file.checked_out_to_me === false;
+          const result =
+            resultByPath.get(normCadPath(file.path)) ?? (file.vault_path ? resultByPath.get(normCadPath(file.vault_path)) : undefined);
+          const versionText =
+            state === "applied" && result?.version != null
+              ? `v${result.version}`
+              : file.is_new
+                ? "New file"
+                : file.current_version != null
+                  ? `v${file.current_version} -> v${file.current_version + 1}`
+                  : null;
+          const linkCount = file.child_vault_paths.length;
+
+          return (
+            <li key={`${file.path}-${idx}`} className="flex flex-col gap-1 px-2.5 py-2">
+              <div className="flex items-start gap-2">
+                {checkin.files.length > 1 && (
+                  <span className="mt-0.5 shrink-0 font-mono text-[10px] text-text-muted">{idx + 1}.</span>
+                )}
+                <span
+                  className={`mt-0.5 shrink-0 rounded border px-1.5 py-px font-mono text-[10px] font-semibold leading-4 ${badge.className}`}
+                >
+                  {badge.label}
+                </span>
+                <span className="min-w-0 flex-1 break-all font-mono text-[11px] leading-snug text-text-primary" title={file.path}>
+                  {displayPath}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 pl-0.5 font-mono text-[10px] text-text-muted">
+                {versionText && (
+                  <span
+                    className={`rounded border px-1.5 py-px ${
+                      state === "applied" && result?.version != null
+                        ? "border-project-p5002/45 bg-project-p5002/10 text-project-p5002"
+                        : "border-border-default bg-surface-raised text-text-secondary"
+                    }`}
+                  >
+                    {versionText}
+                  </span>
+                )}
+                {linkCount > 0 && (
+                  <span
+                    className="rounded border border-border-default bg-surface-raised px-1.5 py-px text-text-secondary"
+                    title={file.child_vault_paths.join("\n")}
+                  >
+                    {linkCount} CAD link{linkCount === 1 ? "" : "s"}
+                  </span>
+                )}
+                {isDirty && (
+                  <span className="inline-flex items-center gap-1 rounded border border-accent/50 bg-accent/15 px-1.5 py-px font-sans font-medium text-accent-soft">
+                    <WarningTriangleIcon className="h-3 w-3 shrink-0 text-accent" />
+                    Unsaved in Inventor
+                  </span>
+                )}
+                {notCheckedOut && (
+                  <span className="inline-flex items-center gap-1 rounded border border-accent/50 bg-accent/15 px-1.5 py-px font-sans font-medium text-accent-soft">
+                    <WarningTriangleIcon className="h-3 w-3 shrink-0 text-accent" />
+                    Not checked out to you
+                  </span>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+
+      <div className="flex flex-col gap-2">
+        <label className="flex flex-col gap-1">
+          <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-text-muted">Check-in comment</span>
+          <input
+            type="text"
+            data-testid="vault-checkin-comment"
+            value={comment}
+            onChange={(e) => setComment(e.target.value)}
+            disabled={locked}
+            placeholder="Describe what changed for Vault history…"
+            className="w-full rounded-lg border border-border-light bg-background px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-muted focus:border-accent/70 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+          />
+        </label>
+        <label className="flex w-fit cursor-pointer items-center gap-2 text-xs text-text-secondary">
+          <input
+            type="checkbox"
+            data-testid="vault-checkin-keep"
+            checked={keepCheckedOut}
+            onChange={(e) => setKeepCheckedOut(e.target.checked)}
+            disabled={locked}
+            className="h-3.5 w-3.5 rounded border-border-light accent-accent disabled:cursor-not-allowed disabled:opacity-60"
+          />
+          <span>Keep checked out</span>
+        </label>
+      </div>
+
+      {checkin.status.state === "error" && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-400/45 bg-red-400/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-300"
+        >
+          {checkin.status.message}
+        </div>
+      )}
+
+      {(state === "pending" || state === "applying" || state === "error") && (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            data-testid="vault-checkin-approve"
+            onClick={() => onApprove(comment, keepCheckedOut)}
+            disabled={state === "applying"}
+            className="btn-primary !min-h-9 !px-3.5 !text-xs"
+          >
+            {state === "applying" ? "Checking in…" : "Approve Check-In"}
+          </button>
+          <button
+            type="button"
+            data-testid="vault-checkin-reject"
+            onClick={onReject}
+            disabled={state === "applying"}
+            className="btn !min-h-9 !px-3 !text-xs"
+          >
+            Reject
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The note as it reads on disk: a simple front-matter block, then the content. */
 function noteText(content: string, frontmatter: Frontmatter): string {
   const keys = Object.keys(frontmatter);
@@ -2628,7 +3218,7 @@ function Diff({ before, after }: { before: string; after: string }) {
   });
 
   return (
-    <pre className="max-h-80 overflow-auto py-1 font-mono text-xs leading-5">
+    <pre className="max-h-56 overflow-auto overscroll-y-auto py-1 font-mono text-xs leading-5">
       {rows.map((row, idx) =>
         "fold" in row ? (
           <div key={idx} className="px-3 text-text-muted/70">

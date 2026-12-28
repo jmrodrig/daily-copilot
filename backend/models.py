@@ -66,6 +66,8 @@ class Space(Versioned, Base):
     # Local folders (e.g. `O:\Lawrences Files`, network shares) the Co-pilot agent searches for this space's design
     # data. None only for rows from before them.
     rag_folders: Mapped[list[str] | None] = mapped_column(JSON, default=list)
+    # MCP server integrations of the space (`schemas.SpaceMcpSettings`, e.g. `inventor_vault`). None: all defaults.
+    mcp_settings: Mapped[dict | None] = mapped_column(JSON, default=None)
     created_at: Mapped[dt.datetime] = mapped_column(server_default=func.now())
 
     def __repr__(self) -> str:

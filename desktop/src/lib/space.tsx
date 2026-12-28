@@ -19,6 +19,25 @@ export type CustomFieldDef = {
   show_inline?: boolean;
 };
 
+/**
+ * Settings of a space's Autodesk Inventor & Vault link (see InventorVaultMcpSettings in backend/schemas.py).
+ * `use_vault` picks the folder CAD tools work in: `vault_folder` (Vault check-out/check-in) or, without Vault,
+ * `inventor_working_folder`. `rules_note_path` is the note CAD rule proposals go to.
+ */
+export type InventorVaultMcpSettings = {
+  enabled: boolean;
+  use_vault: boolean;
+  vault_folder: string | null;
+  inventor_working_folder: string | null;
+  rules_note_path: string;
+};
+
+/** A space's MCP server connections, one key per connector (more can be added later). */
+export type SpaceMcpSettings = {
+  inventor_vault?: InventorVaultMcpSettings;
+  [key: string]: unknown;
+};
+
 // GET /api/spaces (see Space in backend/schemas.py). `status_colors` holds the statuses whose colour the space changed
 // (see DEFAULT_STATUS_COLORS for the rest); `rag_folders` the local folders the Co-pilot searches for the space's data.
 export type Space = {
@@ -28,6 +47,7 @@ export type Space = {
   custom_fields_schema: CustomFieldDef[];
   status_colors: Record<string, string>;
   rag_folders?: string[];
+  mcp_settings?: SpaceMcpSettings;
 };
 
 /**
@@ -38,6 +58,8 @@ export type SpaceUpdate = Partial<Pick<Space, "name" | "status_flow" | "custom_f
   renamed_options?: Record<string, Record<string, string>>;
   status_colors?: Record<string, string>;
   rag_folders?: string[];
+  /** Replaces the space's MCP settings as a whole, so send every connector's settings. */
+  mcp_settings?: SpaceMcpSettings;
 };
 
 type SpaceState = {

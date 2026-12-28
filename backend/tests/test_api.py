@@ -580,7 +580,17 @@ def test_checkin_with_nothing_to_report(client, triage_today):
 # --- Saved prompts (slash commands) -------------------------------------------
 
 
-DEFAULT_COMMANDS = ["/design-search", "/illustration", "/online-research", "/prep", "/rcd", "/technical-illustration"]
+DEFAULT_COMMANDS = [
+    "/design-search",
+    "/illustration",
+    "/inventor",
+    "/learn-cad",
+    "/online-research",
+    "/prep",
+    "/rcd",
+    "/technical-illustration",
+    "/vault-learn",
+]
 
 
 def commands(client, space_id=1):

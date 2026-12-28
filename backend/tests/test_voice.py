@@ -49,7 +49,7 @@ class FakeRecorder:
 FAKE_RESULT = {
     "duration": 48.5,
     "participants": [
-        {"speaker_id": "Participant 1", "display_name": "Alice", "is_tagged": True, "email": "alice@spirityachts.com", "cluster_id": 1},
+        {"speaker_id": "Participant 1", "display_name": "Alice", "is_tagged": True, "email": "alice@example.com", "cluster_id": 1},
         {"speaker_id": "Participant 2", "display_name": "Participant 2", "is_tagged": False, "cluster_id": 2, "audio_stem": "x", "sample_text": "Frame 12."},
     ],
     "dialogue": "[00:00 - 00:15] **Alice:** Hello.\n\n[00:16 - 00:30] **Participant 2:** Let's review `frame 12`.",
@@ -581,11 +581,11 @@ def test_cluster_speakers_numbers_them_in_speaking_order():
 
 def test_identify_speaker_matches_enrolled_voiceprints_over_the_threshold():
     assert voice.identify_speaker(ALICE) is None  # nobody enrolled yet
-    voice.save_contact("Alice", email="alice@spirityachts.com", embedding=ALICE)
+    voice.save_contact("Alice", email="alice@example.com", embedding=ALICE)
 
     match = voice.identify_speaker(unit(1, 0.1))
     assert match["name"] == "Alice"
-    assert match["email"] == "alice@spirityachts.com"
+    assert match["email"] == "alice@example.com"
     assert match["similarity"] > voice.MATCH_THRESHOLD
     assert voice.identify_speaker(BOB) is None
 
@@ -625,7 +625,7 @@ SEGMENTS = [
 
 
 def test_diarize_names_known_speakers_and_snips_unknown_ones(monkeypatch):
-    voice.save_contact("Alice", email="alice@spirityachts.com", embedding=ALICE)
+    voice.save_contact("Alice", email="alice@example.com", embedding=ALICE)
     path = fake_audio(monkeypatch, {0.0: ALICE, 3.5: ALICE, 7.0: BOB, 20.0: ALICE})
 
     speakers, participants = voice.diarize_segments(SEGMENTS, path)
@@ -713,11 +713,11 @@ def test_resample_and_downmix_and_mix():
 
 def test_tag_participant_renames_their_turns():
     block = {"id": "lw_abc", **FAKE_RESULT}
-    tagged = voice.tag_participant(block, "Participant 2", "Bob", "bob@spirityachts.com")
+    tagged = voice.tag_participant(block, "Participant 2", "Bob", "bob@example.com")
 
     assert "**Bob:** Let's review" in tagged["dialogue"]
     assert "Participant 2" not in tagged["dialogue"]
-    assert tagged["participants"][1] == {**FAKE_RESULT["participants"][1], "display_name": "Bob", "is_tagged": True, "email": "bob@spirityachts.com"}
+    assert tagged["participants"][1] == {**FAKE_RESULT["participants"][1], "display_name": "Bob", "is_tagged": True, "email": "bob@example.com"}
     assert block["participants"][1]["display_name"] == "Participant 2"  # not changed in place
     assert voice.has_untagged(block) and not voice.has_untagged(tagged)
 
@@ -796,7 +796,7 @@ def test_retag_participant_renames_them_as_someone_else():
     assert retagged["participants"][0]["email"] == ""  # Alice's email isn't Carol's
     assert retagged["participants"][1] == FAKE_RESULT["participants"][1]
     # Tagging with the same name again keeps the email.
-    assert voice.tag_participant(block, "Participant 1", "Alice")["participants"][0]["email"] == "alice@spirityachts.com"
+    assert voice.tag_participant(block, "Participant 1", "Alice")["participants"][0]["email"] == "alice@example.com"
 
 
 def test_untag_participant_sets_them_back_to_unidentified():
@@ -854,13 +854,13 @@ TWO_UNKNOWN = {
 
 def test_tag_participant_merges_duplicate_speakers():
     """The diarization split Alice's voice in two: tagging both as Alice leaves one Alice, with both clips."""
-    block = voice.tag_participant(TWO_UNKNOWN, "Participant 1", "Alice", "alice@spirityachts.com")
+    block = voice.tag_participant(TWO_UNKNOWN, "Participant 1", "Alice", "alice@example.com")
     merged = voice.tag_participant(block, "Participant 2", "alice")
 
     assert [p["display_name"] for p in merged["participants"]] == ["alice", "Participant 3"]
     alice = merged["participants"][0]
     assert alice["speaker_id"] == "Participant 1" and alice["is_tagged"] is True
-    assert alice["email"] == "alice@spirityachts.com"  # kept: she's the same person
+    assert alice["email"] == "alice@example.com"  # kept: she's the same person
     assert [(c["speaker_id"], c["cluster_id"], c["snippet_url"], c["sample_text"]) for c in alice["snippets"]] == [
         ("Participant 1", 1, "/api/voice/snippets/x_participant_1.wav", "Hello."),
         ("Participant 2", 2, "/api/voice/snippets/x_participant_2.wav", "Frame 12."),
@@ -875,7 +875,7 @@ def test_merged_participant_is_renamed_and_merged_again_as_one():
     block = voice.tag_participant(TWO_UNKNOWN, "Participant 1", "Alice")
     block = voice.tag_participant(block, "Participant 2", "Alice")
 
-    renamed = voice.tag_participant(block, "Participant 1", "Alice Smith", "alice@spirityachts.com")
+    renamed = voice.tag_participant(block, "Participant 1", "Alice Smith", "alice@example.com")
     assert [p["display_name"] for p in renamed["participants"]] == ["Alice Smith", "Participant 3"]
     assert renamed["dialogue"].count("**Alice Smith:**") == 2 and "**Alice:**" not in renamed["dialogue"]
     assert len(renamed["participants"][0]["snippets"]) == 2
@@ -884,7 +884,7 @@ def test_merged_participant_is_renamed_and_merged_again_as_one():
     again = voice.tag_participant(renamed, "Participant 3", "Alice Smith")
     assert [p["display_name"] for p in again["participants"]] == ["Alice Smith"]
     assert [c["speaker_id"] for c in again["participants"][0]["snippets"]] == ["Participant 1", "Participant 2", "Participant 3"]
-    assert again["participants"][0]["email"] == "alice@spirityachts.com"
+    assert again["participants"][0]["email"] == "alice@example.com"
     assert again["dialogue"].count("**Alice Smith:**") == 3
 
 
@@ -903,7 +903,7 @@ def test_retag_merges_duplicates_left_by_older_tagging():
 
 
 def test_untag_merged_participant_keeps_them_one_speaker_with_their_clips():
-    block = voice.tag_participant(TWO_UNKNOWN, "Participant 1", "Alice", "alice@spirityachts.com")
+    block = voice.tag_participant(TWO_UNKNOWN, "Participant 1", "Alice", "alice@example.com")
     block = voice.tag_participant(block, "Participant 2", "Alice")
 
     untagged = voice.untag_participant(block, "Participant 1")

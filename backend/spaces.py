@@ -26,7 +26,7 @@ import file_layer
 from config import get_settings
 from history import set_source
 from models import FolderMeta, Project, Space, Task, TaskNoteLink
-from schemas import FolderNode, NoteRoot, NoteSummary
+from schemas import FolderNode, InventorVaultMcpSettings, NoteRoot, NoteSummary, clean_mcp_settings
 
 log = logging.getLogger(__name__)
 
@@ -140,6 +140,17 @@ def migrate(db: Session) -> None:
     db.commit()
     for space in db.scalars(select(Space)).all():
         ensure_space_dirs(space.id)
+        _seed_cad_rules(db, space.id)
+
+
+def _seed_cad_rules(db: Session, space_id: int) -> None:
+    """Give a space the default CAD rules note (see `cad_rules.seed_default_rules_note`)."""
+    import cad_rules  # imported late: cad_rules imports this module
+
+    try:
+        cad_rules.seed_default_rules_note(db, space_id)
+    except (OSError, file_layer.FileLayerError):
+        log.warning("Could not seed the CAD rules note of space %s", space_id, exc_info=True)
 
 
 def _migrate_note_links(db: Session) -> None:
@@ -172,7 +183,24 @@ def create_space(db: Session, name: str) -> Space:
     db.add(space)
     db.commit()
     ensure_space_dirs(space.id)
+    _seed_cad_rules(db, space.id)
     return space
+
+
+def get_inventor_vault_settings(db: Session, space_id: int) -> InventorVaultMcpSettings:
+    """The space's `Autodesk Inventor & Vault link` settings (the defaults when it has none or doesn't exist)."""
+    space = db.get(Space, space_id)
+    return clean_mcp_settings(space.mcp_settings if space else None).inventor_vault
+
+
+def set_inventor_vault_settings(db: Session, space_id: int, settings: InventorVaultMcpSettings) -> Space | None:
+    """Replace the space's Inventor & Vault link settings, keeping its other MCP settings."""
+    space = get_space(db, space_id)
+    if space is None:
+        return None
+    current = clean_mcp_settings(space.mcp_settings)
+    current.inventor_vault = settings
+    return update_space(db, space_id, mcp_settings=current.model_dump(mode="json"))
 
 
 def update_space(db: Session, space_id: int, **changes: Any) -> Space | None:
@@ -182,7 +210,7 @@ def update_space(db: Session, space_id: int, **changes: Any) -> Space | None:
     if space is None:
         return None
     set_source(db, SPACES_SOURCE)
-    for key in ("name", "status_flow", "custom_fields_schema", "status_colors", "rag_folders"):
+    for key in ("name", "status_flow", "custom_fields_schema", "status_colors", "rag_folders", "mcp_settings"):
         if key in changes:
             setattr(space, key, changes[key])
     db.commit()
@@ -335,8 +363,21 @@ def relocate(db: Session, space_id: int, old: str, new: str) -> None:
 
     for task in _tasks_linked_under(db, space_id, old):
         task.note_path = new + task.note_path[len(old):]
+    _relocate_rules_note(db, space_id, old, new)
     db.commit()
     _update_chat_history_paths(space_id, lambda p: new + p[len(old):] if _under(p, old) else p)
+
+
+def _relocate_rules_note(db: Session, space_id: int, old: str, new: str) -> None:
+    """Keep the linked CAD rules note pointing at its note when it (or a folder holding it) is moved or renamed."""
+    space = db.get(Space, space_id)
+    if space is None or not space.mcp_settings:
+        return
+    mcp = clean_mcp_settings(space.mcp_settings)
+    linked = mcp.inventor_vault.rules_note_path
+    if _under(linked, old):
+        mcp.inventor_vault.rules_note_path = new + linked[len(old):]
+        space.mcp_settings = mcp.model_dump(mode="json")
 
 
 def forget(db: Session, space_id: int, path: str) -> None:

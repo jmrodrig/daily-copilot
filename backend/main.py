@@ -25,12 +25,16 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 import agent
+import cad_inventor
+import cad_rules
+import cad_vault
 import file_layer
 import database
 import local_files
 import model_catalog
 import spaces
 import voice
+from config import get_settings
 from database import get_db, init_db
 from history import restore, set_source, soft_delete, to_jsonable, utcnow
 from models import FolderMeta, HistoryRecord, Link, Person, Project, SavedPrompt, Space, Task, TaskView, TimeLog
@@ -39,6 +43,9 @@ from schemas import (
     AccessMode,
     ApplyEditRequest,
     ApplyEditResponse,
+    ApplyVaultCheckinRequest,
+    ApplyVaultCheckinResponse,
+    CadStatusResponse,
     CaptureRequest,
     CaptureResponse,
     ChatHistoryPayload,
@@ -53,6 +60,8 @@ from schemas import (
     ContentMove,
     ContentRef,
     ContentRename,
+    EnsureCadRulesNoteRequest,
+    EnsureCadRulesNoteResponse,
     GanttProject,
     GanttResponse,
     GanttTask,
@@ -65,6 +74,8 @@ from schemas import (
     LocalFileCheck,
     LocalFileStat,
     LocalPathRequest,
+    PickFolderRequest,
+    PickFolderResponse,
     MediaMarkup,
     FolderMetaOut,
     FolderMetaUpdate,
@@ -694,6 +705,7 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)) -> ChatResponse:
             note_path=request.note_path,
             model=request.model,
             reasoning_effort=request.reasoning_effort,
+            cad_mode=request.cad_mode,
         )
     except agent.AgentNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -715,6 +727,7 @@ def chat_stream(request: ChatRequest, db: Session = Depends(get_db)) -> Streamin
         model=request.model,
         reasoning_effort=request.reasoning_effort,
         cancel=cancel,
+        cad_mode=request.cad_mode,
     )
 
     def next_line() -> str | None:
@@ -902,6 +915,35 @@ DEFAULT_PROMPTS = (
             "subtitle or footer readouts. Subject: "
         ),
         whiteboard=True,
+    ),
+    schemas.SavedPromptIn(
+        command="/inventor",
+        description="Work with Autodesk Inventor and Vault (CAD mode)",
+        instruction=(
+            "Use the CAD tools to help with Autodesk Inventor (and Vault, when this space uses it). Follow the space's "
+            "CAD rules note. Check what is open in Inventor if relevant, and propose Vault check-ins rather than "
+            "doing them. Task: "
+        ),
+    ),
+    schemas.SavedPromptIn(
+        command="/vault-learn",
+        description="Learn CAD rules from Vault files (CAD mode)",
+        instruction=(
+            "Learn CAD modelling rules from Vault. Search or list the given Vault folder, pick a few representative "
+            ".ipt, .iam and .dwg files, inspect them with cad_inspect_file and cad_compare_designs, then propose the "
+            "patterns you find with propose_cad_rule, citing the inspected files as evidence. Vault folder or "
+            "project: "
+        ),
+    ),
+    schemas.SavedPromptIn(
+        command="/learn-cad",
+        description="Learn CAD rules from local Inventor files (CAD mode)",
+        instruction=(
+            "Learn CAD modelling rules from the given local Inventor files or folder (under the space's CAD working "
+            "folder): inspect a few representative files with cad_inspect_file and cad_compare_designs, then "
+            "propose the patterns you find with propose_cad_rule, citing the inspected files as evidence. Files or "
+            "folder: "
+        ),
     ),
 )
 
@@ -1335,7 +1377,86 @@ def apply_edit(request: ApplyEditRequest, db: Session = Depends(get_db)) -> Appl
     except file_layer.FileLayerError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     path = file_layer.resolve_note_path(request.path, root).relative_to(root.resolve()).as_posix()
+    if path.split("/", 1)[0] == cad_rules.CAD_RULES_FOLDER:
+        cad_rules.ensure_cad_rules_folder(db, request.space_id)  # approved CAD rules are Reference Data
     return ApplyEditResponse(path=path, written=written)
+
+
+# --- CAD mode: Autodesk Vault and Inventor (Phase 21) ---------------------------------------
+
+
+@app.get("/api/cad/status")
+def cad_status(space_id: int = spaces.DEFAULT_SPACE_ID, db: Session = Depends(get_db)) -> CadStatusResponse:
+    """Whether Inventor and Vault can be reached for a space, and how its Autodesk Inventor & Vault link is set up.
+    Vault is only asked when the space uses it (`use_vault`); the Inventor working folder mode never calls it."""
+    _space_id_or_404(db, space_id)
+    link = spaces.get_inventor_vault_settings(db, space_id)
+    settings = cad_vault.settings_for_space(link, get_settings())
+    folder = settings.vault_local_root
+    try:
+        inventor = cad_inventor.inventor_status()
+    except cad_inventor.CadError as exc:
+        inventor = {"ok": False, "running": False, "error": str(exc)}
+    if link.use_vault:
+        try:
+            vault = cad_vault.vault_status(settings)
+        except cad_vault.VaultError as exc:
+            vault = {"ok": False, "connected": False, "error": str(exc)}
+    else:
+        vault = {"ok": True, "connected": False, "skipped": True, "reason": "Inventor working folder mode: Vault is not used"}
+    rules_note = spaces.content_dir(space_id) / link.rules_note_path
+    return CadStatusResponse(
+        inventor=inventor,
+        vault=vault,
+        bridge_built=cad_vault.bridge_built(),
+        addin_installed=cad_vault.addin_installed(),
+        settings=link,
+        working_folder=str(folder) if folder else None,
+        working_folder_exists=bool(folder and Path(folder).is_dir()),
+        rules_note_exists=rules_note.is_file(),
+    )
+
+
+@app.post("/api/cad/ensure-rules-note")
+def cad_ensure_rules_note(request: EnsureCadRulesNoteRequest, db: Session = Depends(get_db)) -> EnsureCadRulesNoteResponse:
+    """Create `CAD Rules/Autodesk Inventor CAD Rules.md` (Reference Data) when it is missing, and link the space's
+    Autodesk Inventor & Vault settings to it."""
+    space_id = _space_id_or_404(db, request.space_id)
+    try:
+        path, created = cad_rules.ensure_rules_note(db, space_id)
+    except (file_layer.FileLayerError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    link = spaces.get_inventor_vault_settings(db, space_id).model_copy(update={"rules_note_path": path})
+    space = spaces.set_inventor_vault_settings(db, space_id, link)
+    return EnsureCadRulesNoteResponse(path=path, created=created, mcp_settings=schemas.clean_mcp_settings(space.mcp_settings))
+
+
+@app.post("/api/cad/install-addin")
+def cad_install_addin() -> dict[str, Any]:
+    """Build the Vault bridge and install the Daily Copilot Inventor add-in (restart Inventor once afterwards)."""
+    try:
+        return cad_vault.install_addin()
+    except cad_vault.VaultError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not write the add-in manifest: {exc}") from exc
+
+
+@app.post("/api/cad/apply-checkin")
+def cad_apply_checkin(request: ApplyVaultCheckinRequest, db: Session = Depends(get_db)) -> ApplyVaultCheckinResponse:
+    """Carry out a Vault check-in the user approved in the chat: 409 if Inventor has unsaved edits to the files or a
+    file changed since it was proposed; otherwise checks the files in bottom-up and logs each in the history."""
+    _space_id_or_404(db, request.space_id)
+    link = spaces.get_inventor_vault_settings(db, request.space_id)
+    if not link.enabled or not link.use_vault:
+        raise HTTPException(status_code=400, detail="This space doesn't use Vault: turn it on in MCP servers first")
+    try:
+        result = cad_vault.apply_vault_checkin(request, db, cad_vault.settings_for_space(link, get_settings()))
+    except cad_vault.CheckinConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except cad_vault.VaultError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ApplyVaultCheckinResponse(**result)
 
 
 # --- Spaces, content tree and templates (Phase 9) -----------------------------
@@ -1362,6 +1483,18 @@ def open_local_file(request: LocalPathRequest, http: Request) -> None:
         raise HTTPException(status_code=403, detail="Local files can only be opened on the machine running Co-Pilot")
     try:
         local_files.open_path(request.path)
+    except (local_files.LocalFileError, OSError) as exc:
+        raise _local_file_errors(exc) from exc
+
+
+@app.post("/api/local-files/pick-folder")
+def pick_local_folder(request: PickFolderRequest, http: Request) -> PickFolderResponse:
+    """Show the native folder dialog on this machine and return the folder chosen (`path` is None if cancelled);
+    only for a client on this machine."""
+    if http.client is None or not local_files.is_local_host(http.client.host):
+        raise HTTPException(status_code=403, detail="Folders can only be picked on the machine running Co-Pilot")
+    try:
+        return PickFolderResponse(path=local_files.pick_folder(request.initial_path, request.title))
     except (local_files.LocalFileError, OSError) as exc:
         raise _local_file_errors(exc) from exc
 
