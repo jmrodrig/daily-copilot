@@ -35,3 +35,6 @@ The Daily Co-Pilot is a local-first system designed to manage naval architecture
 8. **Model Adapter:** LiteLLM for standardized tool calling across Gemini, Claude, and Ollama.
 9. **Annotations & PDFs:** PDF.js rendering, JSON sidecars for vector scribbles, Tesseract for local OCR, sync-on-save.
 10. **Bulk Reference Ingestion:** Unstructured.io for chunking complex documents into markdown for the local vector DB.
+
+## 5. Detailed Subsystem Specifications
+- **AI Assistant & Chat Pipeline:** See [`docs/ASSISTANT_ARCHITECTURE.md`](docs/ASSISTANT_ARCHITECTURE.md) for the stateless NDJSON streaming protocol, multi-backend model routing & hot-reloadable catalog, access-mode diff approval, and Markdown/KaTeX/clipboard pipeline.
