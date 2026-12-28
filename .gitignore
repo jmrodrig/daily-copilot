@@ -36,3 +36,6 @@ backend/models/*.onnx
 
 # Dev server logs written by the tray controller (scripts/copilot_tray.pyw)
 .logs/
+
+# Compiled Vault bridge (backend/vault_bridge/build.py)
+backend/vault_bridge/bin/

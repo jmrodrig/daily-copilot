@@ -9,7 +9,7 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Any, ClassVar, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 
 class AccessMode(str, Enum):
@@ -563,6 +563,9 @@ class ChatRequest(BaseModel):
     reasoning_effort: Literal["low", "medium", "high"] | None = Field(
         default=None, description="How hard the model thinks; the model's own default if not given"
     )
+    cad_mode: bool = Field(
+        default=False, description="Offer the Autodesk Vault / Inventor CAD tools (also switched on by /inventor etc.)"
+    )
 
     @field_validator("messages")
     @classmethod
@@ -766,11 +769,149 @@ class ToolCallSummary(BaseModel):
     ok: bool
 
 
+class VaultCheckinFileItem(BaseModel):
+    """One file of a proposed Vault check-in."""
+
+    path: str = Field(description="Absolute local path of the file")
+    vault_path: str | None = Field(default=None, description="`$/...` path in Vault, when known")
+    file_hash: str = Field(description="SHA-256 of the file when the check-in was proposed")
+    kind: str = Field(default="other", description="part, derived_part, assembly, drawing or other")
+    is_new: bool = Field(default=False, description="Not in Vault yet: checked in as a new file")
+    current_version: int | None = None
+    checked_out_to_me: bool | None = None
+    child_vault_paths: list[str] = Field(default_factory=list, description="Vault paths of the CAD files it uses")
+
+
+class ProposedVaultCheckin(BaseModel):
+    """A Vault check-in the agent proposed; only the user's click on the approval card carries it out."""
+
+    files: list[VaultCheckinFileItem] = Field(default_factory=list, description="Bottom-up check-in order")
+    comment: str = ""
+    keep_checked_out: bool = False
+    dirty_documents: list[str] = Field(default_factory=list, description="Open Inventor documents with unsaved edits")
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ApplyVaultCheckinRequest(BaseModel):
+    """`POST /api/cad/apply-checkin`: carry out a `ProposedVaultCheckin` the user approved."""
+
+    files: list[VaultCheckinFileItem] = Field(min_length=1)
+    comment: str = ""
+    keep_checked_out: bool = False
+    space_id: int = 1
+
+
+class ApplyVaultCheckinResponse(BaseModel):
+    ok: bool
+    results: list[dict[str, Any]] = Field(default_factory=list)
+    error: str | None = None
+
+
+DEFAULT_CAD_RULES_NOTE_PATH = "CAD Rules/Autodesk Inventor CAD Rules.md"
+
+
+def _blank_to_none(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.strip() or None
+    return value
+
+
+class InventorVaultMcpSettings(BaseModel):
+    """A space's `Autodesk Inventor & Vault link` (MCP servers): which folder the CAD tools work in, and the note
+    holding its CAD rules."""
+
+    enabled: bool = Field(default=True, description="Offer the CAD tools in this space's chats")
+    use_vault: bool = Field(
+        default=True,
+        description="True: work in `vault_folder` through Autodesk Vault. False: Inventor working folder mode, which "
+        "reads the CAD files in `inventor_working_folder` directly and never calls Vault",
+    )
+    vault_folder: str | None = Field(default=None, description="Local Vault working folder (use_vault mode)")
+    inventor_working_folder: str | None = Field(default=None, description="Folder of CAD files (no-Vault mode)")
+    rules_note_path: str = Field(
+        default=DEFAULT_CAD_RULES_NOTE_PATH, description="The note (any note of the space) holding the CAD rules"
+    )
+
+    @field_validator("vault_folder", "inventor_working_folder", mode="before")
+    @classmethod
+    def _clean_folder(cls, value: Any) -> Any:
+        return _blank_to_none(value)
+
+    @field_validator("rules_note_path", mode="before")
+    @classmethod
+    def _clean_rules_note(cls, value: Any) -> Any:
+        value = _blank_to_none(value)
+        return DEFAULT_CAD_RULES_NOTE_PATH if value is None else value.replace("\\", "/").strip("/")
+
+
+class SpaceMcpSettings(BaseModel):
+    """A space's MCP server integrations; other keys are kept for connectors added later."""
+
+    model_config = ConfigDict(extra="allow")
+
+    inventor_vault: InventorVaultMcpSettings = Field(default_factory=InventorVaultMcpSettings)
+
+
+def clean_mcp_settings(value: Any) -> SpaceMcpSettings:
+    """A space's stored `mcp_settings` as `SpaceMcpSettings`; anything missing or invalid means the defaults."""
+    if isinstance(value, SpaceMcpSettings):
+        return value
+    try:
+        return SpaceMcpSettings.model_validate(value or {})
+    except ValueError:
+        return SpaceMcpSettings()
+
+
+class PickFolderRequest(BaseModel):
+    """`POST /api/local-files/pick-folder`: show the native folder dialog on this machine."""
+
+    initial_path: str | None = Field(default=None, description="Folder the dialog starts in")
+    title: str | None = Field(default=None, description="Dialog description")
+
+
+class PickFolderResponse(BaseModel):
+    path: str | None = Field(default=None, description="The chosen folder; None if the dialog was cancelled")
+
+
+class EnsureCadRulesNoteRequest(BaseModel):
+    """`POST /api/cad/ensure-rules-note`: create the default CAD rules note when it is missing and link it."""
+
+    space_id: int = 1
+
+
+class EnsureCadRulesNoteResponse(BaseModel):
+    path: str = Field(description="The CAD rules note, relative to the space's content/")
+    created: bool = Field(description="False if the note already existed")
+    mcp_settings: SpaceMcpSettings
+
+
+class CadStatusResponse(BaseModel):
+    """`GET /api/cad/status`: whether Inventor and Vault can be reached, and how the space's link is set up."""
+
+    inventor: dict[str, Any] = Field(default_factory=dict)
+    vault: dict[str, Any] = Field(default_factory=dict)
+    bridge_built: bool = False
+    addin_installed: bool = False
+    settings: InventorVaultMcpSettings = Field(default_factory=InventorVaultMcpSettings)
+    working_folder: str | None = Field(default=None, description="The folder the CAD tools work in, if set")
+    working_folder_exists: bool = False
+    rules_note_exists: bool = False
+
+
 class ChatResponse(BaseModel):
     reply: str
     proposed_edits: list[ProposedEdit] = Field(default_factory=list)
     written_paths: list[str] = Field(default_factory=list, description="Notes written (write_directly mode)")
     tool_calls: list[ToolCallSummary] = Field(default_factory=list)
+    proposed_checkins: list[ProposedVaultCheckin] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_checkins(self, handler: Any) -> dict[str, Any]:
+        """Leave `proposed_checkins` out when empty, so responses without CAD mode look exactly as before."""
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("proposed_checkins"):
+            data.pop("proposed_checkins", None)
+        return data
 
 
 class ApplyEditRequest(BaseModel):
@@ -960,6 +1101,9 @@ class SpaceUpdate(BaseModel):
         default=None,
         description="Replaces the local folders (absolute paths or network shares) the Co-pilot agent searches",
     )
+    mcp_settings: SpaceMcpSettings | None = Field(
+        default=None, description="Replaces the space's MCP server settings (e.g. the Autodesk Inventor & Vault link)"
+    )
 
     @field_validator("name")
     @classmethod
@@ -1012,7 +1156,13 @@ class Space(SpaceIn):
     custom_fields_schema: list[CustomFieldDef] = Field(default_factory=list)
     status_colors: dict[Status, str] = Field(default_factory=dict, description="See `SpaceUpdate.status_colors`")
     rag_folders: list[str] = Field(default_factory=list, description="See `SpaceUpdate.rag_folders`")
+    mcp_settings: SpaceMcpSettings = Field(default_factory=SpaceMcpSettings, description="See `SpaceUpdate.mcp_settings`")
     created_at: datetime | None = None
+
+    @field_validator("mcp_settings", mode="before")
+    @classmethod
+    def _clean_mcp(cls, value: Any) -> SpaceMcpSettings:
+        return clean_mcp_settings(value)
 
     @field_validator("status_flow", mode="before")
     @classmethod

@@ -48,6 +48,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import urllib.parse
 import urllib.request
@@ -61,6 +63,8 @@ import litellm
 import yaml
 from sqlalchemy import func, or_, select
 
+import cad_mcp
+import cad_tools
 import database
 import file_layer
 import local_files
@@ -69,7 +73,18 @@ import read_spreadsheet
 import spaces
 from config import Settings, get_settings
 from models import FolderMeta, Project, Space, Task
-from schemas import AccessMode, ChatAttachment, ChatMessage, ChatResponse, ProposedEdit, Status, ToolCallSummary, clean_rag_folders
+from schemas import (
+    AccessMode,
+    ChatAttachment,
+    ChatMessage,
+    ChatResponse,
+    InventorVaultMcpSettings,
+    ProposedEdit,
+    ProposedVaultCheckin,
+    Status,
+    ToolCallSummary,
+    clean_rag_folders,
+)
 
 # History sources: the agent writing by itself, and the user approving a proposed edit.
 AGENT_SOURCE = "copilot_agent"
@@ -415,9 +430,43 @@ TOOLS: dict[str, dict[str, Any]] = {
 _WRITE_TOOLS = {"write_note", "edit_spreadsheet"}
 
 
-def _tool_specs(mode: AccessMode) -> list[dict[str, Any]]:
+def _tool_specs(mode: AccessMode, cad: bool = False, use_vault: bool = True) -> list[dict[str, Any]]:
     names = [name for name in TOOLS if not (name in _WRITE_TOOLS and mode is AccessMode.READ_ONLY)]
-    return [{"type": "function", "function": {"name": name, **TOOLS[name]}} for name in names]
+    specs = [{"type": "function", "function": {"name": name, **TOOLS[name]}} for name in names]
+    return specs + cad_tools.tool_specs(mode, use_vault) if cad else specs
+
+
+def _cad_enabled(cad_mode: bool, space_id: int) -> bool:
+    """CAD mode only runs when the space's Autodesk Inventor & Vault link is enabled in its MCP servers settings."""
+    return bool(cad_mode) and cad_tools.load_space_settings(space_id).enabled
+
+
+CAD_RULES_NOTE_LIMIT = 20000
+
+
+def cad_rules_block(space_id: int, mcp: InventorVaultMcpSettings) -> str:
+    """The space's linked CAD rules note as a `<cad_rules_note>` block, unless it lives in a Reference Data folder (those
+    notes are already part of every chat's context) or doesn't exist."""
+    path = mcp.rules_note_path
+    root = spaces.content_dir(space_id)
+    with database.SessionLocal() as session:
+        references = [p for p, meta in spaces.folder_metas(session, space_id).items() if meta.is_reference]
+    if any(path == ref or path.startswith(f"{ref}/") for ref in references):
+        return ""
+    try:
+        note = file_layer.read_note(path, notes_dir=root)
+    except (file_layer.FileLayerError, FileNotFoundError, OSError, UnicodeDecodeError):
+        return ""
+    content = note["content"].strip()
+    if len(content) > CAD_RULES_NOTE_LIMIT:
+        content = content[:CAD_RULES_NOTE_LIMIT] + "\n… (note cut short; read it for the rest)"
+    return f'\n\n<cad_rules_note path="{path}">\n{content}\n</cad_rules_note>'
+
+
+def effective_cad_mode(cad_mode: bool, messages: Sequence[ChatMessage]) -> bool:
+    """CAD mode is on when the chat asks for it, or the last message starts with a CAD slash command."""
+    last = messages[-1].content if messages else ""
+    return cad_tools.wants_cad_mode(cad_mode, last)
 
 
 # --- Tools --------------------------------------------------------------------
@@ -813,12 +862,64 @@ def space_context(space_id: int, note_path: str | None = None) -> tuple[str, str
 class _Turn:
     """Tool state for one chat turn: the access mode, the space, and what the agent wrote or proposed."""
 
-    def __init__(self, mode: AccessMode, space_id: int = spaces.DEFAULT_SPACE_ID):
+    def __init__(self, mode: AccessMode, space_id: int = spaces.DEFAULT_SPACE_ID, cad_mode: bool = False):
         self.mode = mode
         self.space_id = space_id
         self.root = spaces.content_dir(space_id)
         self.proposed: dict[str, ProposedEdit] = {}  # by path; a later proposal replaces an earlier one
+        self.proposed_checkins: list[ProposedVaultCheckin] = []
         self.written: list[str] = []
+        self.cad_mode = cad_mode
+        self.cad = cad_tools.CadToolbox(mode, space_id, root=self.root) if cad_mode else None
+        self.use_vault = self.cad.use_vault if self.cad else True
+        self._cad_dir: Path | None = None  # a Claude CLI turn's MCP config and state file
+        self._cad_state: Path | None = None
+
+    def prepare_cad_cli(self) -> Path:
+        """Write the MCP config that gives the Claude CLI this turn's CAD tools (`cad_mcp`); returns its path."""
+        self._cad_dir = Path(tempfile.mkdtemp(prefix="copilot_cad_"))
+        self._cad_state = self._cad_dir / "proposals.jsonl"
+        self._cad_state.touch()
+        config = {
+            "mcpServers": {
+                "cad": {
+                    "command": sys.executable,
+                    "args": [
+                        str(Path(cad_mcp.__file__).resolve()),
+                        "--mode", self.mode.value,
+                        "--space-id", str(self.space_id),
+                        "--state-file", str(self._cad_state),
+                        "--use-vault" if self.use_vault else "--no-use-vault",
+                        *(["--working-root", str(self.cad.working_root)] if self.cad and self.cad.working_root else []),
+                        "--rules-note", self.cad.mcp.rules_note_path if self.cad else "",
+                    ],
+                }
+            }
+        }
+        path = self._cad_dir / "mcp.json"
+        path.write_text(json.dumps(config), encoding="utf-8")
+        return path
+
+    def collect_cad_cli(self) -> None:
+        """Take the proposals the CAD MCP server recorded during a CLI turn."""
+        if self._cad_state is None:
+            return
+        edits, checkins = cad_mcp.read_state_file(self._cad_state)
+        for data in edits:
+            edit = ProposedEdit(**data)
+            self.proposed[edit.path] = edit
+        self.proposed_checkins = [ProposedVaultCheckin(**data) for data in checkins]
+
+    def cleanup(self) -> None:
+        if self._cad_dir is not None:
+            shutil.rmtree(self._cad_dir, ignore_errors=True)
+            self._cad_dir = self._cad_state = None
+
+    def sync_cad(self) -> None:
+        """Take the proposals the in-process CAD toolbox made."""
+        if self.cad is not None:
+            self.proposed.update(self.cad.proposed_edits)
+            self.proposed_checkins = list(self.cad.proposed_checkins)
 
     def write_note(self, path: str, content: str, frontmatter: dict[str, Any] | None = None) -> dict[str, Any]:
         if self.mode is AccessMode.READ_ONLY:
@@ -919,6 +1020,13 @@ class _Turn:
             "search_web": search_web,
             "fetch_web_page": fetch_web_page,
         }
+        if self.cad is not None and name in cad_tools.CAD_TOOLS:
+            try:
+                return self.cad.call(name, arguments)
+            except cad_tools.CadToolError as exc:
+                raise ToolError(str(exc)) from exc
+            finally:
+                self.sync_cad()
         if name not in tools or (name in _WRITE_TOOLS and self.mode is AccessMode.READ_ONLY):
             raise ToolError(f"Unknown tool: {name}")
         try:
@@ -1007,7 +1115,7 @@ def chat_model_id(model: str | None, settings: Settings) -> str:
 
 def _shown_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     # Note bodies are shown as proposed edits, not repeated in the tool call list.
-    return {k: v for k, v in arguments.items() if k != "content"}
+    return {k: v for k, v in arguments.items() if k not in ("content", "rule_body", "script")}
 
 
 def _summary(name: str, arguments: dict[str, Any], ok: bool) -> ToolCallSummary:
@@ -1092,6 +1200,11 @@ attachment's `local path` with read_file and look at it before you answer or red
 relied on.
 - The space's open tasks are listed below (instead of `list_tasks`).
 - Never use write_file, replace or run_shell_command."""
+
+_CLI_CAD_GUIDE = """
+- The CAD tools are the MCP tools named `mcp__cad__<tool>` (e.g. `mcp__cad__vault_search`, \
+`mcp__cad__cad_inspect_file`): call them instead of reading Inventor or Vault files with Read. Local CAD files in \
+the working folder are also readable with Read, Glob and Grep."""
 
 _CLI_WRITE_PROTOCOL = """
 - Do NOT use Write or Edit tools on files directly. To create or update a note in this space, include a \
@@ -1210,6 +1323,10 @@ def _cli_prompt(
     """Everything a CLI gets on stdin: the system prompt (with `tools_guide`, how the CLI's own tools stand in for
     ours), the space's notes folder and tasks, and the chat."""
     space_name, context = space_context(space_id, note_path)
+    if turn.cad_mode:
+        context += cad_tools.CAD_SYSTEM_GUIDE + _CLI_CAD_GUIDE
+        if turn.cad is not None:
+            context += cad_rules_block(space_id, turn.cad.mcp)
     write_rules = _CLI_WRITE_RULES[mode].format(space_id=space_id)
     system = SYSTEM_PROMPT.format(
         today=date.today().isoformat(),
@@ -1269,6 +1386,13 @@ def _cli_command(
         cmd += ["--add-dir", folder]
     if reasoning_effort in ("low", "medium", "high"):
         cmd += ["--effort", reasoning_effort]
+    if turn.cad_mode:
+        mcp_config = turn.prepare_cad_cli()
+        names = cad_tools.tool_names(turn.mode, turn.use_vault)
+        allowed = ",".join([CLAUDE_CLI_TOOLS, *(f"mcp__cad__{name}" for name in names)])
+        cmd += ["--mcp-config", str(mcp_config), "--strict-mcp-config", "--allowedTools", allowed]
+        if turn.cad is not None and turn.cad.working_root:  # no working folder set: nothing extra to open
+            cmd += ["--add-dir", str(turn.cad.working_root)]
     return cmd
 
 
@@ -1388,6 +1512,7 @@ def _apply_write_blocks(reply: str, turn: "_Turn") -> tuple[str, list[ToolCallSu
 
 def _cli_response(reply: str, summaries: Sequence[ToolCallSummary], turn: "_Turn") -> ChatResponse:
     """A CLI turn's response: its reply with the `<write_note>` blocks carried out, after the tool calls it made."""
+    turn.collect_cad_cli()
     reply, writes = _apply_write_blocks(reply, turn)  # refused in read only mode, with a note in the reply
     tool_calls = [*summaries, *writes]
     return ChatResponse(
@@ -1395,6 +1520,7 @@ def _cli_response(reply: str, summaries: Sequence[ToolCallSummary], turn: "_Turn
         proposed_edits=list(turn.proposed.values()),
         written_paths=turn.written,
         tool_calls=tool_calls,
+        proposed_checkins=list(turn.proposed_checkins),
     )
 
 
@@ -1519,6 +1645,7 @@ def _run_claude_cli(
     model: str,
     reasoning_effort: str | None,
     settings: Settings | None = None,
+    cad_mode: bool = False,
 ) -> ChatResponse:
     """Answer on the local `claude` CLI (`model` is a Claude CLI model, see `_all_claude_cli_models`), which uses the user's signed-in
     Claude subscription: no API key needed. The prompt goes on stdin, as on Windows `claude` is a `.cmd` run by
@@ -1526,27 +1653,30 @@ def _run_claude_cli(
     claude_bin = shutil.which("claude")
     if claude_bin is None:
         raise AgentNotConfiguredError("Claude CLI (`claude`) is not installed or not on PATH")
-    turn = _Turn(mode, space_id)
+    turn = _Turn(mode, space_id, cad_mode)
     prompt = _cli_prompt(messages, mode, turn, space_id, note_path)
     try:
-        process = subprocess.run(
-            _cli_command(claude_bin, model, turn, reasoning_effort, settings=settings),
-            input=prompt,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=turn.root,
-            env=_claude_env(),
-            timeout=CLAUDE_CLI_TIMEOUT_SECONDS,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise AgentError(f"The Claude CLI did not answer within {CLAUDE_CLI_TIMEOUT_SECONDS} seconds") from exc
-    except OSError as exc:
-        raise AgentError(f"The Claude CLI could not be started: {exc}") from exc
+        try:
+            process = subprocess.run(
+                _cli_command(claude_bin, model, turn, reasoning_effort, settings=settings),
+                input=prompt,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                cwd=turn.root,
+                env=_claude_env(),
+                timeout=CLAUDE_CLI_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise AgentError(f"The Claude CLI did not answer within {CLAUDE_CLI_TIMEOUT_SECONDS} seconds") from exc
+        except OSError as exc:
+            raise AgentError(f"The Claude CLI could not be started: {exc}") from exc
 
-    result, is_error, summaries = _parse_stream(process.stdout or "")
-    return _cli_response(_claude_reply(result, is_error, process.stderr or "", process.returncode), summaries, turn)
+        result, is_error, summaries = _parse_stream(process.stdout or "")
+        return _cli_response(_claude_reply(result, is_error, process.stderr or "", process.returncode), summaries, turn)
+    finally:
+        turn.cleanup()
 
 
 def _stream_claude_cli(
@@ -1559,28 +1689,32 @@ def _stream_claude_cli(
     reasoning_effort: str | None,
     cancel: StreamCancel,
     settings: Settings | None = None,
+    cad_mode: bool = False,
 ) -> Iterator[Event]:
     """`_run_claude_cli`, yielding the CLI's thoughts, tool calls and text as it outputs them."""
     claude_bin = shutil.which("claude")
     if claude_bin is None:
         raise AgentNotConfiguredError("Claude CLI (`claude`) is not installed or not on PATH")
-    turn = _Turn(mode, space_id)
-    prompt = _cli_prompt(messages, mode, turn, space_id, note_path)
-    state = _StreamState()
-    lines = _cli_lines(
-        _cli_command(claude_bin, model, turn, reasoning_effort, settings=settings),
-        prompt,
-        cwd=turn.root,
-        env=_claude_env(),
-        timeout=CLAUDE_CLI_TIMEOUT_SECONDS,
-        name="Claude CLI",
-        cancel=cancel,
-    )
-    stderr, returncode = yield from _line_events(lines, _claude_events, state)
-    if cancel.cancelled:
-        return
-    response = _cli_response(_claude_reply(state.result, state.is_error, stderr, returncode), state.summaries(), turn)
-    yield from _finish_cli_turn(response, len(state.calls))
+    turn = _Turn(mode, space_id, cad_mode)
+    try:
+        prompt = _cli_prompt(messages, mode, turn, space_id, note_path)
+        state = _StreamState()
+        lines = _cli_lines(
+            _cli_command(claude_bin, model, turn, reasoning_effort, settings=settings),
+            prompt,
+            cwd=turn.root,
+            env=_claude_env(),
+            timeout=CLAUDE_CLI_TIMEOUT_SECONDS,
+            name="Claude CLI",
+            cancel=cancel,
+        )
+        stderr, returncode = yield from _line_events(lines, _claude_events, state)
+        if cancel.cancelled:
+            return
+        response = _cli_response(_claude_reply(state.result, state.is_error, stderr, returncode), state.summaries(), turn)
+        yield from _finish_cli_turn(response, len(state.calls))
+    finally:
+        turn.cleanup()
 
 
 def _line_events(
@@ -1811,6 +1945,7 @@ def run_chat(
     model: str | None = None,
     reasoning_effort: str | None = None,
     settings: Settings | None = None,
+    cad_mode: bool = False,
 ) -> ChatResponse:
     """Answer the last user message in `space_id`, calling tools as the model asks, for up to
     `MAX_TOOL_ROUNDS` rounds. `note_path` is the note the user has open, if any; `model` the model picked
@@ -1819,6 +1954,7 @@ def run_chat(
     `reasoning_effort` ("low", "medium" or "high") how hard it thinks, left to the model if not given or not
     supported."""
     settings = settings or get_settings()
+    cad_mode = _cad_enabled(effective_cad_mode(cad_mode, messages), space_id)
     chosen = model.strip() if model and model.strip() else settings.chat_model
     if is_claude_cli_model(chosen, settings=settings):
         return _run_claude_cli(
@@ -1829,6 +1965,7 @@ def run_chat(
             model=bare_model_name(chosen, settings=settings),
             reasoning_effort=reasoning_effort,
             settings=settings,
+            cad_mode=cad_mode,
         )
     if is_gemini_cli_model(chosen, settings=settings):
         return _run_gemini_cli(
@@ -1848,6 +1985,7 @@ def run_chat(
             reasoning_effort=reasoning_effort,
             settings=settings,
             cancel=StreamCancel(),
+            cad_mode=cad_mode,
         )
     )
 
@@ -1881,6 +2019,7 @@ def _litellm_turn(
     reasoning_effort: str | None,
     settings: Settings,
     cancel: StreamCancel,
+    cad_mode: bool = False,
 ) -> Generator[Event, None, ChatResponse | None]:
     """A turn on LiteLLM's tool loop, yielding each tool call as it starts and ends, then the reply as a
     `text_delta`; return its response (None if cancelled)."""
@@ -1891,6 +2030,8 @@ def _litellm_turn(
         space_id=space_id
     )
     space_name, context = space_context(space_id, note_path)
+    if cad_mode:
+        context += cad_tools.CAD_SYSTEM_GUIDE + cad_rules_block(space_id, cad_tools.load_space_settings(space_id))
     system = SYSTEM_PROMPT.format(
         today=date.today().isoformat(),
         write_rules=write_rules,
@@ -1899,7 +2040,7 @@ def _litellm_turn(
         context=context,
     )
     history: list[Any] = [{"role": "system", "content": system}]
-    turn, summaries = _Turn(mode, space_id), []
+    turn, summaries = _Turn(mode, space_id, cad_mode), []
     history += [{"role": m.role.value, "content": _litellm_message_content(m, turn.root)} for m in messages]
     chosen_model = chat_model_id(model, settings)
 
@@ -1917,7 +2058,7 @@ def _litellm_turn(
             "messages": history,
         }
         if not last:
-            kwargs.update(tools=_tool_specs(mode), tool_choice="auto")
+            kwargs.update(tools=_tool_specs(mode, cad_mode, turn.use_vault), tool_choice="auto")
         if reasoning_effort:
             kwargs["reasoning_effort"] = reasoning_effort
         try:
@@ -1943,6 +2084,7 @@ def _litellm_turn(
                 proposed_edits=list(turn.proposed.values()),
                 written_paths=turn.written,
                 tool_calls=summaries,
+                proposed_checkins=list(turn.proposed_checkins),
             )
         # Keep the provider's message object as is: Gemini needs its thought signatures echoed back.
         history.append(message)
@@ -1967,6 +2109,7 @@ def stream_chat(
     reasoning_effort: str | None = None,
     settings: Settings | None = None,
     cancel: StreamCancel | None = None,
+    cad_mode: bool = False,
 ) -> Iterator[Event]:
     """`run_chat`, yielding what the agent does as it happens: `thought`, `tool_start`, `tool_end` and `text_delta`
     events, then `done` with the `ChatResponse`. Raises `AgentNotConfiguredError` and `AgentError` as `run_chat`
@@ -1975,6 +2118,7 @@ def stream_chat(
     settings = settings or get_settings()
     cancel = cancel or StreamCancel()
     mode = AccessMode(access_mode)
+    cad_mode = _cad_enabled(effective_cad_mode(cad_mode, messages), space_id)
     chosen = model.strip() if model and model.strip() else settings.chat_model
     if is_claude_cli_model(chosen, settings=settings):
         yield from _stream_claude_cli(
@@ -1986,6 +2130,7 @@ def stream_chat(
             reasoning_effort=reasoning_effort,
             cancel=cancel,
             settings=settings,
+            cad_mode=cad_mode,
         )
         return
     if is_gemini_cli_model(chosen, settings=settings):
@@ -2007,6 +2152,7 @@ def stream_chat(
         reasoning_effort=reasoning_effort,
         settings=settings,
         cancel=cancel,
+        cad_mode=cad_mode,
     )
     if response is not None:
         yield {"type": "done", "response": response.model_dump(mode="json")}

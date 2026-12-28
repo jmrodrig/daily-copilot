@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -46,6 +47,17 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
 
+    # Autodesk Vault / Inventor (phase 21, see cad_vault.py and cad_inventor.py)
+    # Default Vault working folder; a space's MCP servers settings (`Space.mcp_settings`) override it. None: not set.
+    vault_local_root: Path | None = None
+    vault_client_dir: Path = Path(r"C:\Program Files\Autodesk\Vault Client 2025\Explorer")
+    inventor_bin_dir: Path = Path(r"C:\Program Files\Autodesk\Inventor 2025\Bin")
+    vault_server: str | None = None
+    vault_name: str | None = None
+    vault_user: str | None = None
+    vault_password: SecretStr | None = None
+    vault_auth: Literal["standard", "windows"] = "standard"
+
     @field_validator("db_path", "data_dir", "notes_dir")
     @classmethod
     def _resolve_path(cls, value: Path) -> Path:
@@ -55,12 +67,23 @@ class Settings(BaseSettings):
             value = BACKEND_DIR / value
         return value.resolve()
 
-    @field_validator("gemini_api_key", "anthropic_api_key", mode="before")
+    @field_validator(
+        "gemini_api_key", "anthropic_api_key", "vault_server", "vault_name", "vault_user", "vault_password",
+        "vault_local_root", mode="before"
+    )
     @classmethod
     def _blank_to_none(cls, value: object) -> object:
         """Treat empty values (e.g. `COPILOT_GEMINI_API_KEY=`) as unset."""
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("vault_auth", mode="before")
+    @classmethod
+    def _blank_auth(cls, value: object) -> object:
+        """An empty `COPILOT_VAULT_AUTH=` means the default."""
+        if isinstance(value, str):
+            return value.strip().lower() or "standard"
         return value
 
     @property

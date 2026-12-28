@@ -96,6 +96,15 @@ def test_spaces_list_and_create(client):
         "custom_fields_schema": [],
         "status_colors": {},
         "rag_folders": [],
+        "mcp_settings": {
+            "inventor_vault": {
+                "enabled": True,
+                "use_vault": True,
+                "vault_folder": None,
+                "inventor_working_folder": None,
+                "rules_note_path": "CAD Rules/Autodesk Inventor CAD Rules.md",
+            }
+        },
         "created_at": None,
     }
 

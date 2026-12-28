@@ -134,6 +134,60 @@ def open_path(raw: str) -> None:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
 
 
+PICK_FOLDER_TIMEOUT_SECONDS = 600
+_PICK_FOLDER_SCRIPT = r"""
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.ShowInTaskbar = $false
+$owner.StartPosition = 'Manual'
+$owner.Location = New-Object System.Drawing.Point(-32000, -32000)
+$owner.Show()
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = $env:COPILOT_PICK_TITLE
+$dialog.ShowNewFolderButton = $true
+if ($env:COPILOT_PICK_START -and (Test-Path -LiteralPath $env:COPILOT_PICK_START -PathType Container)) {
+    $dialog.SelectedPath = $env:COPILOT_PICK_START
+}
+$result = $dialog.ShowDialog($owner)
+$owner.Close()
+if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    [Console]::Out.Write($dialog.SelectedPath)
+}
+"""
+
+
+def pick_folder(initial_path: str | None = None, title: str | None = None) -> str | None:
+    """Show Windows' native folder dialog on this machine (in front of the other windows) and return the chosen
+    folder, or None if it was cancelled. Only Windows has the dialog."""
+    if sys.platform != "win32":
+        raise LocalFileError("The folder picker is only available on Windows")
+    env = {
+        **os.environ,
+        "COPILOT_PICK_START": (initial_path or "").strip(),
+        "COPILOT_PICK_TITLE": (title or "Choose a folder").strip(),
+    }
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-Command", _PICK_FOLDER_SCRIPT],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=PICK_FOLDER_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise LocalFileError("The folder dialog was left open too long") from exc
+    except OSError as exc:
+        raise LocalFileError(f"Could not open the folder dialog: {exc}") from exc
+    if proc.returncode != 0:
+        raise LocalFileError(f"The folder dialog failed: {(proc.stderr or '').strip()[-300:]}")
+    return proc.stdout.strip() or None
+
+
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
