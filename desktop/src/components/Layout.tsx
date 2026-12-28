@@ -256,7 +256,7 @@ export default function Layout() {
         } ${paneTransition}`}
       >
         {!chatOpen && <AssistantButton label="AI Assistant" title="Open AI Assistant" onClick={() => setChatOpen(true)} />}
-        <div className={chatOpen ? "min-h-0 flex-1" : "hidden"}>
+        <div className={chatOpen ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
           <CopilotChat
             active={chatOpen}
             onCollapse={() => setChatOpen(false)}
