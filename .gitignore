@@ -42,3 +42,7 @@ backend/vault_bridge/bin/
 
 # Static screenshot junction for browser links (points to desktop/screenshots/)
 desktop/public/screenshots
+
+# Generated Vite PWA dev build & Playwright test run output
+desktop/dev-dist/
+desktop/test-results/
