@@ -26,7 +26,7 @@ import file_layer
 from config import get_settings
 from history import set_source
 from models import FolderMeta, Project, Space, Task, TaskNoteLink
-from schemas import FolderNode, InventorVaultMcpSettings, NoteRoot, NoteSummary, clean_mcp_settings
+from schemas import FolderNode, InventorVaultMcpSettings, NoteRoot, NoteState, NoteSummary, clean_mcp_settings
 
 log = logging.getLogger(__name__)
 
@@ -411,14 +411,17 @@ def note_title(content: str) -> str:
 
 def note_summary(path: str, root: Path) -> NoteSummary:
     """Display title: front-matter `title`, else the first line, else the file name."""
+    state = NoteState.PUBLISHED
     try:
         note = file_layer.read_note(path, notes_dir=root)
         title = str(note["frontmatter"].get("title") or "").strip() or note_title(note["content"])
+        raw_state = str(note["frontmatter"].get("state") or "").strip().lower()
+        state = NoteState.DRAFT if raw_state == NoteState.DRAFT.value else NoteState.PUBLISHED
     except (file_layer.FileLayerError, OSError, UnicodeDecodeError):
         title = ""
     if not title or title == "(empty note)":
         title = path.rsplit("/", 1)[-1].removesuffix(file_layer.NOTE_SUFFIX)
-    return NoteSummary(path=path, title=title)
+    return NoteSummary(path=path, title=title, state=state)
 
 
 def _sort_key(name: str) -> tuple[str, str]:

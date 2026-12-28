@@ -148,9 +148,33 @@ def test_tree_nests_folders_and_flags(client):
     c7801 = root["folders"][2]["folders"][0]
     assert (c7801["path"], c7801["is_project"]) == ("Yachts/C7801", True)
     assert c7801["project_id"] is not None
-    assert c7801["notes"] == [{"path": "Yachts/C7801/plan.md", "title": "Build plan"}]
-    assert c7801["folders"][0]["notes"] == [{"path": "Yachts/C7801/Design/Keel.md", "title": "Keel design"}]
+    assert c7801["notes"] == [{"path": "Yachts/C7801/plan.md", "title": "Build plan", "state": "published"}]
+    assert c7801["folders"][0]["notes"] == [
+        {"path": "Yachts/C7801/Design/Keel.md", "title": "Keel design", "state": "published"}
+    ]
     assert {t["path"] for t in tree["templates"]} == {"Meeting note.md", "Design decision.md"}
+
+
+def test_tree_and_recent_report_note_state(client):
+    """phase-22: the mobile notes browser shows draft / published badges from `NoteSummary.state`."""
+    other = client.post("/api/spaces", json={"name": "Private"}).json()["id"]
+    write(1, "Docs/Draft.md", "---\ntitle: Draft note\nstate: draft\n---\nBody")
+    write(1, "Docs/Published.md", "---\ntitle: Published note\nstate: published\n---\nBody")
+    write(1, "Docs/Legacy.md", "# Legacy note\n")
+    write(other, "Docs/Secret.md", "---\nstate: draft\n---\nSecret")
+
+    tree = client.get("/api/tree", params={"space_id": 1}).json()
+    docs = next(f for f in tree["content"]["folders"] if f["path"] == "Docs")
+    expected = {"Docs/Draft.md": "draft", "Docs/Legacy.md": "published", "Docs/Published.md": "published"}
+    assert {n["path"]: n["state"] for n in docs["notes"]} == expected
+    assert all(t["state"] == "published" for t in tree["templates"])
+
+    recent = client.get("/api/notes/recent", params={"space_id": 1}).json()
+    assert {n["path"]: n["state"] for n in recent} == expected
+    # Space isolation: the other space's draft only appears in its own space.
+    assert [(n["path"], n["state"]) for n in client.get("/api/notes/recent", params={"space_id": other}).json()] == [
+        ("Docs/Secret.md", "draft")
+    ]
 
 
 def test_marking_a_project_folder_links_the_gantt_project(client):
@@ -351,7 +375,7 @@ def test_update_note_sets_the_title(client):
     assert renamed.json()["path"] == "Keel layout.md"
     assert file_layer.read_note("Keel layout.md", notes_dir=spaces.content_dir(1))["content"].strip() == "Body"
     assert client.get("/api/notes", params={"space_id": 1}).json() == [
-        {"path": "Keel layout.md", "title": "Keel layout"}
+        {"path": "Keel layout.md", "title": "Keel layout", "state": "draft"}
     ]
     assert client.put("/api/notes/file", json={"space_id": 1, "path": "Keel layout.md", "title": " "}).status_code == 422
 

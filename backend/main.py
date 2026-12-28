@@ -19,6 +19,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 import anyio.to_thread
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 from sqlalchemy import func, or_, select
@@ -121,6 +122,28 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Daily Co-Pilot Backend", version="0.1.0", lifespan=lifespan)
+
+# Browsers may call the API cross-origin only from the local dev servers, the Tailscale origin, and the
+# future Capacitor shell (phase-22). Never "*": the API stays local / Tailscale-only (CLAUDE.md §3 #1).
+CORS_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5174",
+    "https://designer.tailf76a98.ts.net",
+    "http://100.125.227.113:5173",
+    "http://100.125.227.113:5174",
+    "https://localhost",
+    "http://localhost",
+    "capacitor://localhost",
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 def _space_id_or_404(db: Session, space_id: int) -> int:

@@ -1,14 +1,17 @@
 # Handoff — where the work stands
 
-Nero keeps this file current. When to update it and how to resume from it are in `CLAUDE.md` §1.11. Replace old content rather than adding to it: history belongs in git and `PROJECT_PLAN.md`.
+Nero keeps this file current. When to update it and how to resume from it are in `CLAUDE.md` §1.11. Replace old content rather than appending: history belongs in git and `PROJECT_PLAN.md`.
 
 - **Last updated:** 2026-12-28, by Antigravity (Nero)
-- **Task:** None active (`chore-cleanup-mockups-and-artifacts` complete and merged to local `main`)
-- **Branch:** `main` (local `main` is ahead of `origin/main` and not pushed)
-- **Last gate passed (`CLAUDE.md` §1.6):** `chore-cleanup-mockups-and-artifacts` merged to local `main` (`--no-ff`) on Jose's explicit approval — deprecated `docs/mockups/` removed, `desktop/dev-dist/` and `desktop/test-results/` untracked & git-ignored, `docs/ASSISTANT_ARCHITECTURE.md` committed with Phase 18 snapshot note and cross-linked from `ARCHITECTURE.md`, and orphan-file hygiene clauses added to `CLAUDE.md` (§1.11, §4).
+- **Task:** `phase-22-mobile-pwa-shell-notes` (Mobile Companion PWA — Milestone 1: Shell & Notes)
+- **Branch:** `phase-22-mobile-pwa-shell-notes` (branched from `main` at `07ea9a4`; **not merged, not pushed**)
+- **Last gate passed (`CLAUDE.md` §1.6):**
+  - Gate 1 (Local QA): `backend/` `pytest` **978 passed**; `mobile/` `typecheck`, `build`, and Playwright **27 passed** (mocked API); `desktop/` `typecheck`, `build`, and `chat-scroll.spec.ts` **6 passed**.
+  - Gate 2 (Iris UI Audit & Screenshots): 41 mobile screenshots saved to `mobile/screenshots/`; Iris inspected 17 and Nero spot-checked 10 key screens.
+  - Gate 4 pre-check (Adversarial Review): verified zero Gantt, zero `/api/local-files/*` calls, zero Google Fonts, strict CORS allowlist (no `"*"`), `/m` excluded from Desktop SW `navigateFallback`, `transaction.docChanged` dirty-state guard, and byte-identical preservation of all 5 desktop widget blocks.
 
 ## Working tree note
-Clean (no untracked or uncommitted files).
+Branch `phase-22-mobile-pwa-shell-notes` holds the committed Milestone 1 implementation (backend, tray, specs, `desktop/vite.config.ts`, `mobile/`). Working tree is clean after commit.
 
 ## Next step
-Ready for the next task, or to push local `main` to `origin` when Jose explicitly asks.
+Gate 3 (User Verification): Jose tests the live Mobile PWA over Tailscale (`https://designer.tailf76a98.ts.net/m/`) and Desktop (`https://designer.tailf76a98.ts.net/`), reviews screenshots, and gives explicit approval before merging `phase-22-mobile-pwa-shell-notes` into `main` with `--no-ff`. (Stop dev servers before any follow-up coding round or Milestone 2.)

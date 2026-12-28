@@ -26,17 +26,20 @@ from PIL import Image, ImageDraw
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BACKEND_DIR = REPO_ROOT / "backend"
 DESKTOP_DIR = REPO_ROOT / "desktop"
+MOBILE_DIR = REPO_ROOT / "mobile"
 LOG_DIR = REPO_ROOT / ".logs"
 
 HOST = "127.0.0.1"
 BACKEND_PORT = 8000
 DESKTOP_PORT = 5173
+MOBILE_PORT = 5174
 POLL_SECONDS = 2.0
 START_TIMEOUT_SECONDS = 60.0
 STOP_TIMEOUT_SECONDS = 15.0
 
 WEB_APP_URL = f"http://localhost:{DESKTOP_PORT}"
 TAILSCALE_URL = "https://designer.tailf76a98.ts.net"
+MOBILE_TAILSCALE_URL = f"{TAILSCALE_URL}/m/"
 MUTEX_NAME = "Local\\DailyCopilotTrayMutex"
 APP_NAME = "Daily Co-Pilot"
 
@@ -62,16 +65,18 @@ def is_port_open(port, host=HOST, timeout=0.5):
         return False
 
 
-def compute_status(backend_up, desktop_up, busy=False):
-    """The tray state: online when both servers listen, stopped when neither does (and nothing is in progress),
-    partial otherwise (one server up, or a start / stop / restart running)."""
+def compute_status(*up_flags, busy=False):
+    """The tray state from one up-flag per server: online when all listen, stopped when none does (and nothing
+    is in progress), partial otherwise (some servers up, or a start / stop / restart running).
+
+    `busy` is keyword-only so any number of servers (backend, desktop, mobile, ...) can be passed."""
     if busy:
         return PARTIAL
-    if backend_up and desktop_up:
+    if up_flags and all(up_flags):
         return ONLINE
-    if backend_up or desktop_up:
-        return PARTIAL
-    return STOPPED
+    if not any(up_flags):
+        return STOPPED
+    return PARTIAL
 
 
 def status_title(status):
@@ -278,6 +283,13 @@ def default_servers():
             DESKTOP_DIR,
             LOG_DIR / "desktop.log",
         ),
+        ManagedServer(
+            "mobile",
+            MOBILE_PORT,
+            ["cmd.exe", "/c", "npm", "run", "dev", "--", "--host", "0.0.0.0"],
+            MOBILE_DIR,
+            LOG_DIR / "mobile.log",
+        ),
     ]
 
 
@@ -299,7 +311,7 @@ class ServerController:
         self._lock = threading.Lock()
 
     def status(self):
-        return compute_status(*(server.is_up() for server in self.servers[:2]), busy=self.busy)
+        return compute_status(*(server.is_up() for server in self.servers), busy=self.busy)
 
     def _run(self, operation, wait=False):
         """Run `operation` unless another is in progress (or, with `wait`, once it finishes)."""
@@ -358,7 +370,12 @@ class TrayApp:
 
     def _menu(self):
         item, menu = self.pystray.MenuItem, self.pystray.Menu
-        backend_log, desktop_log = (server.log_path for server in self.controller.servers[:2])
+        # Log items by position (backend, desktop, mobile); a controller with fewer servers just omits the rest.
+        log_labels = ("View Backend Logs", "View Desktop Logs", "View Mobile Logs")
+        log_items = [
+            item(label, lambda *, path=server.log_path: open_log(path))
+            for label, server in zip(log_labels, self.controller.servers)
+        ]
         return menu(
             item(lambda _: status_title(self.status or STOPPED), None, enabled=False),
             menu.SEPARATOR,
@@ -368,9 +385,9 @@ class TrayApp:
             menu.SEPARATOR,
             item(f"Open Web App (localhost:{DESKTOP_PORT})", lambda: webbrowser.open(WEB_APP_URL), default=True),
             item("Open via Tailscale", lambda: webbrowser.open(TAILSCALE_URL)),
+            item("Open Mobile PWA (Tailscale /m/)", lambda: webbrowser.open(MOBILE_TAILSCALE_URL)),
             menu.SEPARATOR,
-            item("View Backend Logs", lambda: open_log(backend_log)),
-            item("View Desktop Logs", lambda: open_log(desktop_log)),
+            *log_items,
             menu.SEPARATOR,
             item("Exit", self._exit),
         )

@@ -1,0 +1,508 @@
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
+
+import { ChevronDown, ChevronRight, Close, Doc, Dots, Folder, Plus, Search } from "../components/icons";
+import { Pill, ProjectDot, projectColor, projectOf, relativeTime, tint, useLongPress } from "../components/ui";
+import { getJson } from "../lib/api";
+import { useSpace } from "../lib/space";
+import type { FolderNode, NoteRecent, NoteSummary } from "../lib/types";
+import { ContentSheets, type Overlay, type Target } from "./ContentSheets";
+import NewNoteSheet from "./NewNoteSheet";
+import { countNotes, useExpanded, useNotesData } from "./useNotesData";
+
+export type NotesBrowserHandle = { scrollToTop: () => void };
+
+/** Notes tab: Tree and Recent views, search, and the content action sheets. */
+const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNote: (path: string, edit: boolean) => void; hidden: boolean; inert: boolean }>(function NotesBrowser(
+  { version, onOpenNote, hidden, inert },
+  ref,
+) {
+  const { spaceId, projects } = useSpace();
+  const { tree, recent, error, loading, reload } = useNotesData(spaceId, version);
+  const root = tree?.content ?? null;
+  const projectRoots = useMemo(() => (root?.folders ?? []).filter((f) => f.is_project).map((f) => f.path), [root]);
+  const { expanded, toggle } = useExpanded(spaceId, projectRoots);
+  const [view, setView] = useState<"tree" | "recent">("tree");
+  const [overlay, setOverlay] = useState<Overlay | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [rawQuery, setRawQuery] = useState("");
+  const [query, setQuery] = useState("");
+  const [tags, setTags] = useState<string[]>([]);
+  const [allTags, setAllTags] = useState<string[]>([]);
+  const [tagError, setTagError] = useState(false);
+
+  useImperativeHandle(ref, () => ({ scrollToTop: () => scroller.current?.scrollTo({ top: 0, behavior: "smooth" }) }));
+
+  useEffect(() => {
+    const t = setTimeout(() => setQuery(rawQuery), 200);
+    return () => clearTimeout(t);
+  }, [rawQuery]);
+
+  // The tag row shows while the last word is a `#`.
+  const lastWord = rawQuery.split(/\s+/).pop() ?? "";
+  const tagMode = lastWord.startsWith("#");
+  useEffect(() => {
+    if (!tagMode || allTags.length) return;
+    getJson<string[]>(`/api/spaces/${spaceId}/tags`)
+      .then((list) => {
+        setAllTags(list);
+        setTagError(false);
+      })
+      .catch(() => setTagError(true));
+  }, [tagMode, spaceId, allTags.length]);
+  useEffect(() => {
+    setAllTags([]);
+    setTags([]);
+    setRawQuery("");
+    setQuery("");
+  }, [spaceId]);
+
+  const words = query
+    .split(/\s+/)
+    .filter(Boolean)
+    .filter((w) => !w.startsWith("#"));
+  const hashWords = query
+    .split(/\s+/)
+    .filter((w) => w.startsWith("#") && w.length > 1)
+    .map((w) => w.slice(1).toLowerCase());
+  const needle = words.join(" ").toLowerCase();
+  const searching = needle.length > 0 || tags.length > 0 || hashWords.length > 0;
+
+  const results = useMemo(() => {
+    if (!searching || !recent) return [];
+    const wanted = [...tags.map((t) => t.toLowerCase()), ...hashWords];
+    return recent.filter((n) => {
+      const noteTags = n.tags.map((t) => t.toLowerCase());
+      if (!wanted.every((w) => noteTags.some((t) => t.includes(w)))) return false;
+      return !needle || n.title.toLowerCase().includes(needle) || n.path.toLowerCase().includes(needle) || noteTags.some((t) => t.includes(needle));
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searching, recent, tags, query]);
+
+  const suggestions = tagMode ? allTags.filter((t) => t.toLowerCase().includes(lastWord.slice(1).toLowerCase()) && !tags.includes(t)).slice(0, 24) : [];
+
+  const addTag = (tag: string) => {
+    setTags((cur) => (cur.includes(tag) ? cur : [...cur, tag]));
+    const words = rawQuery.split(/\s+/);
+    words.pop();
+    setRawQuery(words.join(" "));
+  };
+
+  const ctx = {
+    spaceId,
+    tree,
+    setOverlay,
+    changed: () => void reload(),
+    openNote: onOpenNote,
+  };
+
+  const openActions = (target: Target) => setOverlay({ k: "actions", target });
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col" hidden={hidden} {...(inert ? ({ inert: "" } as object) : {})}>
+      <div ref={scroller} className="scroll-y min-h-0 flex-1" data-testid="notes-scroll">
+        <div className="chrome px-4 pt-4">
+          <div className="text-xs font-semibold tracking-[0.06em] text-text-muted">KNOWLEDGE BASE</div>
+          <h1 className="text-[20px] font-semibold leading-[26px] text-text-primary">Notes</h1>
+        </div>
+
+        <div className="sticky top-0 z-10 space-y-2 bg-background px-4 pb-2 pt-3">
+          <div className="relative">
+            <Search size={18} className="pointer-events-none absolute left-3 top-[13px] text-text-muted" />
+            <input
+              type="search"
+              value={rawQuery}
+              onChange={(e) => setRawQuery(e.target.value)}
+              enterKeyHint="search"
+              inputMode="search"
+              autoComplete="off"
+              autoCorrect="off"
+              aria-label="Search notes or tags"
+              placeholder="Search notes or #tags…"
+              className="h-12 w-full appearance-none rounded-xl border border-border-light bg-surface-raised pl-10 pr-12 text-text-primary placeholder:text-text-muted [&::-webkit-search-cancel-button]:hidden"
+            />
+            {(rawQuery || tags.length > 0) && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => {
+                  setRawQuery("");
+                  setQuery("");
+                  setTags([]);
+                }}
+                className="absolute right-0 top-0 flex h-12 w-12 items-center justify-center text-text-muted"
+              >
+                <Close size={18} />
+              </button>
+            )}
+          </div>
+
+          {tags.length > 0 && (
+            <div className="flex flex-wrap gap-2" aria-label="Selected tags">
+              {tags.map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setTags((cur) => cur.filter((x) => x !== t))}
+                  aria-label={`Remove tag ${t}`}
+                  className="flex h-8 items-center gap-1.5 rounded-full border border-accent/60 bg-accent/10 pl-3 pr-2 font-mono text-xs text-accent"
+                >
+                  #{t}
+                  <Close size={14} />
+                </button>
+              ))}
+            </div>
+          )}
+
+          {tagMode && (
+            <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4" role="listbox" aria-label="Tags">
+              {suggestions.map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  onClick={() => addTag(t)}
+                  className="flex h-9 flex-none items-center rounded-full border border-border-light bg-surface-raised px-3 font-mono text-xs text-text-secondary"
+                >
+                  #{t}
+                </button>
+              ))}
+              {!suggestions.length && <span className="flex h-9 items-center text-sm text-text-muted">{tagError ? "Couldn't load tags" : allTags.length ? "No matching tags" : "Loading tags…"}</span>}
+            </div>
+          )}
+
+          {!searching && (
+            <div role="tablist" aria-label="Notes view" className="flex gap-[3px] rounded-xl border border-border bg-surface-panel p-[3px]">
+              {(["tree", "recent"] as const).map((v) => (
+                <button
+                  key={v}
+                  role="tab"
+                  aria-selected={view === v}
+                  onClick={() => setView(v)}
+                  className={`h-11 flex-1 rounded-[9px] text-sm font-medium ${view === v ? "bg-surface-active text-text-primary shadow-[inset_0_0_0_1px_#34434D]" : "text-text-muted"}`}
+                >
+                  {v === "tree" ? "Tree" : "Recent"}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="px-4 pb-32">
+          {error && !tree && <LoadError message={error} onRetry={() => void reload()} />}
+          {searching ? (
+            <SearchResults results={results} loading={loading && !recent} needle={needle} count={results.length} root={root} onOpen={(p) => onOpenNote(p, false)} onLong={(n) => openActions({ kind: "note", note: n })} query={query || tags.map((t) => `#${t}`).join(" ")} projects={projects} />
+          ) : view === "tree" ? (
+            loading && !tree ? (
+              <Skeleton rows={7} />
+            ) : root ? (
+              <TreeView root={root} expanded={expanded} toggle={toggle} onOpen={(p) => onOpenNote(p, false)} onActions={openActions} />
+            ) : null
+          ) : loading && !recent ? (
+            <Skeleton rows={5} tall />
+          ) : recent ? (
+            <RecentView recent={recent} root={root} onOpen={(p) => onOpenNote(p, false)} onLong={(n) => openActions({ kind: "note", note: n })} />
+          ) : null}
+        </div>
+      </div>
+
+      <button
+        type="button"
+        aria-label="New note"
+        onClick={() => setOverlay({ k: "newNote" })}
+        className="absolute right-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-accent text-text-onAccent shadow-[0_6px_20px_rgba(0,0,0,0.5)] active:brightness-90"
+        style={{ bottom: 16 }}
+      >
+        <Plus size={26} />
+      </button>
+
+      <ContentSheets overlay={overlay} ctx={ctx} />
+      {overlay?.k === "newNote" && (
+        <NewNoteSheet
+          spaceId={spaceId}
+          tree={tree}
+          folder={overlay.folder}
+          onClose={() => setOverlay(null)}
+          onCreated={(note) => {
+            setOverlay(null);
+            void reload();
+            onOpenNote(note.path, true);
+          }}
+        />
+      )}
+    </div>
+  );
+});
+
+export default NotesBrowser;
+
+function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="mt-6 rounded-xl border border-border-light bg-surface-raised p-4">
+      <p className="text-[16px] text-text-primary">Couldn't load your notes</p>
+      <p className="mt-1 break-words font-mono text-xs text-text-muted">{message}</p>
+      <button type="button" onClick={onRetry} className="mt-3 h-11 rounded-xl border border-border-light px-4 text-sm font-medium text-text-primary">
+        Try again
+      </button>
+    </div>
+  );
+}
+
+function Skeleton({ rows, tall = false }: { rows: number; tall?: boolean }) {
+  return (
+    <div aria-busy="true" aria-label="Loading notes" data-testid="skeleton" className="space-y-3 pt-2">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className={`flex animate-shimmer items-center gap-3 rounded-xl ${tall ? "h-[84px] border border-border bg-surface-raised p-3" : "h-12"}`}>
+          <div className="h-5 w-5 flex-none rounded bg-surface-active" />
+          <div className="flex-1 space-y-2">
+            <div className="h-3.5 rounded bg-surface-active" style={{ width: `${70 - ((i * 13) % 35)}%` }} />
+            {tall && <div className="h-3 w-1/3 rounded bg-surface-active" />}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---- Tree -------------------------------------------------------------------------------------------------------------
+
+function TreeView({
+  root,
+  expanded,
+  toggle,
+  onOpen,
+  onActions,
+}: {
+  root: FolderNode;
+  expanded: Set<string>;
+  toggle: (path: string) => void;
+  onOpen: (path: string) => void;
+  onActions: (t: Target) => void;
+}) {
+  const { projects } = useSpace();
+  if (!root.folders.length && !root.notes.length) {
+    return <p className="mt-10 text-center text-text-muted">No notes yet. Tap + to write the first one.</p>;
+  }
+  const level = (folder: FolderNode, project: string | null): ReactNode => (
+    <>
+      {folder.folders.map((f) => {
+        const open = expanded.has(f.path);
+        const proj = f.is_project ? f.name : project;
+        return (
+          <div key={f.path}>
+            <FolderRow folder={f} open={open} color={f.is_project ? projectColor(f.name, projects) : null} onToggle={() => toggle(f.path)} onActions={() => onActions({ kind: "folder", folder: f })} />
+            {open && <div className="ml-[23px] border-l border-border pl-2">{level(f, proj)}</div>}
+          </div>
+        );
+      })}
+      {folder.notes.map((n) => (
+        <NoteRow key={n.path} note={n} project={project} projects={projects} onOpen={() => onOpen(n.path)} onActions={() => onActions({ kind: "note", note: n })} />
+      ))}
+    </>
+  );
+  return <div role="tree">{level(root, null)}</div>;
+}
+
+function FolderRow({ folder, open, color, onToggle, onActions }: { folder: FolderNode; open: boolean; color: string | null; onToggle: () => void; onActions: () => void }) {
+  const press = useLongPress(onActions);
+  return (
+    <div className="chrome flex h-12 items-center" role="treeitem" aria-expanded={open}>
+      <button
+        type="button"
+        {...press}
+        onClick={press.guard(onToggle)}
+        className="flex h-12 min-w-0 flex-1 items-center gap-2.5 text-left"
+        aria-label={`${folder.name}, ${countNotes(folder)} notes`}
+      >
+        {open ? <ChevronDown size={16} className="flex-none text-text-muted" /> : <ChevronRight size={16} className="flex-none text-text-muted" />}
+        {color ? <ProjectDot color={color} /> : <Folder size={18} className="flex-none text-text-secondary" />}
+        <span className={`min-w-0 truncate text-sm text-text-primary ${color ? "font-semibold" : "font-medium"}`}>{folder.name}</span>
+        {color && (
+          <span className="flex h-[22px] flex-none items-center rounded-full border px-2 text-xs" style={{ color, borderColor: color, background: tint(color) }}>
+            Project
+          </span>
+        )}
+        <span className="ml-auto flex-none font-mono text-xs text-text-muted">{countNotes(folder)}</span>
+      </button>
+      <button type="button" aria-label={`Actions for ${folder.name}`} onClick={onActions} className="flex h-11 w-11 flex-none items-center justify-center text-text-secondary">
+        <Dots size={18} />
+      </button>
+    </div>
+  );
+}
+
+function StateBadge({ state }: { state: NoteSummary["state"] }) {
+  return state === "draft" ? <Pill tone="accent">draft</Pill> : <Pill tone="muted">published</Pill>;
+}
+
+function NoteRow({ note, project, projects, onOpen, onActions }: { note: NoteSummary; project: string | null; projects: ReturnType<typeof useSpace>["projects"]; onOpen: () => void; onActions: () => void }) {
+  const press = useLongPress(onActions);
+  const color = project ? projectColor(project, projects) : null;
+  return (
+    <div className="chrome flex min-h-[60px] items-center border-b border-border" role="treeitem">
+      <button type="button" {...press} onClick={press.guard(onOpen)} className="flex min-h-[60px] min-w-0 flex-1 items-center gap-2.5 py-2 text-left">
+        <Doc size={18} className="flex-none text-text-muted" />
+        <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <span className="truncate text-sm font-medium text-text-primary">{note.title}</span>
+          <span className="flex gap-1.5">
+            {project && color && <Pill color={color}>{project}</Pill>}
+            <StateBadge state={note.state} />
+          </span>
+        </span>
+        <ChevronRight size={16} className="flex-none text-text-muted" />
+      </button>
+      <button type="button" aria-label={`Actions for ${note.title}`} onClick={onActions} className="flex h-11 w-11 flex-none items-center justify-center text-text-secondary">
+        <Dots size={18} />
+      </button>
+    </div>
+  );
+}
+
+// ---- Recent -----------------------------------------------------------------------------------------------------------
+
+function dayGroup(iso: string): "TODAY" | "YESTERDAY" | "EARLIER" {
+  const d = new Date(iso);
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (d.getTime() >= start) return "TODAY";
+  if (d.getTime() >= start - 86_400_000) return "YESTERDAY";
+  return "EARLIER";
+}
+
+function RecentCard({ note, root, onOpen, onLong }: { note: NoteRecent; root: FolderNode | null; onOpen: () => void; onLong: () => void }) {
+  const { projects } = useSpace();
+  const press = useLongPress(onLong);
+  const project = projectOf(note.path, root);
+  const color = project ? projectColor(project, projects) : "#6B7A84";
+  const folder = note.path.split("/").slice(0, -1).join("/");
+  return (
+    <button type="button" {...press} onClick={press.guard(onOpen)} className="chrome block w-full rounded-xl border border-border bg-surface-raised p-3 text-left active:bg-surface-active">
+      <span className="flex items-start gap-2">
+        <span className="min-w-0 flex-1 text-[16px] font-medium leading-6 text-text-primary">{note.title}</span>
+        {note.state === "draft" && <Pill tone="accent">draft</Pill>}
+      </span>
+      <span className="mt-1 flex items-center gap-2 font-mono text-xs text-text-muted">
+        <ProjectDot color={color} />
+        <span className="min-w-0 truncate">{folder || "Top level"}</span>
+        <span className="ml-auto flex-none">{relativeTime(note.modified)}</span>
+      </span>
+      {note.tags.length > 0 && (
+        <span className="mt-2 flex flex-wrap gap-1.5">
+          {note.tags.slice(0, 4).map((t) => (
+            <span key={t} className="inline-flex h-[22px] items-center rounded-full border border-border-light px-2 font-mono text-xs text-text-secondary">
+              #{t}
+            </span>
+          ))}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function RecentView({ recent, root, onOpen, onLong }: { recent: NoteRecent[]; root: FolderNode | null; onOpen: (path: string) => void; onLong: (n: NoteSummary) => void }) {
+  if (!recent.length) return <p className="mt-10 text-center text-text-muted">No notes yet. Tap + to write the first one.</p>;
+  const groups: Record<string, NoteRecent[]> = { TODAY: [], YESTERDAY: [], EARLIER: [] };
+  recent.slice(0, 60).forEach((n) => groups[dayGroup(n.modified)].push(n));
+  return (
+    <div className="space-y-5 pt-1">
+      {Object.entries(groups)
+        .filter(([, list]) => list.length)
+        .map(([label, list]) => (
+          <section key={label} aria-label={label}>
+            <h2 className="mb-2 font-mono text-xs font-medium tracking-[0.08em] text-text-muted">{label}</h2>
+            <div className="space-y-2.5">
+              {list.map((n) => (
+                <RecentCard key={n.path} note={n} root={root} onOpen={() => onOpen(n.path)} onLong={() => onLong(n)} />
+              ))}
+            </div>
+          </section>
+        ))}
+    </div>
+  );
+}
+
+// ---- Search -----------------------------------------------------------------------------------------------------------
+
+function Highlight({ text, needle }: { text: string; needle: string }) {
+  if (!needle) return <>{text}</>;
+  const at = text.toLowerCase().indexOf(needle);
+  if (at < 0) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, at)}
+      <mark className="rounded-sm bg-accent/25 px-0.5 text-accent-soft">{text.slice(at, at + needle.length)}</mark>
+      {text.slice(at + needle.length)}
+    </>
+  );
+}
+
+function SearchResults({
+  results,
+  loading,
+  needle,
+  count,
+  root,
+  onOpen,
+  onLong,
+  query,
+  projects,
+}: {
+  results: NoteRecent[];
+  loading: boolean;
+  needle: string;
+  count: number;
+  root: FolderNode | null;
+  onOpen: (path: string) => void;
+  onLong: (n: NoteSummary) => void;
+  query: string;
+  projects: ReturnType<typeof useSpace>["projects"];
+}) {
+  if (loading) return <Skeleton rows={4} />;
+  if (!count) {
+    return (
+      <div className="mt-12 text-center" data-testid="search-empty">
+        <Search size={32} className="mx-auto text-text-muted" />
+        <p className="mt-3 text-[16px] text-text-primary">No notes match “{query}”</p>
+        <p className="mt-1 text-sm text-text-muted">Check the spelling, or search a #tag.</p>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <p className="mb-1 font-mono text-xs text-text-muted" aria-live="polite">
+        {count} {count === 1 ? "result" : "results"}
+      </p>
+      <ul>
+        {results.map((n) => {
+          const project = projectOf(n.path, root);
+          const color = project ? projectColor(project, projects) : null;
+          const folder = n.path.split("/").slice(0, -1).join("/");
+          return (
+            <li key={n.path} className="border-b border-border">
+              <SearchRow note={n} folder={folder} color={color} needle={needle} onOpen={() => onOpen(n.path)} onLong={() => onLong(n)} />
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function SearchRow({ note, folder, color, needle, onOpen, onLong }: { note: NoteRecent; folder: string; color: string | null; needle: string; onOpen: () => void; onLong: () => void }) {
+  const press = useLongPress(onLong);
+  return (
+    <button type="button" {...press} onClick={press.guard(onOpen)} className="chrome flex min-h-[60px] w-full items-center gap-2.5 py-2 text-left">
+      <Doc size={18} className="flex-none text-text-muted" />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-sm font-medium text-text-primary">
+          <Highlight text={note.title} needle={needle} />
+        </span>
+        <span className="flex items-center gap-2 font-mono text-xs text-text-muted">
+          {color && <ProjectDot color={color} />}
+          <span className="truncate">{folder || "Top level"}</span>
+        </span>
+      </span>
+      <StateBadge state={note.state} />
+    </button>
+  );
+}

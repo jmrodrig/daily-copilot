@@ -1,0 +1,497 @@
+@import "@fontsource/ibm-plex-sans/latin-400.css";
+@import "@fontsource/ibm-plex-sans/latin-500.css";
+@import "@fontsource/ibm-plex-sans/latin-600.css";
+@import "@fontsource/ibm-plex-mono/latin-400.css";
+@import "@fontsource/ibm-plex-mono/latin-500.css";
+@import "katex/dist/katex.min.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: #0c1216;
+  color: #e8eef1;
+  font-family: "IBM Plex Sans", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 20px;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+
+#root {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Tailwind's display utilities (flex...) would otherwise beat the hidden attribute. */
+[hidden] {
+  display: none !important;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+/* Chrome is not selectable (Android shows text handles on long-press); content is. */
+.chrome {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Inputs are 16px: nothing smaller (iOS zooms on focus below that). */
+input,
+textarea {
+  font: inherit;
+  font-size: 16px;
+  line-height: 24px;
+}
+
+:focus-visible {
+  outline: 2px solid #f2b544;
+  outline-offset: 2px;
+}
+
+.scroll-y {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---- Note body (viewer and editor share it) ------------------------------------------------------------------------ */
+
+.note-body {
+  color: #c5d0d6;
+  font-size: 16px;
+  line-height: 26px;
+  overflow-wrap: anywhere;
+}
+.note-body > * + * {
+  margin-top: 12px;
+}
+.note-body h1 {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  color: #e8eef1;
+  margin-top: 20px;
+}
+.note-body h2 {
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 600;
+  color: #e8eef1;
+  margin-top: 18px;
+}
+.note-body h3 {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  color: #e8eef1;
+  margin-top: 16px;
+}
+.note-body strong {
+  color: #e8eef1;
+  font-weight: 600;
+}
+.note-body a {
+  color: #6cb6ea;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.note-body ul,
+.note-body ol {
+  padding-left: 22px;
+}
+.note-body ul {
+  list-style: disc;
+}
+.note-body ol {
+  list-style: decimal;
+}
+.note-body li + li {
+  margin-top: 4px;
+}
+.note-body blockquote {
+  border-left: 3px solid #34434d;
+  padding-left: 12px;
+  color: #97a5ae;
+}
+.note-body hr {
+  border: 0;
+  border-top: 1px solid #25323b;
+}
+.note-body code {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 13px;
+  background: #131b21;
+  border: 1px solid #25323b;
+  border-radius: 6px;
+  padding: 1px 5px;
+}
+.note-body pre {
+  background: #0f171c;
+  border: 1px solid #25323b;
+  border-radius: 10px;
+  padding: 12px;
+  overflow-x: auto;
+}
+.note-body pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.note-body img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  display: block;
+  margin-left: auto;
+  margin-right: auto;
+}
+.note-body p:empty {
+  display: none;
+}
+
+/* Checklists: the viewer's are inert but must not look disabled. */
+.note-body ul.contains-task-list,
+.note-body ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0;
+}
+.note-body li.task-list-item,
+.note-body li[data-checked] {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 28px;
+}
+.note-body li.task-list-item input[type="checkbox"],
+.note-body li[data-checked] input[type="checkbox"] {
+  appearance: none;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 3px;
+  border: 1.5px solid #5d6e79;
+  border-radius: 5px;
+  background: transparent;
+  display: grid;
+  place-content: center;
+}
+.note-body li.task-list-item input[type="checkbox"]:checked,
+.note-body li[data-checked] input[type="checkbox"]:checked {
+  background: #f2b544;
+  border-color: #f2b544;
+}
+.note-body li.task-list-item input[type="checkbox"]:checked::after,
+.note-body li[data-checked] input[type="checkbox"]:checked::after {
+  content: "";
+  width: 10px;
+  height: 5px;
+  border-left: 2px solid #10161a;
+  border-bottom: 2px solid #10161a;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.note-body li[data-checked] > label {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  min-width: 44px;
+  min-height: 44px;
+  margin: -8px -6px -8px -12px;
+  padding: 8px 12px;
+}
+.note-body li[data-checked] > div {
+  flex: 1;
+  min-width: 0;
+}
+.note-body li[data-checked][data-checked="true"] > div {
+  color: #97a5ae;
+  text-decoration: line-through;
+}
+.note-body li.task-list-item p {
+  display: inline;
+}
+
+/* Tables scroll sideways inside their wrapper; the first column sticks. */
+.note-table-wrap {
+  position: relative;
+}
+.note-table-scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  border: 1px solid #25323b;
+  border-radius: 10px;
+}
+.note-body table {
+  border-collapse: collapse;
+  min-width: max-content;
+  width: 100%;
+  font-size: 14px;
+  line-height: 20px;
+}
+.note-body th,
+.note-body td {
+  border-bottom: 1px solid #25323b;
+  border-right: 1px solid #25323b;
+  padding: 8px 12px;
+  text-align: left;
+  vertical-align: top;
+  min-width: 72px;
+}
+.note-body th {
+  background: #131b21;
+  color: #e8eef1;
+  font-weight: 600;
+}
+.note-body tr:last-child td {
+  border-bottom: 0;
+}
+.note-body th:last-child,
+.note-body td:last-child {
+  border-right: 0;
+}
+.note-body table th:first-child,
+.note-body table td:first-child {
+  position: sticky;
+  left: 0;
+  background: #0f171c;
+  z-index: 1;
+}
+.note-body table th:first-child {
+  background: #131b21;
+}
+.note-table-fade {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  bottom: 1px;
+  width: 36px;
+  border-radius: 0 10px 10px 0;
+  background: linear-gradient(90deg, transparent, #0c1216 90%);
+  pointer-events: none;
+}
+.note-table-hint {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  font: 500 12px/16px "IBM Plex Mono", monospace;
+  color: #97a5ae;
+  background: #0f171c;
+  border: 1px solid #25323b;
+  border-radius: 999px;
+  padding: 0 8px;
+  pointer-events: none;
+}
+
+/* Math */
+.note-body .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 0;
+  margin: 0;
+}
+.note-body .katex-display > .katex {
+  white-space: nowrap;
+  text-align: left;
+}
+.note-body .katex {
+  font-size: 1.05em;
+}
+.note-math-block {
+  overflow-x: auto;
+  padding: 4px 0;
+}
+
+/* Reference pills */
+.reference-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 0 10px;
+  border: 1px solid #2f3e48;
+  border-radius: 999px;
+  background: #131b21;
+  color: #e8eef1 !important;
+  text-decoration: none !important;
+  font-size: 14px;
+  line-height: 22px;
+  vertical-align: baseline;
+}
+.reference-pill .reference-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reference-pill.task {
+  border-color: rgba(242, 181, 68, 0.5);
+}
+.reference-pill.note {
+  border-color: rgba(108, 182, 234, 0.5);
+}
+
+/* A path on the server: shown, selectable and copyable, never opened. */
+.inert-path {
+  display: inline;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 12px;
+  line-height: 20px;
+  color: #97a5ae;
+  background: #0f171c;
+  border: 1px dashed #34434d;
+  border-radius: 6px;
+  padding: 1px 6px;
+  word-break: break-all;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+/* Desktop-only embedded blocks (whiteboard, spreadsheet, pdf, listen, illustration). */
+.desktop-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  padding: 10px 14px;
+  border: 1px solid #25323b;
+  border-radius: 12px;
+  background: #131b21;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.desktop-card .lock {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: #1a252d;
+  color: #97a5ae;
+}
+.desktop-card .kind {
+  font: 500 12px/16px "IBM Plex Mono", monospace;
+  letter-spacing: 0.08em;
+  color: #97a5ae;
+}
+.desktop-card .summary {
+  color: #e8eef1;
+  font-size: 14px;
+  line-height: 20px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-card .cap {
+  margin-left: auto;
+  flex: none;
+  font-size: 12px;
+  line-height: 16px;
+  color: #97a5ae;
+}
+.ProseMirror-selectednode.desktop-card,
+.ProseMirror-selectednode > .desktop-card {
+  outline: 2px solid #34434d;
+}
+
+/* ---- Editor ------------------------------------------------------------------------------------------------------ */
+.ProseMirror {
+  outline: none;
+  min-height: 40vh;
+  caret-color: #f2b544;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: #5d6e79;
+}
+.ProseMirror table {
+  table-layout: auto;
+}
+.ProseMirror .tableWrapper {
+  overflow-x: auto;
+  border: 1px solid #25323b;
+  border-radius: 10px;
+}
+.ProseMirror .selectedCell {
+  background: rgba(242, 181, 68, 0.12);
+}
+.ProseMirror .column-resize-handle {
+  display: none;
+}
+.upload-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 8px 12px;
+  border: 1px dashed #34434d;
+  border-radius: 12px;
+  background: #0f171c;
+}
+.note-math-inline {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 14px;
+  background: #131b21;
+  border: 1px solid #25323b;
+  border-radius: 6px;
+  padding: 1px 5px;
+}
+
+@keyframes shimmer-bg {
+  0% {
+    background-position: -200px 0;
+  }
+  100% {
+    background-position: 200px 0;
+  }
+}
