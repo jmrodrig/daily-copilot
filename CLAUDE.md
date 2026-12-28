@@ -110,6 +110,7 @@ Neither tool can see the other's conversation, so everything needed to continue 
 - **`HANDOFF.md` is the live cross-tool record.** Nero updates and commits it on the task branch when a plan is locked, after every gate in §1.6, and whenever Jose makes a decision. Replace old content rather than appending — history belongs in git and `PROJECT_PLAN.md`. The last update before a merge describes the state after the merge.
 - **Starting or resuming:** read `CLAUDE.md` and `HANDOFF.md`, then compare the note against `git status`, the current branch, and recent commits. If they disagree, git is right: tell Jose, then fix `HANDOFF.md`.
 - **Uncommitted changes you did not make** may be the other tool's unfinished work. Never discard, stash, or commit them without telling Jose.
+- **No orphan authored docs or files:** Whenever an agent creates a new doc, spec, or config file in the repo outside an active feature branch, commit it on a `docs-`/`chore-` branch or explicitly ask Jose how to handle it before ending the turn — never leave newly authored repo files silently untracked.
 - **One orchestrator at a time** in the working folder. `HANDOFF.md` names the tool that wrote it last.
 
 ### 1.12 Environment
@@ -153,6 +154,7 @@ Neither tool can see the other's conversation, so everything needed to continue 
 - If a spec decision changed, were `ARCHITECTURE.md` and/or `docs/ASSISTANT_ARCHITECTURE.md` updated in the same commit?
 - New deviation or open question? Record it in `PROJECT_PLAN.md` rather than resolving it silently in code.
 - Are dev servers stopped during edits and only left running when delivering for manual verification?
+- **Pre-merge `git status` hygiene callout:** Before merging to `main`, check `git status` and surface any lingering untracked or uncommitted files to Jose in one line rather than silently carrying "ignore file X" notes across phases.
 
 ---
 
