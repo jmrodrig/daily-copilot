@@ -15,7 +15,7 @@ const stemOf = (path: string) => (path.split("/").pop() ?? path).replace(/\.md$/
 const noteTitle = (note: NoteFile) => (typeof note.frontmatter.title === "string" && note.frontmatter.title ? note.frontmatter.title : stemOf(note.path));
 const noteTags = (note: NoteFile) => (Array.isArray(note.frontmatter.tags) ? (note.frontmatter.tags as unknown[]).map(String) : []);
 
-export type NoteEntry = { id: number; path: string; edit: boolean };
+export type NoteEntry = { id: number; path: string; edit: boolean; focusBody?: boolean };
 
 const SAVE_LABEL: Record<SaveState, string> = {
   saved: "draft · Saved",
@@ -41,7 +41,7 @@ export default function NoteScreen({
   entry: NoteEntry;
   active: boolean;
   onClose: () => void;
-  onSetEdit: (edit: boolean) => void;
+  onSetEdit: (edit: boolean, focusBody?: boolean) => void;
   onOpenNote: (path: string) => void;
   onPath: (path: string) => void;
   onChanged: () => void;
@@ -60,10 +60,18 @@ export default function NoteScreen({
   // Edit pressed on a viewed note: Back returns to the viewer. A new note opens straight in the editor, so Back leaves.
   const [fromViewer, setFromViewer] = useState(false);
 
+  // A draft opened as a viewer (an inline note link) switches to the editor once, as soon as it has loaded.
+  const autoEdited = useRef(false);
+  const wantsEdit = useRef(entry.edit);
+  wantsEdit.current = entry.edit;
   const load = useCallback(() => {
     setError(null);
     getJson<NoteFile>(`/api/notes/file?space_id=${spaceId}&path=${encodeURIComponent(entry.path)}`)
-      .then(setNote)
+      .then((n) => {
+        setNote(n);
+        if (!autoEdited.current && !wantsEdit.current && n.frontmatter.state === "draft") onSetEdit(true, false);
+        autoEdited.current = true;
+      })
       .catch((err) => setError({ text: message(err), missing: err instanceof ApiError && err.status === 404 }));
   }, [spaceId, entry.path]);
   useEffect(load, [load]);
@@ -93,7 +101,7 @@ export default function NoteScreen({
     if (!note) return;
     if (state === "draft") {
       setFromViewer(true);
-      return onSetEdit(true);
+      return onSetEdit(true, true);
     }
     setBusy("edit");
     try {
@@ -103,7 +111,7 @@ export default function NoteScreen({
       onChanged();
       setEditorNonce((n) => n + 1);
       setFromViewer(true);
-      onSetEdit(true);
+      onSetEdit(true, true);
     } catch (err) {
       toast(isNetworkError(err) ? "Can't reach the server. Try again when you're back online." : message(err), "error");
     } finally {
@@ -187,7 +195,7 @@ export default function NoteScreen({
           spaceId={spaceId}
           note={note}
           title={noteTitle(note)}
-          focusBody={entry.edit}
+          focusBody={!!entry.focusBody}
           onPath={onPath}
           onSaveState={setSaveState}
           onOpenTask={setTaskId}

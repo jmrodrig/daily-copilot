@@ -126,6 +126,16 @@ export const Checklist = (p: P) => (
     <path d="M4 7l1.8 1.8L9 5.5M4 17l1.8 1.8L9 15.5M12 7h8M12 17h8" />
   </Icon>
 );
+export const BulletList = (p: P) => (
+  <Icon {...p}>
+    <path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" />
+  </Icon>
+);
+export const NumberedList = (p: P) => (
+  <Icon {...p}>
+    <path d="M10 6h10M10 12h10M10 18h10M4 5l1.5-1v4.5M3.5 14.5c0-1 2.5-1 2.5.3 0 1-2.5 1.7-2.5 2.7H6" />
+  </Icon>
+);
 export const Paperclip = (p: P) => (
   <Icon {...p}>
     <path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5" />

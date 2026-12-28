@@ -30,7 +30,7 @@ export type SheetContext = {
   /** After a change: reload the lists. */
   changed: () => void;
   /** Open a (new) note in the editor. */
-  openNote: (path: string, edit: boolean) => void;
+  openNote: (path: string, edit: boolean, focusBody?: boolean) => void;
 };
 
 export function ContentSheets({ overlay, ctx }: { overlay: Overlay | null; ctx: SheetContext }) {

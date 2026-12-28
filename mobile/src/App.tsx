@@ -20,9 +20,9 @@ export default function App() {
   // Tasks and Co-Pilot sit one step off Notes: Back returns to Notes rather than leaving the app.
   useLayerHistory(tab !== "notes", () => setTab("notes"));
 
-  const openNote = useCallback((path: string, edit: boolean) => {
+  const openNote = useCallback((path: string, edit: boolean, focusBody = false) => {
     setTab("notes");
-    setStack((s) => [...s, { id: ++entryId, path, edit }]);
+    setStack((s) => [...s, { id: ++entryId, path, edit, focusBody }]);
   }, []);
   const closeTop = useCallback(() => {
     setStack((s) => s.slice(0, -1));
@@ -64,7 +64,7 @@ export default function App() {
             entry={entry}
             active={i === stack.length - 1}
             onClose={closeTop}
-            onSetEdit={(edit) => setStack((s) => s.map((e) => (e.id === entry.id ? { ...e, edit } : e)))}
+            onSetEdit={(edit, focusBody = false) => setStack((s) => s.map((e) => (e.id === entry.id ? { ...e, edit, focusBody } : e)))}
             onOpenNote={(path) => openNote(path, false)}
             onPath={(path) => setStack((s) => s.map((e) => (e.id === entry.id ? { ...e, path } : e)))}
             onChanged={() => setVersion((v) => v + 1)}

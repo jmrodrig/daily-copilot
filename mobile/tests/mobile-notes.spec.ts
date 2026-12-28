@@ -344,8 +344,8 @@ test.describe("viewer", () => {
     await expect(page.getByRole("dialog", { name: "Task preview" })).toBeVisible();
     await page.goBack();
     await page.getByTestId("note-body").getByRole("button", { name: "Stability booklet" }).click();
-    // The referenced note opens as a second viewer on top of this one.
-    await expect(page.locator("[data-testid=viewer-title]:visible")).toHaveText("Stability booklet — freeboard check");
+    // The referenced note is a draft: it opens on top of this one, straight in the editor.
+    await expect(page.locator("[data-testid=note-editor]:visible").getByLabel("Title")).toHaveValue("Stability booklet — freeboard check");
     await page.goBack();
     await expect(page.locator("[data-testid=viewer-title]:visible")).toHaveText("Rudder stock scantlings");
     const link = page.getByRole("link", { name: "Supplier" });
@@ -584,7 +584,6 @@ test.describe("editor", () => {
     const { mock } = await boot(page);
     await row(page, "Design").getByRole("button").first().click();
     await page.getByRole("button", { name: /Stability booklet — freeboard check/ }).first().click();
-    await page.getByRole("button", { name: "Edit", exact: true }).click();
     await expect(page.getByTestId("note-editor")).toBeVisible();
     await page.locator(".ProseMirror").click();
     await page.keyboard.press("End");
@@ -737,5 +736,152 @@ test.describe("shell", () => {
     await page.waitForTimeout(500);
     expect(external).toEqual([]);
     expect(localFileCalls(mock)).toEqual([]);
+  });
+});
+
+// ---- 7. Phone-testing feedback (a–f) -------------------------------------------------------------------------------------
+
+test.describe("phone feedback", () => {
+  test("(a) bullet and numbered lists sit beside the checklist", async ({ page }) => {
+    const { mock } = await boot(page);
+    await editRudder(page);
+    const bullet = page.getByRole("button", { name: "Bullet list" });
+    const numbered = page.getByRole("button", { name: "Numbered list" });
+    await page.locator(".ProseMirror > p").first().click();
+    for (const b of [bullet, numbered, page.getByRole("button", { name: "Checklist" })]) {
+      const box = (await b.boundingBox())!;
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+    }
+    // A bulleted item on its own line at the very top.
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("ArrowUp");
+    await bullet.click();
+    await page.keyboard.type("first bullet");
+    await expect(bullet).toHaveAttribute("aria-pressed", "true");
+    // A numbered item in the closing paragraph.
+    await page.locator(".ProseMirror > p").last().click();
+    await page.keyboard.press("Enter");
+    await numbered.click();
+    await page.keyboard.type("first number");
+    await expect(numbered).toHaveAttribute("aria-pressed", "true");
+    await shot(page, "18a-list-buttons");
+    await expect.poll(() => mock.puts.some((p) => /(^|\n)- [^\n]*first bullet/.test(String(p.content ?? "")) && /(^|\n)1\. [^\n]*first number/.test(String(p.content ?? ""))), { timeout: 6000 }).toBe(true);
+  });
+  test("(b) a draft opens straight in the editor (no save, no keyboard); published stays a viewer", async ({ page }) => {
+    const { mock } = await boot(page);
+    await row(page, "Design").getByRole("button").first().click();
+    await page.getByRole("button", { name: /Stability booklet — freeboard check/ }).first().click();
+    await expect(page.getByTestId("note-editor")).toBeVisible();
+    await expect(page.locator(".ProseMirror")).not.toBeFocused();
+    await page.waitForTimeout(2600);
+    expect(mock.puts).toEqual([]);
+    await shot(page, "18b-draft-opens-in-editor");
+    await page.goBack();
+    await page.getByRole("tab", { name: "Recent" }).click();
+    await page.getByRole("button", { name: /Loose thought/ }).first().click();
+    await expect(page.getByTestId("note-editor")).toBeVisible();
+    await page.goBack();
+    await page.getByRole("tab", { name: "Tree" }).click();
+    await page.getByRole("button", { name: /Rudder stock scantlings/ }).first().click();
+    await expect(page.getByTestId("note-viewer")).toBeVisible();
+    expect(mock.puts).toEqual([]);
+  });
+
+  test("(c) a pasted web address becomes a link pill that picks up the page title; server paths stay text", async ({ page }) => {
+    const { mock } = await boot(page);
+    await editRudder(page);
+    await page.locator(".ProseMirror > p").first().click();
+    await page.keyboard.press("End");
+    const paste = (text: string) =>
+      page.evaluate((t) => {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", t);
+        document.querySelector(".ProseMirror")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      }, text);
+    await paste("https://example.com/plates");
+    await expect(page.locator(".ProseMirror .reference-pill.url", { hasText: "Steel supplier — plates" })).toBeVisible();
+    const pasted = page.locator(".ProseMirror .reference-pill.url", { hasText: "Steel supplier" });
+    await expect(pasted).toHaveCount(1);
+    const all = await page.locator(".ProseMirror .reference-pill.url").count();
+    await paste("Y:\\Projects\\C7801\\plan.pdf");
+    await expect(page.locator(".ProseMirror .reference-pill.url")).toHaveCount(all);
+    await expect.poll(() => mock.puts.some((p) => String(p.content ?? "").includes('"ref:url"')), { timeout: 6000 }).toBe(true);
+  });
+
+  test("(d) Web link starts empty, takes a pasted URL without doubling, and a bare domain", async ({ page }) => {
+    const { mock } = await boot(page);
+    await editRudder(page);
+    await page.locator(".ProseMirror > p").first().click();
+    await page.keyboard.press("End");
+    await page.getByRole("button", { name: "Attach" }).click();
+    await page.getByRole("menuitem", { name: "Web link" }).click();
+    const input = page.getByRole("textbox", { name: "Web link" });
+    await expect(input).toHaveValue("");
+    await expect(input).toHaveAttribute("placeholder", "Paste or type a web link");
+    await expect(page.getByRole("button", { name: "Insert link" })).toBeDisabled();
+    await shot(page, "18d-web-link-empty");
+    await input.fill("https://https://example.com/a");
+    await page.getByRole("button", { name: "Insert link" }).click();
+    await expect(page.locator(".ProseMirror .reference-pill.url")).toHaveCount(1);
+    await page.getByRole("button", { name: "Attach" }).click();
+    await page.getByRole("menuitem", { name: "Web link" }).click();
+    await page.getByRole("textbox", { name: "Web link" }).fill("example.com/page");
+    await page.getByRole("button", { name: "Insert link" }).click();
+    await expect(page.locator(".ProseMirror .reference-pill.url")).toHaveCount(2);
+    await expect.poll(() => mock.puts.some((p) => String(p.content ?? "").includes("(https://example.com/a ") && String(p.content ?? "").includes("(https://example.com/page ")), { timeout: 6000 }).toBe(true);
+    await page.getByRole("button", { name: "Attach" }).click();
+    await page.getByRole("menuitem", { name: "Web link" }).click();
+    await page.getByRole("textbox", { name: "Web link" }).fill("Y:\\Projects\\x");
+    await expect(page.getByRole("button", { name: "Insert link" })).toBeDisabled();
+  });
+
+  test("(e) a long link title wraps inside a 12px-radius pill in the editor and truncates in the viewer", async ({ page }) => {
+    const long = "Class society rules for the construction and classification of high speed craft, part B, chapter 4";
+    const mock = new Mock();
+    mock.notes["C7801/Design/Long pill.md"] = { frontmatter: { title: "Long pill", state: "published" }, content: `Read [${long}](https://example.com/rules "ref:url") now.\n`, modified: new Date().toISOString() };
+    await boot(page, mock);
+    await row(page, "Design").getByRole("button").first().click();
+    await page.getByRole("button", { name: /Long pill/ }).first().click();
+    const vp = page.getByTestId("note-body").locator(".reference-pill.url");
+    await expect(vp).toBeVisible();
+    expect(await vp.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("12px");
+    expect(await vp.locator(".reference-pill-label").evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("nowrap");
+    await shot(page, "18e-pill-published");
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    const ep = page.locator(".ProseMirror .reference-pill.url");
+    await expect(ep).toBeVisible();
+    expect(await ep.evaluate((el) => getComputedStyle(el).borderTopLeftRadius)).toBe("12px");
+    const box = (await ep.boundingBox())!;
+    expect(box.height).toBeGreaterThan(40);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    expect(await ep.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await shot(page, "18e-pill-editor-wrapped");
+  });
+
+  test("(f) a wide first column wraps and scrolls with the table: the next columns stay reachable", async ({ page }) => {
+    const first = "Items left onboard (protection 17.5 + tools and misc 10.0)";
+    const mock = new Mock();
+    mock.notes["C7801/Design/Wide table.md"] = {
+      frontmatter: { title: "Wide table", state: "published" },
+      content: `| ${first} | Mass kg | Lever m | Moment kNm | Notes | Reviewer |\n| --- | --- | --- | --- | --- | --- |\n| Fuel | 120 | 1.0 | 120 | Day tank, half full at departure | AM |\n| Water | 80 | 2.0 | 160 | Fresh, ballast | JR |\n`,
+      modified: new Date().toISOString(),
+    };
+    await boot(page, mock);
+    await row(page, "Design").getByRole("button").first().click();
+    await page.getByRole("button", { name: /Wide table/ }).first().click();
+    const body = page.getByTestId("note-body");
+    const scroller = body.locator(".note-table-scroll");
+    await expect(scroller).toBeVisible();
+    expect(await body.locator("th").first().evaluate((el) => getComputedStyle(el).position)).not.toBe("sticky");
+    expect(await body.locator("th").first().evaluate((el) => el.getBoundingClientRect().width)).toBeLessThanOrEqual(221);
+    await expect(body.getByRole("columnheader", { name: "Mass kg" })).toBeInViewport();
+    await shot(page, "18f-wide-table");
+    await scroller.evaluate((el) => (el.scrollLeft = el.scrollWidth));
+    await expect(body.getByRole("columnheader", { name: "Reviewer" })).toBeInViewport();
+    const first0 = await body.locator("th").first().boundingBox();
+    expect(first0!.x + first0!.width).toBeLessThan(10);
+    await shot(page, "18f-wide-table-scrolled");
   });
 });

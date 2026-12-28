@@ -2,9 +2,10 @@ import type { Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
-import { Camera, Checklist, Image as ImageIcon, Link as LinkIcon, Notes, Paperclip, Redo, Undo } from "../components/icons";
+import { BulletList, Camera, Checklist, NumberedList, Image as ImageIcon, Link as LinkIcon, Notes, Paperclip, Redo, Undo } from "../components/icons";
 import { Button, Spinner } from "../components/ui";
 import { fetchUrlMetadata, getJson } from "../lib/api";
+import { isServerPath } from "../lib/localPaths";
 import { noteHref, type RefPillAttrs } from "../lib/refs";
 import type { NoteRecent } from "../lib/types";
 
@@ -91,6 +92,8 @@ export default function EditorToolbar({
       italic: e.isActive("italic"),
       strike: e.isActive("strike"),
       task: e.isActive("taskList"),
+      bullet: e.isActive("bulletList"),
+      ordered: e.isActive("orderedList"),
       h1: e.isActive("heading", { level: 1 }),
       h2: e.isActive("heading", { level: 2 }),
       h3: e.isActive("heading", { level: 3 }),
@@ -260,6 +263,12 @@ export default function EditorToolbar({
             <TbButton label="Strikethrough" active={state.strike} onClick={() => chain().toggleStrike().run()}>
               <span className="line-through">S</span>
             </TbButton>
+            <TbButton label="Bullet list" active={state.bullet} onClick={() => chain().toggleBulletList().run()}>
+              <BulletList size={20} />
+            </TbButton>
+            <TbButton label="Numbered list" active={state.ordered} onClick={() => chain().toggleOrderedList().run()}>
+              <NumberedList size={20} />
+            </TbButton>
             <TbButton label="Checklist" active={state.task} onClick={() => chain().toggleTaskList().run()}>
               <Checklist size={20} />
             </TbButton>
@@ -309,13 +318,26 @@ function pill(editor: Editor, attrs: RefPillAttrs) {
     .run();
 }
 
+/** A typed or pasted web address as an http(s) URL, or null (server paths and other schemes are refused). */
+export function normalizeWebUrl(raw: string): string | null {
+  const trimmed: string = raw.trim();
+  if (!trimmed || /\s/.test(trimmed) || isServerPath(trimmed)) return null;
+  let v: string = trimmed;
+  v = v.replace(/^(https?:\/\/)(?=https?:\/\/)/i, "");
+  if (/^https?:\/\/\S+$/i.test(v)) return v;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(v) && !/^[^/\s]+:\d+(\/|$)/.test(v)) return null;
+  if (/^[^/\s.]+(\.[^/\s.]+)+([/?#:]\S*)?$/.test(v)) return `https://${v}`;
+  return null;
+}
+
 function WebLinkForm({ editor, onDone }: { editor: Editor; onDone: () => void }) {
-  const [url, setUrl] = useState("https://");
+  const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
+  const normalized = normalizeWebUrl(url);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const href = url.trim();
-    if (!/^https?:\/\/\S+$/i.test(href)) return;
+    const href = normalized;
+    if (!href) return;
     setBusy(true);
     // The page's own title if the backend can read it; the plain link if not.
     const title = await fetchUrlMetadata(href);
@@ -331,15 +353,17 @@ function WebLinkForm({ editor, onDone }: { editor: Editor; onDone: () => void })
         id="web-link"
         data-autofocus
         autoFocus
-        type="url"
+        type="text"
         inputMode="url"
+        placeholder="Paste or type a web link"
+        autoCorrect="off"
         enterKeyHint="done"
         autoCapitalize="none"
         value={url}
         onChange={(e) => setUrl(e.target.value)}
         className="h-12 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-text-primary"
       />
-      <Button type="submit" busy={busy} disabled={!/^https?:\/\/\S+$/i.test(url.trim())} className="mt-2 w-full">
+      <Button type="submit" busy={busy} disabled={!normalized} className="mt-2 w-full">
         Insert link
       </Button>
     </form>

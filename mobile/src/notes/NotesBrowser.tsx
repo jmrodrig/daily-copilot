@@ -12,7 +12,7 @@ import { countNotes, useExpanded, useNotesData } from "./useNotesData";
 export type NotesBrowserHandle = { scrollToTop: () => void };
 
 /** Notes tab: Tree and Recent views, search, and the content action sheets. */
-const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNote: (path: string, edit: boolean) => void; hidden: boolean; inert: boolean }>(function NotesBrowser(
+const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNote: (path: string, edit: boolean, focusBody?: boolean) => void; hidden: boolean; inert: boolean }>(function NotesBrowser(
   { version, onOpenNote, hidden, inert },
   ref,
 ) {
@@ -191,17 +191,17 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
         <div className="px-4 pb-32">
           {error && !tree && <LoadError message={error} onRetry={() => void reload()} />}
           {searching ? (
-            <SearchResults results={results} loading={loading && !recent} needle={needle} count={results.length} root={root} onOpen={(p) => onOpenNote(p, false)} onLong={(n) => openActions({ kind: "note", note: n })} query={query || tags.map((t) => `#${t}`).join(" ")} projects={projects} />
+            <SearchResults results={results} loading={loading && !recent} needle={needle} count={results.length} root={root} onOpen={(n) => onOpenNote(n.path, n.state === "draft")} onLong={(n) => openActions({ kind: "note", note: n })} query={query || tags.map((t) => `#${t}`).join(" ")} projects={projects} />
           ) : view === "tree" ? (
             loading && !tree ? (
               <Skeleton rows={7} />
             ) : root ? (
-              <TreeView root={root} expanded={expanded} toggle={toggle} onOpen={(p) => onOpenNote(p, false)} onActions={openActions} />
+              <TreeView root={root} expanded={expanded} toggle={toggle} onOpen={(n) => onOpenNote(n.path, n.state === "draft")} onActions={openActions} />
             ) : null
           ) : loading && !recent ? (
             <Skeleton rows={5} tall />
           ) : recent ? (
-            <RecentView recent={recent} root={root} onOpen={(p) => onOpenNote(p, false)} onLong={(n) => openActions({ kind: "note", note: n })} />
+            <RecentView recent={recent} root={root} onOpen={(n) => onOpenNote(n.path, n.state === "draft")} onLong={(n) => openActions({ kind: "note", note: n })} />
           ) : null}
         </div>
       </div>
@@ -226,7 +226,7 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
           onCreated={(note) => {
             setOverlay(null);
             void reload();
-            onOpenNote(note.path, true);
+            onOpenNote(note.path, true, true);
           }}
         />
       )}
@@ -276,7 +276,7 @@ function TreeView({
   root: FolderNode;
   expanded: Set<string>;
   toggle: (path: string) => void;
-  onOpen: (path: string) => void;
+  onOpen: (note: NoteSummary) => void;
   onActions: (t: Target) => void;
 }) {
   const { projects } = useSpace();
@@ -296,7 +296,7 @@ function TreeView({
         );
       })}
       {folder.notes.map((n) => (
-        <NoteRow key={n.path} note={n} project={project} projects={projects} onOpen={() => onOpen(n.path)} onActions={() => onActions({ kind: "note", note: n })} />
+        <NoteRow key={n.path} note={n} project={project} projects={projects} onOpen={() => onOpen(n)} onActions={() => onActions({ kind: "note", note: n })} />
       ))}
     </>
   );
@@ -399,7 +399,7 @@ function RecentCard({ note, root, onOpen, onLong }: { note: NoteRecent; root: Fo
   );
 }
 
-function RecentView({ recent, root, onOpen, onLong }: { recent: NoteRecent[]; root: FolderNode | null; onOpen: (path: string) => void; onLong: (n: NoteSummary) => void }) {
+function RecentView({ recent, root, onOpen, onLong }: { recent: NoteRecent[]; root: FolderNode | null; onOpen: (note: NoteSummary) => void; onLong: (n: NoteSummary) => void }) {
   if (!recent.length) return <p className="mt-10 text-center text-text-muted">No notes yet. Tap + to write the first one.</p>;
   const groups: Record<string, NoteRecent[]> = { TODAY: [], YESTERDAY: [], EARLIER: [] };
   recent.slice(0, 60).forEach((n) => groups[dayGroup(n.modified)].push(n));
@@ -412,7 +412,7 @@ function RecentView({ recent, root, onOpen, onLong }: { recent: NoteRecent[]; ro
             <h2 className="mb-2 font-mono text-xs font-medium tracking-[0.08em] text-text-muted">{label}</h2>
             <div className="space-y-2.5">
               {list.map((n) => (
-                <RecentCard key={n.path} note={n} root={root} onOpen={() => onOpen(n.path)} onLong={() => onLong(n)} />
+                <RecentCard key={n.path} note={n} root={root} onOpen={() => onOpen(n)} onLong={() => onLong(n)} />
               ))}
             </div>
           </section>
@@ -452,7 +452,7 @@ function SearchResults({
   needle: string;
   count: number;
   root: FolderNode | null;
-  onOpen: (path: string) => void;
+  onOpen: (note: NoteSummary) => void;
   onLong: (n: NoteSummary) => void;
   query: string;
   projects: ReturnType<typeof useSpace>["projects"];
@@ -479,7 +479,7 @@ function SearchResults({
           const folder = n.path.split("/").slice(0, -1).join("/");
           return (
             <li key={n.path} className="border-b border-border">
-              <SearchRow note={n} folder={folder} color={color} needle={needle} onOpen={() => onOpen(n.path)} onLong={() => onLong(n)} />
+              <SearchRow note={n} folder={folder} color={color} needle={needle} onOpen={() => onOpen(n)} onLong={() => onLong(n)} />
             </li>
           );
         })}

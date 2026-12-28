@@ -9,7 +9,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from "react";
 
 import { Close } from "../components/icons";
-import { downscaleImage, getJson, isNetworkError, sendJson, uploadImage, ApiError, message } from "../lib/api";
+import { downscaleImage, fetchUrlMetadata, getJson, isNetworkError, sendJson, uploadImage, ApiError, message } from "../lib/api";
 import { useConnection } from "../lib/connection";
 import { isServerPath } from "../lib/localPaths";
 import type { NoteFile } from "../lib/types";
@@ -263,6 +263,35 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
     editable: true,
     editorProps: {
       attributes: { class: "note-body", "aria-label": "Note body", spellcheck: "true", autocapitalize: "sentences", enterkeyhint: "enter" },
+      // A pasted web address becomes a link pill (never a server path); its label is swapped for the page title when known.
+      handlePaste: (view, event) => {
+        const text = event.clipboardData?.getData("text/plain")?.trim() ?? "";
+        const live = editorRef.current;
+        if (!live || !/^https?:\/\/[^\s<>"]+$/i.test(text) || isServerPath(text)) return false;
+        const { $from, from, to } = view.state.selection;
+        if ($from.parent.type.spec.code || $from.marks().some((m) => m.type.spec.code)) return false;
+        event.preventDefault();
+        const custom = from !== to ? view.state.doc.textBetween(from, to, " ").trim() : "";
+        live
+          .chain()
+          .focus()
+          .insertContent([{ type: "referencePill", attrs: { kind: "url", href: text, label: custom || text } }, { type: "text", text: " " }])
+          .run();
+        if (!custom) {
+          void fetchUrlMetadata(text).then((title) => {
+            if (!title || live.isDestroyed) return;
+            const { state } = live.view;
+            const tr = state.tr;
+            state.doc.descendants((node, pos) => {
+              if (node.type.name === "referencePill" && node.attrs.kind === "url" && node.attrs.href === text && node.attrs.label === text) {
+                tr.setNodeMarkup(pos, undefined, { ...node.attrs, label: title });
+              }
+            });
+            if (tr.docChanged) live.view.dispatch(tr.setMeta("addToHistory", false));
+          });
+        }
+        return true;
+      },
     },
     // Only a real change to the document counts as an edit (not selection, focus or a decoration).
     onUpdate: ({ editor, transaction, appendedTransactions }) => {

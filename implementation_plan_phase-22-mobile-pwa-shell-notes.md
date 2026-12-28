@@ -188,3 +188,55 @@ Reference mockups: `C:\Users\designer\.gemini\antigravity\brain\1bbbf3ae-3fb8-46
 5. Open an existing published note containing math, a wide table, an image, linked tasks, a `Y:\…` or `\\server\…` path, and a desktop widget (whiteboard/spreadsheet/PDF/listen/illustration). Verify: table scrolls horizontally, image opens in pinch-zoom lightbox, tapping the server path does nothing (selectable text only), linked task opens read-only preview sheet, and editing a paragraph in Draft keeps desktop widgets intact.
 6. Tap the **Tasks** and **Co-Pilot** tabs and confirm clean placeholder messages appear.
 7. Open [https://designer.tailf76a98.ts.net](https://designer.tailf76a98.ts.net) on desktop to confirm the desktop app and `/api` continue working normally.
+
+---
+
+## 6. Jose Phone-Testing Feedback (Items a–f)
+
+Follow-up `mobile/`-only UI/UX refinements on branch `phase-22-mobile-pwa-shell-notes` (`CLAUDE.md` §1.7a light path):
+
+- **(a) Bullet list & numbered list in formatting toolbar (`mobile/src/components/icons.tsx`, `mobile/src/notes/EditorToolbar.tsx`):**
+  - Add `BulletList` and `NumberedList` 20px SVG icons to `icons.tsx` (matching `Checklist` stroke style).
+  - In `EditorToolbar.tsx`, track `bullet: e.isActive("bulletList")` and `ordered: e.isActive("orderedList")` in `useEditorState`, and add `TbButton` controls for **Bullet list** (`chain().toggleBulletList().run()`) and **Numbered list** (`chain().toggleOrderedList().run()`) right beside **Checklist** (`toggleTaskList()`), keeping all three (`44px` tap targets, `aria-pressed`).
+
+- **(b) Open draft notes directly in edit mode (`mobile/src/notes/NotesBrowser.tsx`, `mobile/src/notes/NoteScreen.tsx`, `mobile/src/App.tsx`):**
+  - In `NotesBrowser.tsx`, when tapping a note in Tree, Recent, or SearchResults, pass `edit = note.state === "draft"` (instead of always `false`).
+  - Extend `NoteEntry` (`NoteScreen.tsx` / `App.tsx`) with `focusBody?: boolean`: newly created notes (New Note sheet) pass `{ edit: true, focusBody: true }`, while tapping an existing draft note passes `{ edit: true, focusBody: false }` so it opens directly in Draft Editor without unexpectedly popping the keyboard until the user taps into the title or body.
+  - Also in `NoteScreen.tsx`: if a note opened with `edit: false` (e.g., via an inline `ref:note` pill) finishes its initial `GET /api/notes/file` load with `frontmatter.state === "draft"`, automatically switch it into edit mode once (`onSetEdit(true)` with `focusBody = false`), while keeping `fromViewer = false` so Back returns cleanly to the previous screen (flushing edits). Publishing still transitions to the Published viewer cleanly.
+  - Update existing Playwright tests in `mobile/tests/mobile-notes.spec.ts` where draft notes are tapped from Tree/Recent to assert they open directly into `[data-testid="note-editor"]`, while published notes still open in `[data-testid="note-viewer"]`.
+
+- **(c) Auto-detect pasted web links and insert a link pill (`mobile/src/notes/MobileNoteEditor.tsx`):**
+  - In `editorProps.handlePaste`: when plain text is pasted outside code blocks and inline code marks (`!$from.parent.type.spec.code && !$from.marks().some((m) => m.type.spec.code)`), check whether the trimmed text is a single HTTP(S) web URL (`/^https?:\/\/[^\s<>"]+$/i.test(trimmed)` — never auto-pill server paths `Y:\`, `\\server`, `file:`, `smb:`).
+  - If so: `event.preventDefault()`, capture any selected text as custom label, and insert `[{ type: "referencePill", attrs: { kind: "url", href: trimmed, label: customLabel || trimmed } }, { type: "text", text: " " }]`.
+  - If no custom selection label was present, asynchronously call `fetchUrlMetadata(trimmed)` (`mobile/src/lib/api.ts`) and when a title resolves (and editor is not destroyed), find any `referencePill` node with `kind === "url"`, `href === trimmed`, and `label === trimmed` and update its label in place via `tr.setNodeMarkup(pos, undefined, { ...node.attrs, label: title }).setMeta("addToHistory", false)` (mirroring Desktop `NoteEditor.tsx`).
+
+- **(d) Remove `"https://"` prefill/placeholder in Attach → Web link (`mobile/src/notes/EditorToolbar.tsx`):**
+  - In `WebLinkForm`: initialize `const [url, setUrl] = useState("");` (empty string, NOT `"https://"`).
+  - Set `placeholder="Paste or type a web link"` (no `"https://"` in placeholder or initial value).
+  - Normalize on submit & validation: trim whitespace; if a bare domain/path like `example.com/page` has no scheme (and is not a server path or `javascript:`/`file:`/`smb:` scheme), prepend `https://`; if `http://` or `https://` is already present, keep it as-is (stripping accidental doubled `https://https://` if pasted twice). Reject non-HTTP(S) schemes and server paths.
+
+- **(e) Reference pill multi-line formatting & fixed corner radius (`mobile/src/index.css`):**
+  - Replace `border-radius: 999px` on `.reference-pill` with fixed **`border-radius: 12px`**.
+  - Update `.reference-pill` padding/typography: `min-height: 26px; padding: 3px 11px; line-height: 20px; border-radius: 12px; box-sizing: border-box;`.
+  - Keep Published view's `.reference-pill .reference-pill-label` single-line truncated (`overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;`).
+  - For Draft Editor (`.ProseMirror .reference-pill`), allow wrapped multi-line pills with comfortable padding and fixed corner radius (`padding: 4px 12px; border-radius: 12px; white-space: normal; overflow-wrap: anywhere; word-break: break-word; align-items: flex-start; text-align: left;`) so long titles wrap cleanly inside the pill border with zero clipping or border crowding.
+
+- **(f) Fix mobile table horizontal scrolling & wide first column (`mobile/src/index.css`, `mobile/src/notes/NoteMarkdown.tsx`):**
+  - **Remove `position: sticky; left: 0`** from `.note-body table th:first-child, .note-body table td:first-child` so 100% of the table viewport scrolls horizontally and a long first column can never cover remaining columns.
+  - Set bounded cell widths so wide prose cells wrap cleanly while multi-column tables still scroll smoothly sideways:
+    - `.note-body table`: `border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-size: 14px; line-height: 20px;`
+    - `.note-body th, .note-body td`: `min-width: 72px; max-width: 220px; overflow-wrap: break-word; white-space: normal; padding: 8px 12px;`
+    - Subtle alternating row tint (`tbody tr:nth-child(even) td { background: #0f171c; }`).
+  - Neutralize desktop breakout percentage widths (`<div style="width: 150%">`) inside `.note-body` on mobile: `.note-body div[style*="width"] { width: 100% !important; max-width: 100% !important; }`.
+  - Ensure `.ProseMirror .tableWrapper` in Draft mode also scrolls horizontally with matching bounded cell widths (`max-width: 220px`) and `overscroll-behavior-x: contain`.
+  - Verify `ScrollTable`'s dynamic overflow fade & `scroll →` hint still detects overflow accurately.
+
+### Playwright Tests & Screenshots for Items (a)–(f)
+- Bullet list & numbered list buttons in `EditorToolbar` alongside checklist; assert saved markdown contains `- ` and `1. `.
+- Tapping a draft note in Tree/Recent opens directly in `[data-testid="note-editor"]` (without unintended `PUT /api/notes/file` on mount); published notes still open in `[data-testid="note-viewer"]`.
+- Pasting a raw `https://...` URL into Draft Editor inserts a `referencePill` immediately and updates its label via mocked `/api/url-metadata` (never auto-pilling server paths).
+- Attach → Web link starts empty (no `https://`), accepts pasting a full `https://...` URL without doubling, and accepts a bare domain.
+- Long-title link pill in Draft Editor stays within `.reference-pill` bounds with fixed `12px` border-radius (`getComputedStyle(pill).borderTopLeftRadius === '12px'`), proper padding, and no overflow.
+- Multi-column table with a wide 60-char first column (`Items left onboard (protection 17.5 + tools and misc 10.0)`) at `390×844`: assert Column 2 is visible, horizontal scrolling reveals the last column, and no cell obscures scrolled columns.
+- Capture and inspect updated screenshots in `mobile/screenshots/` (bullet/numbered list toolbar, long wrapped draft pill vs published truncated pill, empty Web link form, and wide-first-column table scrolled).
+- Run `npm run typecheck`, `npm run build`, and `npx playwright test` in `mobile/`.
