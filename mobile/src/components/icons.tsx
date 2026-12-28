@@ -192,6 +192,22 @@ export const Expand = (p: P) => (
   </Icon>
 );
 
+export const Archive = (p: P) => (
+  <Icon {...p}>
+    <path d="M4 5h16v4H4zM5.5 9v9a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9M10 13h4" />
+  </Icon>
+);
+export const Warning = (p: P) => (
+  <Icon {...p}>
+    <path d="M12 4l9 16H3zM12 10v4.5M12 17.2h.01" />
+  </Icon>
+);
+export const Sliders = (p: P) => (
+  <Icon {...p}>
+    <path d="M4 7h9M17 7h3M4 17h3M11 17h9M13 4v6M7 14v6" />
+  </Icon>
+);
+
 /** The Ashlar mark (brand: docs/brand). */
 export function AshlarMark({ size = 30 }: { size?: number }) {
   return (

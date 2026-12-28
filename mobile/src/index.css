@@ -48,11 +48,12 @@ body {
   display: none !important;
 }
 
+/* Only the width is reset: a button given `border` by a utility keeps the solid style from Tailwind's base. */
 button {
   font: inherit;
   color: inherit;
   background: none;
-  border: 0;
+  border-width: 0;
   padding: 0;
   cursor: pointer;
 }

@@ -1,49 +1,52 @@
 import { useCallback, useEffect, useState } from "react";
 
-import Sheet from "../components/Sheet";
-import { getJson, message } from "../lib/api";
+import { Plus } from "../components/icons";
+import { useToast } from "../components/ui";
+import { message } from "../lib/api";
 import { useSpace } from "../lib/space";
-import { PRIORITY_LABELS, STATUS_LABELS, statusColor, taskAssignees, type TaskItem } from "../lib/types";
-import NoteMarkdown from "./NoteMarkdown";
-import { projectColor, tint } from "../components/ui";
-import { Spinner } from "../components/ui";
+import { createTask, fetchTasks, patchTask, useTaskChanges } from "../lib/tasksApi";
+import type { TaskItem } from "../lib/types";
+import { DueDate, StatusChip } from "../tasks/bits";
+import { TaskPickerSheet } from "../tasks/TaskPicker";
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
-
-/** `due 12 Mar`-style short date, mono, amber when overdue and not done. */
-export function DueDate({ task }: { task: Pick<TaskItem, "deadline" | "status"> }) {
-  if (!task.deadline) return null;
-  const overdue = task.deadline < todayIso() && task.status !== "done" && task.status !== "archived";
-  return (
-    <span className={`flex-none font-mono text-xs ${overdue ? "text-accent" : "text-text-muted"}`} title={overdue ? "Overdue" : "Due"}>
-      {overdue ? "overdue " : ""}
-      {task.deadline}
-    </span>
-  );
-}
-
-export function StatusChip({ task }: { task: Pick<TaskItem, "status"> }) {
-  const { space } = useSpace();
-  const color = statusColor(space?.status_colors, task.status);
-  return (
-    <span className="inline-flex h-[22px] flex-none items-center gap-1.5 rounded-full border px-2 font-mono text-xs uppercase" style={{ color, borderColor: color, background: tint(color, 0.12) }}>
-      {STATUS_LABELS[task.status]}
-    </span>
-  );
-}
-
-/** Tasks linked to a note (`GET /api/tasks?note_path=`), as 44px rows; a failed load shows an inline retry. */
-export function LinkedTasks({ notePath, onOpen, compact = false, refreshKey = 0 }: { notePath: string; onOpen: (id: number) => void; compact?: boolean; refreshKey?: number }) {
+/**
+ * Tasks linked to a note (`GET /api/tasks?note_path=`), as 44px rows, then a `+ Link task` row that links an existing task
+ * or creates a new one for this note. A failed load shows an inline retry. The card shows even with no task, so the first can be linked.
+ */
+export function LinkedTasks({ notePath, onOpen, compact = false, refreshKey = 0, onChanged }: { notePath: string; onOpen: (id: number) => void; compact?: boolean; refreshKey?: number; onChanged?: () => void }) {
   const { spaceId } = useSpace();
+  const toast = useToast();
   const [tasks, setTasks] = useState<TaskItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [nonce, setNonce] = useState(0);
   const load = useCallback(() => {
     setError(null);
-    getJson<TaskItem[]>(`/api/tasks?space_id=${spaceId}&note_path=${encodeURIComponent(notePath)}`)
+    fetchTasks(`space_id=${spaceId}&note_path=${encodeURIComponent(notePath)}&include_archived=false`)
       .then(setTasks)
       .catch((err) => setError(message(err)));
   }, [spaceId, notePath]);
-  useEffect(load, [load, refreshKey]);
+  useEffect(load, [load, refreshKey, nonce]);
+  // A task edited in its sheet keeps its row here fresh (a note link changed there moves it out).
+  useTaskChanges((c) => {
+    if (c.deleted) setTasks((l) => l && l.filter((t) => t.id !== c.id));
+    else if (c.task) {
+      const note = c.task.note_path;
+      setTasks((l) => (l ? (note === notePath ? l.map((t) => (t.id === c.id ? { ...t, ...c.task! } : t)) : l.filter((t) => t.id !== c.id)) : l));
+      if (note === notePath) setNonce((n) => n + 1);
+    }
+  });
+
+  const link = async (run: () => Promise<unknown>, done: string) => {
+    try {
+      await run();
+      toast(done);
+      setNonce((n) => n + 1);
+      onChanged?.();
+    } catch (err) {
+      toast(message(err), "error");
+    }
+  };
 
   if (error)
     return (
@@ -54,12 +57,10 @@ export function LinkedTasks({ notePath, onOpen, compact = false, refreshKey = 0 
         </button>
       </div>
     );
-  if (!tasks || !tasks.length) return null;
+  if (!tasks) return null;
   return (
     <section aria-label="Linked tasks" className="overflow-hidden rounded-xl border border-border bg-surface-raised">
-      <h2 className="px-3 pt-2 font-mono text-xs tracking-[0.08em] text-text-muted">
-        LINKED TASKS · {tasks.length}
-      </h2>
+      <h2 className="px-3 pb-1.5 pt-2 font-mono text-xs tracking-[0.08em] text-text-muted">LINKED TASKS · {tasks.length}</h2>
       <ul>
         {tasks.map((t) => (
           <li key={t.id} className={compact ? "" : "border-t border-border first:border-t-0"}>
@@ -73,82 +74,19 @@ export function LinkedTasks({ notePath, onOpen, compact = false, refreshKey = 0 
           </li>
         ))}
       </ul>
+      <button type="button" onClick={() => setPicking(true)} className="flex h-11 w-full items-center gap-2 border-t border-border px-3 text-left text-sm font-medium text-accent active:bg-surface-active">
+        <Plus size={16} />
+        Link task
+      </button>
+      {picking && (
+        <TaskPickerSheet
+          title="Link a task"
+          exclude={tasks.map((t) => t.id)}
+          onPick={(t) => void link(() => patchTask(t.id, { note_path: notePath }), `Linked “${t.title}”`)}
+          onCreate={(title) => void link(() => createTask({ space_id: spaceId, title, status: "todo", note_path: notePath }), `Created “${title}”`)}
+          onClose={() => setPicking(false)}
+        />
+      )}
     </section>
-  );
-}
-
-/** A task, read-only: nothing here can be edited until the Tasks tab arrives. */
-export function TaskPreviewSheet({ taskId, onClose }: { taskId: number; onClose: () => void }) {
-  const { space, projects } = useSpace();
-  const [task, setTask] = useState<TaskItem | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const load = useCallback(() => {
-    setError(null);
-    getJson<TaskItem>(`/api/tasks/${taskId}`)
-      .then(setTask)
-      .catch((err) => setError(message(err)));
-  }, [taskId]);
-  useEffect(load, [load]);
-  void space;
-
-  const project = task?.project_code ?? null;
-  const people = task ? taskAssignees(task) : [];
-  const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
-    <div className="flex min-h-11 items-center gap-3 border-t border-border px-4">
-      <dt className="w-24 flex-none font-mono text-xs uppercase text-text-muted">{label}</dt>
-      <dd className="min-w-0 flex-1 truncate text-[16px] text-text-primary">{children}</dd>
-    </div>
-  );
-
-  return (
-    <Sheet label="Task preview" onClose={onClose} header={<div className="px-4 pb-3 pt-3"><div className="font-mono text-xs tracking-[0.08em] text-text-muted">TASK #{taskId}</div></div>}
-      footer={<p className="pb-1 text-center text-sm text-text-muted">Editing arrives with the Tasks tab</p>}>
-      {error && (
-        <div role="alert" className="px-4 pb-4">
-          <p className="text-text-primary">Couldn't load this task</p>
-          <p className="font-mono text-xs text-text-muted">{error}</p>
-          <button type="button" className="mt-3 h-11 rounded-xl border border-border-light px-4 text-sm font-medium" onClick={load}>
-            Try again
-          </button>
-        </div>
-      )}
-      {!task && !error && (
-        <div className="flex justify-center p-8 text-text-muted">
-          <Spinner size={22} />
-        </div>
-      )}
-      {task && (
-        <div>
-          <div className="px-4 pb-3">
-            <h2 className="text-[20px] font-semibold leading-[26px] text-text-primary">{task.title}</h2>
-            <div className="mt-2">
-              <StatusChip task={task} />
-            </div>
-          </div>
-          <dl>
-            <Row label="Due">{task.deadline ? <span className="font-mono">{task.deadline}</span> : <span className="text-text-muted">No due date</span>}</Row>
-            <Row label="Priority">{PRIORITY_LABELS[task.priority]}</Row>
-            <Row label="Assignee">{people.length ? people.join(", ") : <span className="text-text-muted">Unassigned</span>}</Row>
-            <Row label="Project">
-              {project ? (
-                <span className="inline-flex items-center gap-2">
-                  <span className="block h-2 w-2 rounded-full" style={{ background: task.project_color ?? projectColor(project, projects) }} />
-                  <span className="font-mono">{project}</span>
-                </span>
-              ) : (
-                <span className="text-text-muted">None</span>
-              )}
-            </Row>
-          </dl>
-          {task.description?.trim() && (
-            <div className="border-t border-border px-4 py-3">
-              <div className="!text-[14px] !leading-[22px]">
-                <NoteMarkdown content={task.description} handlers={{ onOpenTask: () => {}, onOpenNote: () => {}, onOpenImage: () => {} }} />
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-    </Sheet>
   );
 }

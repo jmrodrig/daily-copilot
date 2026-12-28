@@ -1,5 +1,7 @@
 import type { Page, Route } from "@playwright/test";
 
+import { handleTaskApi, TaskState } from "./taskRoutes";
+
 /** A fake backend: the routes the companion calls, over an in-memory set of notes. */
 
 export type MockNote = { frontmatter: Record<string, unknown>; content: string; modified: string };
@@ -72,14 +74,9 @@ export function seedNotes(): Record<string, MockNote> {
   };
 }
 
-const PROJECTS = [
+export const PROJECTS = [
   { id: 1, code: "C7801", name: "Corvette 78", color: "#6CB6EA", folder_path: "C7801" },
   { id: 2, code: "R5301", name: "Refit 53", color: "#B7A3F2", folder_path: "R5301" },
-];
-
-const TASKS = [
-  { id: 12, title: "Order the steel", description: "Order **plates** from the supplier.\n\nSpec on `Y:\\Specs\\steel.pdf`.", status: "in_progress", priority: "high", assignee: "AM", assignees: ["AM"], deadline: "2026-12-01", project_id: 1, project_code: "C7801", project_color: "#6CB6EA", note_path: "C7801/Design/Rudder stock scantlings.md" },
-  { id: 13, title: "Confirm rudder bearing size", description: "", status: "todo", priority: "normal", assignee: null, deadline: "2027-03-02", project_id: 1, project_code: "C7801", project_color: "#6CB6EA", note_path: "C7801/Design/Rudder stock scantlings.md" },
 ];
 
 type FolderOut = { name: string; path: string; is_project: boolean; is_reference: boolean; project_id: number | null; folders: FolderOut[]; notes: { path: string; title: string; state: string }[] };
@@ -92,10 +89,11 @@ export class Mock {
   healthy = true;
   failTasks = false;
   recentDelay = 0;
-  spaces = [
-    { id: 1, name: "Naval Architecture", status_colors: {} },
-    { id: 2, name: "Home Lab", status_colors: {} },
-  ];
+  /** Tasks, views, people and links (see taskRoutes.ts). */
+  state = new TaskState();
+  get spaces() {
+    return this.state.spaces;
+  }
   templates = [
     { path: "Meeting.md", title: "Meeting", state: "published" },
     { path: "Design review.md", title: "Design review", state: "published" },
@@ -167,7 +165,8 @@ export async function mockApi(page: Page, mock = new Mock()): Promise<Mock> {
     const q = url.searchParams;
 
     if (!mock.healthy) return route.abort("connectionrefused");
-    if (p === "/api/spaces" && method === "GET") return json(route, mock.spaces);
+    if (p === "/api/tasks" && method === "GET" && mock.failTasks) return json(route, { detail: "boom" }, 500);
+    if (await handleTaskApi(mock.state, route, p, method, q, body, json)) return;
     if (p === "/api/projects") return json(route, PROJECTS);
     if (p === "/api/tree") return json(route, { space_id: Number(q.get("space_id")), content: mock.tree(), templates: mock.templates });
     if (p === "/api/notes/recent") {
@@ -246,15 +245,6 @@ export async function mockApi(page: Page, mock = new Mock()): Promise<Mock> {
       const path = q.get("path")!;
       for (const k of Object.keys(mock.notes)) if (k === path || k.startsWith(`${path}/`)) delete mock.notes[k];
       return route.fulfill({ status: 204 });
-    }
-    if (p === "/api/tasks" && method === "GET") {
-      if (mock.failTasks) return json(route, { detail: "boom" }, 500);
-      const np = q.get("note_path");
-      return json(route, np ? TASKS.filter((t) => t.note_path === np) : TASKS);
-    }
-    if (/^\/api\/tasks\/\d+$/.test(p)) {
-      const t = TASKS.find((x) => x.id === Number(p.split("/").pop()));
-      return t ? json(route, t) : json(route, { detail: "nope" }, 404);
     }
     if (p.startsWith("/api/notes/image/")) return route.fulfill({ status: 200, contentType: "image/svg+xml", body: IMAGE_SVG });
     if (p === "/api/notes/image" && method === "POST") return json(route, { url: "/api/notes/image/uploaded.svg?space_id=1" });

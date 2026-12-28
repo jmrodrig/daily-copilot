@@ -2,12 +2,14 @@ import type { Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
-import { BulletList, Camera, Checklist, NumberedList, Image as ImageIcon, Link as LinkIcon, Notes, Paperclip, Redo, Undo } from "../components/icons";
+import { BulletList, Camera, Checklist, NumberedList, Image as ImageIcon, Link as LinkIcon, Notes, Paperclip, Redo, Tasks as TasksIcon, Undo } from "../components/icons";
 import { Button, Spinner } from "../components/ui";
 import { fetchUrlMetadata, getJson } from "../lib/api";
 import { isServerPath } from "../lib/localPaths";
 import { noteHref, type RefPillAttrs } from "../lib/refs";
-import type { NoteRecent } from "../lib/types";
+import { fetchTasks } from "../lib/tasksApi";
+import type { NoteRecent, TaskItem } from "../lib/types";
+import { NO_FILTERS, taskQuery } from "../lib/views";
 
 /** Text colours: the desktop palette, so a colour chosen here reads the same there. */
 export const SWATCHES: { name: string; value: string }[] = [
@@ -21,7 +23,7 @@ export const SWATCHES: { name: string; value: string }[] = [
   { name: "Grey", value: "#97a5ae" },
 ];
 
-type PopoverKind = "heading" | "color" | "attach" | "link" | "note";
+type PopoverKind = "heading" | "color" | "attach" | "link" | "note" | "task";
 
 function TbButton({
   label,
@@ -118,7 +120,7 @@ export default function EditorToolbar({
 
   const toggle = (kind: PopoverKind) => {
     if (open?.kind === kind) return setOpen(null);
-    const btn = anchors.current[kind === "link" || kind === "note" ? "attach" : kind];
+    const btn = anchors.current[kind === "link" || kind === "note" || kind === "task" ? "attach" : kind];
     const box = root.current?.getBoundingClientRect();
     const rect = btn?.getBoundingClientRect();
     setOpen({ kind, left: rect && box ? rect.left - box.left + rect.width / 2 : 16 });
@@ -143,7 +145,7 @@ export default function EditorToolbar({
       {open && (
         <div
           role="dialog"
-          aria-label={open.kind === "heading" ? "Text style" : open.kind === "color" ? "Text colour" : open.kind === "attach" ? "Attach" : open.kind === "link" ? "Web link" : "Reference a note"}
+          aria-label={open.kind === "heading" ? "Text style" : open.kind === "color" ? "Text colour" : open.kind === "attach" ? "Attach" : open.kind === "link" ? "Web link" : open.kind === "task" ? "Reference a task" : "Reference a note"}
           className="absolute bottom-full z-20 mb-2 animate-sheet-in rounded-xl border border-border-light bg-surface-raised p-1.5 shadow-2xl"
           style={popoverBox(open, root.current?.clientWidth ?? 390)}
         >
@@ -217,6 +219,7 @@ export default function EditorToolbar({
                 { label: "Choose from gallery", icon: <ImageIcon size={20} />, run: () => gallery.current?.click() },
                 { label: "Web link", icon: <LinkIcon size={20} />, run: () => setOpen({ kind: "link", left: 16 }) },
                 { label: "Reference note", icon: <Notes size={20} />, run: () => setOpen({ kind: "note", left: 16 }) },
+                { label: "Reference task", icon: <TasksIcon size={20} />, run: () => setOpen({ kind: "task", left: 16 }) },
               ].map((o) => (
                 <button
                   key={o.label}
@@ -238,6 +241,7 @@ export default function EditorToolbar({
 
           {open.kind === "link" && <WebLinkForm editor={editor} onDone={close} />}
           {open.kind === "note" && <NotePicker editor={editor} spaceId={spaceId} currentPath={notePath} onDone={close} />}
+          {open.kind === "task" && <TaskRefPicker editor={editor} spaceId={spaceId} onDone={close} />}
         </div>
       )}
 
@@ -283,7 +287,7 @@ export default function EditorToolbar({
           {fade.right && <span className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-surface-panel to-transparent" aria-hidden="true" data-testid="toolbar-fade" />}
         </div>
         <div className="flex flex-none items-center border-l border-border px-1.5 py-1">
-          <TbButton label="Attach" expanded={open?.kind === "attach" || open?.kind === "link" || open?.kind === "note"} buttonRef={(el) => (anchors.current.attach = el)} onClick={() => toggle("attach")}>
+          <TbButton label="Attach" expanded={open?.kind === "attach" || open?.kind === "link" || open?.kind === "note" || open?.kind === "task"} buttonRef={(el) => (anchors.current.attach = el)} onClick={() => toggle("attach")}>
             <Paperclip size={20} />
           </TbButton>
         </div>
@@ -297,7 +301,7 @@ export default function EditorToolbar({
 
 /** Where a popover sits: centred over its button where it can be, kept 8px inside the screen (no transform, which the entrance animation would override). */
 function popoverBox(open: { kind: PopoverKind; left: number }, rootWidth: number): React.CSSProperties {
-  if (open.kind === "link" || open.kind === "note") return { left: 8, width: rootWidth - 16 };
+  if (open.kind === "link" || open.kind === "note" || open.kind === "task") return { left: 8, width: rootWidth - 16 };
   const wanted = open.kind === "color" ? 350 : open.kind === "attach" ? 240 : 180;
   const width = Math.min(wanted, rootWidth - 16);
   const left = Math.min(Math.max(open.left - width / 2, 8), rootWidth - 8 - width);
@@ -414,6 +418,51 @@ function NotePicker({ editor, spaceId, currentPath, onDone }: { editor: Editor; 
           </button>
         ))}
         {notes && !list.length && <p className="p-3 text-sm text-text-muted">No notes match.</p>}
+      </div>
+    </div>
+  );
+}
+
+/** Inserts a task reference pill, `[title](/tasks/backlog?taskId=12 "ref:task")`: the same form the desktop's pills save. */
+function TaskRefPicker({ editor, spaceId, onDone }: { editor: Editor; spaceId: number; onDone: () => void }) {
+  const [tasks, setTasks] = useState<TaskItem[] | null>(null);
+  const [q, setQ] = useState("");
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    fetchTasks(taskQuery(spaceId, NO_FILTERS))
+      .then(setTasks)
+      .catch(() => setError(true));
+  }, [spaceId]);
+  const needle = q.trim().toLowerCase();
+  const list = (tasks ?? []).filter((t) => !needle || `${t.title} ${t.project_code ?? ""} ${t.id}`.toLowerCase().includes(needle)).slice(0, 30);
+  return (
+    <div className="p-1">
+      <input type="search" aria-label="Find a task" placeholder="Find a task…" data-autofocus autoFocus value={q} onChange={(e) => setQ(e.target.value)} className="h-12 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-text-primary" />
+      <div className="scroll-y mt-1 max-h-52">
+        {!tasks && !error && (
+          <div className="flex justify-center p-4 text-text-muted">
+            <Spinner />
+          </div>
+        )}
+        {error && <p className="p-3 text-sm text-danger">Couldn't load tasks.</p>}
+        {list.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => {
+              pill(editor, { kind: "task", href: `/tasks/backlog?taskId=${t.id}`, label: t.title });
+              onDone();
+            }}
+            className="flex min-h-11 w-full flex-col justify-center rounded-lg px-3 py-1 text-left active:bg-surface-active"
+          >
+            <span className="truncate text-sm text-text-primary">{t.title}</span>
+            <span className="truncate font-mono text-xs text-text-muted">
+              #{t.id}
+              {t.project_code ? ` · ${t.project_code}` : ""}
+            </span>
+          </button>
+        ))}
+        {tasks && !list.length && <p className="p-3 text-sm text-text-muted">No tasks match.</p>}
       </div>
     </div>
   );

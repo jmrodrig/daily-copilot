@@ -92,29 +92,46 @@ export function Button({
 }
 
 // ---- Toasts -----------------------------------------------------------------------------------------------------------
-const ToastContext = createContext<(text: string, tone?: "ok" | "error") => void>(() => {});
+export type ToastAction = { label: string; onClick: () => void };
+type ToastFn = (text: string, tone?: "ok" | "error", action?: ToastAction) => void;
+const ToastContext = createContext<ToastFn>(() => {});
 
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [toast, setToast] = useState<{ text: string; tone: "ok" | "error"; id: number } | null>(null);
+  const [toast, setToast] = useState<{ text: string; tone: "ok" | "error"; id: number; action?: ToastAction } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
-  const show = useCallback((text: string, tone: "ok" | "error" = "ok") => {
+  const show = useCallback<ToastFn>((text, tone = "ok", action) => {
     clearTimeout(timer.current);
-    setToast({ text, tone, id: Date.now() });
-    timer.current = setTimeout(() => setToast(null), 3500);
+    setToast({ text, tone, id: Date.now(), action });
+    // A toast with an action (Undo, View) stays long enough to be tapped.
+    timer.current = setTimeout(() => setToast(null), action ? 6000 : 3500);
   }, []);
   useEffect(() => () => clearTimeout(timer.current), []);
   return (
     <ToastContext.Provider value={show}>
       {children}
-      <div aria-live="polite" role="status" className="pointer-events-none fixed inset-x-0 z-[70] flex justify-center px-4" style={{ bottom: "calc(var(--sab) + 80px)" }}>
+      <div aria-live="polite" role="status" className="pointer-events-none fixed inset-x-0 z-[70] flex justify-center px-4" style={{ bottom: "calc(var(--sab) + 124px)" }}>
         {toast && (
           <div
             key={toast.id}
-            className={`animate-sheet-in rounded-xl border px-4 py-2.5 text-sm shadow-xl ${
+            data-testid="toast"
+            className={`animate-sheet-in flex items-center gap-1 rounded-xl border pl-4 text-sm shadow-xl ${toast.action ? "pointer-events-auto pr-1" : "pr-4"} ${
               toast.tone === "error" ? "border-danger/60 bg-surface-raised text-danger" : "border-border-light bg-surface-active text-text-primary"
             }`}
           >
-            {toast.text}
+            <span className="py-2.5">{toast.text}</span>
+            {toast.action && (
+              <button
+                type="button"
+                onClick={() => {
+                  const run = toast.action!.onClick;
+                  setToast(null);
+                  run();
+                }}
+                className="h-11 flex-none rounded-lg px-3 font-semibold text-accent"
+              >
+                {toast.action.label}
+              </button>
+            )}
           </div>
         )}
       </div>

@@ -2,17 +2,20 @@ import { useCallback, useRef, useState } from "react";
 
 import { BottomNav, ConnectionBanner, Placeholder, TopBar, type Tab } from "./components/Shell";
 import { useLayerHistory, useVisualViewportHeight } from "./lib/platform";
-import NoteScreen, { type NoteEntry } from "./notes/NoteScreen";
+import NoteScreen, { type NoteEntry, type NoteReturn } from "./notes/NoteScreen";
 import NotesBrowser, { type NotesBrowserHandle } from "./notes/NotesBrowser";
 import { useSpace } from "./lib/space";
+import TasksTab from "./tasks/TasksTab";
 
 let entryId = 0;
 
-/** The companion: Notes (browser, viewer, editor), with honest placeholders for Tasks and Co-Pilot. */
+/** The companion: Notes (browser, viewer, editor) and Tasks (list, board, task sheet), with an honest placeholder for Co-Pilot. */
 export default function App() {
   const [tab, setTab] = useState<Tab>("notes");
   const [stack, setStack] = useState<NoteEntry[]>([]);
   const [version, setVersion] = useState(0);
+  // Set when Back from a note opened from a task sheet returns to Tasks: that sheet opens again.
+  const [reopen, setReopen] = useState<{ taskId: number; n: number } | null>(null);
   const browser = useRef<NotesBrowserHandle>(null);
   const vvh = useVisualViewportHeight();
   const { spaceId } = useSpace();
@@ -20,13 +23,21 @@ export default function App() {
   // Tasks and Co-Pilot sit one step off Notes: Back returns to Notes rather than leaving the app.
   useLayerHistory(tab !== "notes", () => setTab("notes"));
 
-  const openNote = useCallback((path: string, edit: boolean, focusBody = false) => {
+  const openNote = useCallback((path: string, edit: boolean, focusBody = false, returnTo?: NoteReturn) => {
     setTab("notes");
-    setStack((s) => [...s, { id: ++entryId, path, edit, focusBody }]);
+    setStack((s) => [...s, { id: ++entryId, path, edit, focusBody, returnTo }]);
   }, []);
+  const stackRef = useRef(stack);
+  stackRef.current = stack;
   const closeTop = useCallback(() => {
+    const top = stackRef.current[stackRef.current.length - 1];
     setStack((s) => s.slice(0, -1));
     setVersion((v) => v + 1);
+    // A note opened from a task goes back to that task, on the Tasks tab.
+    if (top?.returnTo) {
+      setTab(top.returnTo.tab);
+      setReopen({ taskId: top.returnTo.taskId, n: Date.now() });
+    }
   }, []);
 
   // A different space has different notes: close what was open.
@@ -34,6 +45,7 @@ export default function App() {
   if (lastSpace.current !== spaceId) {
     lastSpace.current = spaceId;
     if (stack.length) setStack([]);
+    if (reopen) setReopen(null);
   }
 
   const top = stack[stack.length - 1];
@@ -56,7 +68,7 @@ export default function App() {
       <ConnectionBanner />
       <main className="relative flex min-h-0 flex-1 flex-col bg-background">
         <NotesBrowser ref={browser} version={version} hidden={tab !== "notes"} inert={stack.length > 0} onOpenNote={openNote} />
-        <Placeholder hidden={tab !== "tasks"} eyebrow="WORK" title="Tasks" icon="tasks" text="Tasks aren't in the mobile app yet. Use the desktop for now." />
+        <TasksTab hidden={tab !== "tasks"} reopen={reopen} onOpenNote={(path, returnTo) => openNote(path, false, false, returnTo)} />
         <Placeholder hidden={tab !== "copilot"} eyebrow="ASSISTANT" title="Co-Pilot" icon="chat" text="Co-Pilot chat isn't in the mobile app yet. Use the desktop for now." />
         {stack.map((entry, i) => (
           <NoteScreen
