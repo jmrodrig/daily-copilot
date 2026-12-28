@@ -46,3 +46,6 @@ desktop/public/screenshots
 # Generated Vite PWA dev build & Playwright test run output
 desktop/dev-dist/
 desktop/test-results/
+mobile/dev-dist/
+mobile/test-results/
+mobile/playwright-report/

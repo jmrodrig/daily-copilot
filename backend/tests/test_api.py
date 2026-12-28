@@ -729,10 +729,57 @@ def test_list_notes_with_titles(client, notes_dir):
     (notes_dir / ".trash" / "old.md").write_text("old", encoding="utf-8")
 
     assert client.get("/api/notes").json() == [
-        {"path": "C7801/Meetings/review.md", "title": "Design review"},
-        {"path": "C7801/plan.md", "title": "Build plan"},
-        {"path": "Inbox/empty.md", "title": "empty"},
+        {"path": "C7801/Meetings/review.md", "title": "Design review", "state": "published"},
+        {"path": "C7801/plan.md", "title": "Build plan", "state": "published"},
+        {"path": "Inbox/empty.md", "title": "empty", "state": "published"},
     ]
+
+
+def test_recent_notes_report_state(client, notes_dir):
+    """`GET /api/notes/recent` exposes each note's `state`; a note without one is published (phase-22)."""
+    (notes_dir / "draft.md").write_text("---\ntitle: Draft\nstate: Draft \n---\nBody\n", encoding="utf-8")
+    (notes_dir / "pub.md").write_text("---\ntitle: Pub\nstate: published\n---\nBody\n", encoding="utf-8")
+    (notes_dir / "legacy.md").write_text("# Legacy\n", encoding="utf-8")
+    (notes_dir / "odd.md").write_text("---\nstate: archived\n---\nBody\n", encoding="utf-8")
+
+    states = {n["path"]: n["state"] for n in client.get("/api/notes/recent").json()}
+    assert states == {"draft.md": "draft", "pub.md": "published", "legacy.md": "published", "odd.md": "published"}
+
+
+def test_list_notes_unreadable_front_matter_defaults_to_published(client, notes_dir):
+    (notes_dir / "broken.md").write_text("---\nstate: [draft\n---\nBody\n", encoding="utf-8")
+    assert client.get("/api/notes").json() == [{"path": "broken.md", "title": "broken", "state": "published"}]
+
+
+@pytest.mark.parametrize(
+    "origin",
+    ["https://localhost", "capacitor://localhost", "https://designer.tailf76a98.ts.net", "http://localhost:5174"],
+)
+def test_cors_allows_local_tailscale_and_capacitor_origins(client, origin):
+    simple = client.get("/health", headers={"Origin": origin})
+    assert simple.headers.get("access-control-allow-origin") == origin
+    assert "access-control-allow-credentials" not in simple.headers
+
+    preflight = client.options(
+        "/api/notes/file",
+        headers={"Origin": origin, "Access-Control-Request-Method": "PUT", "Access-Control-Request-Headers": "content-type"},
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == origin
+
+
+@pytest.mark.parametrize("origin", ["https://evil.example", "http://localhost:3000", "null"])
+def test_cors_rejects_other_origins(client, origin):
+    simple = client.get("/health", headers={"Origin": origin})
+    assert "access-control-allow-origin" not in simple.headers
+
+    preflight = client.options("/api/notes/file", headers={"Origin": origin, "Access-Control-Request-Method": "PUT"})
+    assert preflight.status_code == 400
+    assert "access-control-allow-origin" not in preflight.headers
+
+
+def test_cors_allowlist_never_wildcards():
+    assert "*" not in main.CORS_ALLOWED_ORIGINS
 
 
 def test_recent_notes_newest_first_with_tags(client, notes_dir):

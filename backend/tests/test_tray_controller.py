@@ -72,7 +72,24 @@ def test_is_port_open_when_free(free_port):
     ],
 )
 def test_compute_status(backend_up, desktop_up, busy, expected):
-    assert tray.compute_status(backend_up, desktop_up, busy) == expected
+    assert tray.compute_status(backend_up, desktop_up, busy=busy) == expected
+
+
+@pytest.mark.parametrize(
+    ("flags", "busy", "expected"),
+    [
+        ((True, True, True), False, tray.ONLINE),
+        ((True, True, False), False, tray.PARTIAL),
+        ((False, False, True), False, tray.PARTIAL),
+        ((False, False, False), False, tray.STOPPED),
+        ((True, True, True), True, tray.PARTIAL),
+        ((False, False, False), True, tray.PARTIAL),
+        ((), False, tray.STOPPED),
+    ],
+)
+def test_compute_status_with_three_servers(flags, busy, expected):
+    """backend :8000, desktop :5173 and mobile :5174 (phase-22): online only when all three listen."""
+    assert tray.compute_status(*flags, busy=busy) == expected
 
 
 def test_status_title():
@@ -126,6 +143,19 @@ def test_controller_status_transitions(no_waiting):
     assert (backend.started, len(backend.stopped)) == (2, 2)
     assert controller.status() == tray.ONLINE
     assert not controller.busy
+
+
+def test_controller_status_counts_every_server(no_waiting):
+    backend, desktop, mobile = FakeServer(up=True), FakeServer(up=True), FakeServer()
+    controller = tray.ServerController([backend, desktop, mobile])
+    assert controller.status() == tray.PARTIAL
+
+    assert controller.start()
+    assert mobile.started == 1
+    assert controller.status() == tray.ONLINE
+
+    assert controller.stop()
+    assert controller.status() == tray.STOPPED
 
 
 def test_controller_is_busy_during_an_operation(no_waiting):
@@ -223,11 +253,48 @@ def test_parse_listening_pids():
 
 
 def test_desktop_server_binds_all_interfaces():
-    """Vite must bind IPv4 (`--host 0.0.0.0`) for Tailscale Serve."""
-    backend, desktop = tray.default_servers()
+    """Vite must bind IPv4 (`--host 0.0.0.0`) for Tailscale Serve, for the desktop and the mobile PWA."""
+    backend, desktop, mobile = tray.default_servers()
     assert desktop.port == 5173 and desktop.command[-2:] == ["--host", "0.0.0.0"]
+    assert mobile.port == 5174 and mobile.command[-2:] == ["--host", "0.0.0.0"]
     assert backend.port == 8000 and backend.command[1:] == ["-m", "uvicorn", "main:app", "--reload", "--port", "8000"]
     assert backend.cwd == tray.BACKEND_DIR and desktop.cwd == tray.DESKTOP_DIR
+    assert mobile.cwd == tray.MOBILE_DIR == tray.REPO_ROOT / "mobile"
+    assert mobile.log_path == tray.LOG_DIR / "mobile.log"
+    assert tray.MOBILE_TAILSCALE_URL == "https://designer.tailf76a98.ts.net/m/"
+
+
+def _tray_menu(monkeypatch, servers):
+    """The tray menu built for `servers`, without creating a real tray icon."""
+    pystray = pytest.importorskip("pystray")
+    opened = {"logs": [], "urls": []}
+    monkeypatch.setattr(tray, "open_log", opened["logs"].append)
+    monkeypatch.setattr(tray.webbrowser, "open", opened["urls"].append)
+    app = object.__new__(tray.TrayApp)
+    app.pystray = pystray
+    app.controller = tray.ServerController(servers)
+    app.status = tray.ONLINE
+    items = {item.text: item for item in app._menu().items if isinstance(item.text, str)}
+    return items, opened
+
+
+def test_tray_menu_opens_mobile_pwa_and_logs(monkeypatch, tmp_path):
+    servers = [FakeServer() for _ in range(3)]
+    for name, server in zip(("backend", "desktop", "mobile"), servers):
+        server.log_path = tmp_path / f"{name}.log"
+    items, opened = _tray_menu(monkeypatch, servers)
+
+    items["Open Mobile PWA (Tailscale /m/)"](None)
+    assert opened["urls"] == ["https://designer.tailf76a98.ts.net/m/"]
+    for label in ("View Backend Logs", "View Desktop Logs", "View Mobile Logs"):
+        items[label](None)
+    assert opened["logs"] == [tmp_path / "backend.log", tmp_path / "desktop.log", tmp_path / "mobile.log"]
+
+
+def test_tray_menu_with_two_servers_omits_mobile_logs(monkeypatch):
+    items, _ = _tray_menu(monkeypatch, [FakeServer(), FakeServer()])
+    assert "View Backend Logs" in items and "View Desktop Logs" in items
+    assert "View Mobile Logs" not in items
 
 
 class FakeProcess:

@@ -611,11 +611,25 @@ class SavedPrompt(SavedPromptIn):
     created_at: datetime | None = None
 
 
+class NoteState(str, Enum):
+    """A note's `state` front-matter: drafts are edited in the desktop app, published notes are read-only there.
+
+    A note without `state` is published (notes written before Phase 9.3); new notes start as drafts.
+    """
+
+    DRAFT = "draft"
+    PUBLISHED = "published"
+
+
 class NoteSummary(BaseModel):
     """One entry in the desktop page tree (`GET /api/notes`)."""
 
     path: str = Field(description="Path relative to the notes directory")
     title: str
+    state: NoteState = Field(
+        default=NoteState.PUBLISHED,
+        description="The note's front-matter `state`; published when missing or unreadable",
+    )
 
 
 class NoteRecent(NoteSummary):
@@ -655,16 +669,6 @@ class NoteVersionDetail(BaseModel):
     path: str = Field(description="The note's path when this version was saved")
     frontmatter: dict[str, Any] = Field(default_factory=dict)
     content: str
-
-
-class NoteState(str, Enum):
-    """A note's `state` front-matter: drafts are edited in the desktop app, published notes are read-only there.
-
-    A note without `state` is published (notes written before Phase 9.3); new notes start as drafts.
-    """
-
-    DRAFT = "draft"
-    PUBLISHED = "published"
 
 
 class NoteUpdate(BaseModel):
