@@ -106,11 +106,11 @@ body {
   }
 }
 
-/* Scrollbars: an 8px track, its thumb in the theme's muted text colour, brighter on hover. (The standard
+/* Scrollbars: a 10px track (wide enough to grab beside the window's own resize edge), its thumb in the theme's muted text colour, brighter on hover. (The standard
    `scrollbar-width`/`scrollbar-color` would override these in Chromium, and draw a thin, low-contrast bar.) */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
