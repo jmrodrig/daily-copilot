@@ -39,3 +39,6 @@ backend/models/*.onnx
 
 # Compiled Vault bridge (backend/vault_bridge/build.py)
 backend/vault_bridge/bin/
+
+# Static screenshot junction for browser links (points to desktop/screenshots/)
+desktop/public/screenshots
