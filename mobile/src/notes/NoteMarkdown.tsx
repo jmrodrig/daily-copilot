@@ -13,6 +13,7 @@ import { BARE_SERVER_PATH, decodeServerPath, isServerPath, trimPath } from "../l
 import { apiUrl } from "../lib/platform";
 import { isHttpUrl, notePathFromHref, refKind, taskIdFromHref } from "../lib/refs";
 import { liftCellColors, NOTE_HTML_SCHEMA } from "./mobileNoteFormatting";
+import { MobileListenWidget, parseListen } from "./MobileListenWidget";
 import { PillContent } from "./RefPill";
 import { useLongPress } from "./useLongPress";
 
@@ -194,6 +195,10 @@ function makeComponents(h: NoteMarkdownHandlers): Components {
       const classes = code?.type === "element" && code.tagName === "code" ? code.properties.className : null;
       if (code?.type === "element" && Array.isArray(classes)) {
         const lang = String(classes.find((c) => String(c).startsWith("language-")) ?? "").slice(9);
+        if (lang === "listen") {
+          const text = code.children.map((c) => (c.type === "text" ? c.value : "")).join("").trim();
+          return <MobileListenWidget data={parseListen(text)} published />;
+        }
         if (isDesktopBlock(lang)) {
           const text = code.children.map((c) => (c.type === "text" ? c.value : "")).join("").trim();
           return <DesktopCard kind={lang} data={text} />;

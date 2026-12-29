@@ -68,6 +68,8 @@ class Space(Versioned, Base):
     rag_folders: Mapped[list[str] | None] = mapped_column(JSON, default=list)
     # MCP server integrations of the space (`schemas.SpaceMcpSettings`, e.g. `inventor_vault`). None: all defaults.
     mcp_settings: Mapped[dict | None] = mapped_column(JSON, default=None)
+    # Where new quick notes / meeting minutes go (`schemas.SpaceDefaultFolders`). None: the built-in defaults.
+    default_folders: Mapped[dict | None] = mapped_column(JSON, default=None)
     created_at: Mapped[dt.datetime] = mapped_column(server_default=func.now())
 
     def __repr__(self) -> str:

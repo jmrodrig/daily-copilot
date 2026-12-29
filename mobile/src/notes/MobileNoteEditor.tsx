@@ -11,6 +11,7 @@ import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState,
 import { Close } from "../components/icons";
 import { getJson, isNetworkError, sendJson, ApiError } from "../lib/api";
 import { useConnection } from "../lib/connection";
+import { useVoiceActions } from "../lib/voiceContext";
 import { isServerPath } from "../lib/localPaths";
 import type { NoteFile } from "../lib/types";
 import type { TaskItem as TaskRecord } from "../lib/types";
@@ -29,16 +30,18 @@ import {
   ColoredTableHeader,
   ColoredTextStyle,
   DesktopBlockGuard,
-  DesktopBlocks,
+  NoteBlocks,
   InlineMath,
   NoteLink,
   ReferencePill,
   SizedImage,
 } from "./mobileNoteFormatting";
 import NoteReferences from "./NoteReferences";
+import { ListenNoteContext, type ListenNoteContextValue } from "./MobileListenWidget";
+import { fileStem } from "./NewNoteSheet";
 import { UploadChip } from "./uploads";
 
-export type SaveState = "saved" | "dirty" | "saving" | "failed" | "offline";
+export type SaveState = "saved" | "dirty" | "saving" | "failed" | "offline" | "empty";
 
 export type EditorHandle = {
   /** Saves anything unsaved; resolves once it has (or failed). */
@@ -61,8 +64,13 @@ type Props = {
   onOpenTask: (id: number) => void;
   onOpenNote: (path: string) => void;
   onOpenChat: (threadId: string) => void;
-  onNewChat: (notePath: string) => void;
+  onNewChat: (notePath: string, prompt?: string) => void;
+  /** A Quick note starts without a file: where it will be created (read when its first content arrives). */
+  getFolder?: () => string;
 };
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const quickStamp = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}`;
 
 /**
  * The draft editor. Saving is automatic: two seconds after the last real change (`transaction.docChanged`, a title edit
@@ -70,8 +78,16 @@ type Props = {
  * Desktop widgets show as locked cards that can't be removed or changed; tables keep their shape; nothing else is
  * rewritten, so a note edited here reads the same on the desktop.
  */
-const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEditor({ spaceId, note, title: initialTitle, focusBody, onPath, onSaveState, onOpenTask, onOpenNote, onOpenChat, onNewChat }, ref) {
+const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEditor({ spaceId, note, title: initialTitle, focusBody, onPath, onSaveState, onOpenTask, onOpenNote, onOpenChat, onNewChat, getFolder }, ref) {
   const pathRef = useRef(note.path);
+  const [notePath, setNotePath] = useState(note.path);
+  const voice = useVoiceActions();
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+  // Held in a ref: a parent that passes a new function on every render must not make `flush` a new function (a changed
+  // `flush` re-runs the "back online" effect, which saves early).
+  const onPathRef = useRef(onPath);
+  onPathRef.current = onPath;
   const [titleText, setTitleText] = useState(initialTitle);
   const [tags, setTags] = useState<string[]>(() => (Array.isArray(note.frontmatter.tags) ? (note.frontmatter.tags as unknown[]).map(String) : []));
   const [conflict, setConflict] = useState<string | null>(null);
@@ -110,6 +126,44 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
 
   const anyDirty = () => dirty.current.body || dirty.current.title || dirty.current.tags;
 
+  const isEmpty = () => !latest.current.title.trim() && !latest.current.content.trim() && latest.current.tags.length === 0;
+
+  /** A Quick note's first save: the file is created now (never before there is something to keep), once. */
+  const create = async () => {
+    if (isEmpty()) {
+      dirty.current = { body: false, title: false, tags: false };
+      report("empty");
+      return;
+    }
+    const sent = { ...dirty.current };
+    dirty.current = { body: false, title: false, tags: false };
+    const title = latest.current.title.trim();
+    const stem = fileStem(title) || `Quick note ${quickStamp()}`;
+    const folder = getFolder?.() ?? "";
+    report("saving");
+    try {
+      const res = await sendJson<NoteFile>("POST", "/api/notes", {
+        space_id: spaceId,
+        path: folder ? `${folder}/${stem}` : stem,
+        ...(title && { title }),
+        content: latest.current.content,
+        ...(latest.current.tags.length > 0 && { tags: latest.current.tags }),
+        unique: true,
+      });
+      pathRef.current = res.path;
+      if (mounted.current) {
+        setNotePath(res.path);
+        onPathRef.current(res.path);
+        setTaskKey((k) => k + 1);
+      }
+      report(anyDirty() ? "dirty" : "saved");
+    } catch (err) {
+      dirty.current = { body: dirty.current.body || sent.body, title: dirty.current.title || sent.title, tags: dirty.current.tags || sent.tags };
+      report(isNetworkError(err) ? "offline" : "failed");
+      if (isNetworkError(err)) timer.current = setTimeout(() => void flushRef.current(), RETRY_MS);
+    }
+  };
+
   const flush = useCallback(async (): Promise<void> => {
     clearTimeout(timer.current);
     if (inflight.current) {
@@ -117,6 +171,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
       if (!anyDirty()) return;
     }
     const send = async () => {
+      if (pathRef.current === "") return create();
       // A title that already failed with a 409 isn't resent until it changes again (the body still is).
       const wantTitle = dirty.current.title && latest.current.title.trim() !== "" && latest.current.title.trim() !== conflictRef.current;
       const sending = { body: dirty.current.body, title: wantTitle, tags: dirty.current.tags };
@@ -137,8 +192,12 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
           ...(sending.tags && { tags: latest.current.tags }),
         });
         if (res.path !== pathRef.current) {
+          voiceRef.current.retargetNote(pathRef.current, res.path);
           pathRef.current = res.path;
-          if (mounted.current) onPath(res.path);
+          if (mounted.current) {
+            setNotePath(res.path);
+            onPathRef.current(res.path);
+          }
         }
         if (mounted.current) setTaskKey((k) => k + 1);
         report(anyDirty() ? "dirty" : "saved");
@@ -169,10 +228,14 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
     // Edits made while it saved.
     if (anyDirty() && saveStateRef.current !== "failed" && saveStateRef.current !== "offline") schedule();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spaceId, onPath, report]);
+  }, [spaceId, report]);
 
   const schedule = useCallback(() => {
     clearTimeout(timer.current);
+    if (pathRef.current === "" && isEmpty()) {
+      report("empty");
+      return;
+    }
     report("dirty");
     timer.current = setTimeout(() => void flush(), DEBOUNCE_MS);
   }, [flush, report]);
@@ -199,7 +262,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
       ColoredTableCell,
       ColoredTableHeader,
       SizedImage.configure({ inline: true, allowBase64: false }),
-      ...DesktopBlocks,
+      ...NoteBlocks,
       DesktopBlockGuard,
       InlineMath,
       BlockMath,
@@ -239,6 +302,8 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
       editor.view.dom.setAttribute("data-empty", String(editor.isEmpty));
       if (!transaction.docChanged && !appendedTransactions.some((tr) => tr.docChanged)) return;
       latest.current.content = editor.getMarkdown();
+      // A recording's own update of its widget is already on disk (the backend wrote it): not an edit to save.
+      if (transaction.getMeta("skipAutoSave")) return;
       dirty.current.body = true;
       schedule();
     },
@@ -279,6 +344,38 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
     };
   }, []);
 
+  // A recording of this note finished: its widget shows the result, and the note may have been renamed after its topic.
+  useEffect(
+    () =>
+      voiceRef.current.onResult((widgetId, result, session) => {
+        if (session.notePath !== pathRef.current) return;
+        const { note_path, note_title, note_updated: _updated, ...block } = result;
+        const ed = editorRef.current;
+        if (ed && !ed.isDestroyed) {
+          ed.state.doc.descendants((node, pos) => {
+            if (node.type.name !== "listen") return true;
+            try {
+              if ((JSON.parse(String(node.attrs.data)) as { id?: string }).id === widgetId) {
+                ed.view.dispatch(ed.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, data: JSON.stringify(block) }).setMeta("listenUpdate", true).setMeta("skipAutoSave", true));
+              }
+            } catch {
+              // not a readable payload
+            }
+            return false;
+          });
+        }
+        if (note_path && note_path !== pathRef.current) {
+          pathRef.current = note_path;
+          setNotePath(note_path);
+        }
+        if (note_title && !dirty.current.title) {
+          setTitleText(note_title);
+          latest.current.title = note_title;
+        }
+      }),
+    [],
+  );
+
   // Back online: send what was held.
   useEffect(() => {
     if (connection === "connected" && anyDirty()) void flush();
@@ -298,6 +395,9 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
     setTitleText(value);
     latest.current.title = value;
     dirty.current.title = true;
+    // A title the user typed is never replaced by the meeting's topic.
+    const s = voiceRef.current.getSession();
+    if (s && s.notePath === pathRef.current) voiceRef.current.markTitleEdited(s.widgetId);
     if (conflictRef.current && value.trim() !== conflictRef.current) setConflict(null);
     schedule();
   };
@@ -362,7 +462,19 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
       .run();
   };
 
+  const listenCtx = useMemo<ListenNoteContextValue>(
+    () => ({
+      notePath,
+      spaceId,
+      flush: () => flushRef.current(),
+      onPromptChat: (path, prompt) => void flushRef.current().then(() => onNewChat(pathRef.current || path, prompt)),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [notePath, spaceId],
+  );
+
   return (
+    <ListenNoteContext.Provider value={listenCtx}>
     <RefPillActionsContext.Provider value={{ onOpenTask }}>
     <div className="flex min-h-0 flex-1 flex-col">
       <div ref={scroller} className="scroll-y min-h-0 flex-1 px-4 pb-6 pt-3" data-testid="editor-scroll">
@@ -452,8 +564,8 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
           </div>
         )}
 
-        <div className="mt-3">
-          <NoteReferences notePath={pathRef.current} onOpenTask={onOpenTask} onOpenNote={(p) => void flush().then(() => onOpenNote(p))} onOpenChat={(id) => void flush().then(() => onOpenChat(id))} onNewChat={(p) => void flush().then(() => onNewChat(p))} refreshKey={taskKey + savedCount} />
+        <div className="mt-3" hidden={!notePath}>
+          {notePath && <NoteReferences notePath={notePath} onOpenTask={onOpenTask} onOpenNote={(p) => void flush().then(() => onOpenNote(p))} onOpenChat={(id) => void flush().then(() => onOpenChat(id))} onNewChat={(p) => void flush().then(() => onNewChat(p))} refreshKey={taskKey + savedCount} />}
         </div>
 
         <div className="relative mt-4">
@@ -465,6 +577,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
       {creating && <NoteTaskCreate notePath={pathRef.current} initialTitle={creating.title} onCreated={taskCreated} onClose={() => setCreating(null)} />}
     </div>
     </RefPillActionsContext.Provider>
+    </ListenNoteContext.Provider>
   );
 });
 

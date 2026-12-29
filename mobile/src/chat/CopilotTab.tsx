@@ -59,7 +59,7 @@ import ProposedEditCard from "./ProposedEditCard";
 import SlashPromptMenu from "./SlashPromptMenu";
 
 /** What App asks of the chat: open a conversation (from a note's References), or start a new one linked to a note. */
-export type ChatCommand = ({ kind: "open"; threadId: string } | { kind: "new"; notePath: string }) & { n: number };
+export type ChatCommand = ({ kind: "open"; threadId: string } | { kind: "new"; notePath: string; prompt?: string }) & { n: number };
 
 type History = { threads: ChatThread[]; activeId: string | null };
 type Pending = { id: string; file: File; progress: number; status: "uploading" | "done" | "failed"; attachment?: ChatAttachment; error?: string; abort: AbortController; preview?: string };
@@ -336,6 +336,8 @@ export default function CopilotTab({
   // ---- Sending ---------------------------------------------------------------------------------------------------------
   const [sending, setSending] = useState<string | null>(null);
   const sendingRef = useRef<string | null>(null);
+  // A question to send as soon as the new conversation (linked note, context, text) has been put in place.
+  const [autoSend, setAutoSend] = useState<string | null>(null);
   const [live, setLive] = useState<LiveProgress | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -485,6 +487,13 @@ export default function CopilotTab({
     }
   };
 
+  useEffect(() => {
+    if (autoSend === null || input !== autoSend || sendingRef.current) return;
+    setAutoSend(null);
+    void sendTurn(autoSend, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoSend, input]);
+
   const stop = () => abortRef.current?.abort();
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -553,7 +562,14 @@ export default function CopilotTab({
         setError("Couldn't load your conversations. Check the connection and try again.");
         return;
       }
-      if (command.kind === "new") newChat([normalizeLinkedPath(command.notePath)], command.notePath);
+      if (command.kind === "new") {
+        newChat([normalizeLinkedPath(command.notePath)], command.notePath);
+        // A shortcut from a note's widget (Summarize, Action items…) asks its question straight away.
+        if (command.prompt) {
+          setInput(command.prompt);
+          setAutoSend(command.prompt);
+        }
+      }
       else {
         if (!historyRef.current.threads.some((t) => t.id === command.threadId)) await pull();
         openThread(command.threadId);

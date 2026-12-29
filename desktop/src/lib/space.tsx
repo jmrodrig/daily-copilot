@@ -40,9 +40,13 @@ export type SpaceMcpSettings = {
 
 // GET /api/spaces (see Space in backend/schemas.py). `status_colors` holds the statuses whose colour the space changed
 // (see DEFAULT_STATUS_COLORS for the rest); `rag_folders` the local folders the Co-pilot searches for the space's data.
+/** The folders (relative to content/, "" for the top level) new Quick notes and meeting minutes go to when made in the companion. */
+export type SpaceDefaultFolders = { quick_notes: string; meeting_notes: string };
+
 export type Space = {
   id: number;
   name: string;
+  default_folders?: SpaceDefaultFolders;
   status_flow: StatusFlow | null;
   custom_fields_schema: CustomFieldDef[];
   status_colors: Record<string, string>;
@@ -58,6 +62,7 @@ export type SpaceUpdate = Partial<Pick<Space, "name" | "status_flow" | "custom_f
   renamed_options?: Record<string, Record<string, string>>;
   status_colors?: Record<string, string>;
   rag_folders?: string[];
+  default_folders?: SpaceDefaultFolders;
   /** Replaces the space's MCP settings as a whole, so send every connector's settings. */
   mcp_settings?: SpaceMcpSettings;
 };

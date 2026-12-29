@@ -203,7 +203,8 @@ test.describe("action sheets", () => {
 test.describe("new note", () => {
   test("sheet, folder picker, template list, sticky CTA with the keyboard up, create", async ({ page }) => {
     const { mock } = await boot(page);
-    await page.getByRole("button", { name: "New note" }).click();
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("menuitem", { name: "New note" }).click();
     const sheet = page.getByRole("dialog", { name: "New note" });
     const title = sheet.getByLabel("Title");
     await expect(title).toBeFocused();
@@ -243,7 +244,8 @@ test.describe("new note", () => {
 
   test("a title already in use is reported without losing the sheet", async ({ page }) => {
     await boot(page);
-    await page.getByRole("button", { name: "New note" }).click();
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("menuitem", { name: "New note" }).click();
     await page.getByLabel("Title").fill("Weekly sync");
     // Pick the Meetings folder where "Weekly sync" exists.
     await page.getByRole("button", { name: /C7801\/Notes-in/ }).click();
@@ -313,10 +315,12 @@ test.describe("viewer", () => {
     expect(localFileCalls(mock)).toEqual([]);
     expect(page.url()).toContain("/m/");
 
-    // Desktop widgets: five neutral cards with a lock and the same caption.
+    // Desktop widgets: four neutral cards with a lock and the same caption; the listen block is interactive now.
     const cards = page.locator(".desktop-card");
-    await expect(cards).toHaveCount(5);
-    for (const kind of ["whiteboard", "spreadsheet", "pdf", "listen", "illustration"]) {
+    await expect(cards).toHaveCount(4);
+    await expect(page.getByTestId("listen-widget")).toBeVisible();
+    await expect(page.locator('.desktop-card[data-desktop-block="listen"]')).toHaveCount(0);
+    for (const kind of ["whiteboard", "spreadsheet", "pdf", "illustration"]) {
       const card = page.locator(`.desktop-card[data-desktop-block="${kind}"]`);
       await expect(card).toContainText(kind.toUpperCase());
       await expect(card).toContainText("Edit on desktop");
@@ -439,7 +443,7 @@ test.describe("editor", () => {
   test("editing one paragraph keeps every desktop widget byte for byte, and Backspace beside one removes nothing", async ({ page }) => {
     const { mock, errors } = await boot(page);
     await editRudder(page);
-    await expect(page.locator(".desktop-card")).toHaveCount(5);
+    await expect(page.locator(".desktop-card")).toHaveCount(4);
     await page.locator(".desktop-card").first().scrollIntoViewIfNeeded();
     await shot(page, "11a-editor-desktop-cards");
 
@@ -448,12 +452,13 @@ test.describe("editor", () => {
     await last.click();
     await page.keyboard.press("Home");
     for (let i = 0; i < 3; i++) await page.keyboard.press("Backspace");
-    await expect(page.locator(".desktop-card")).toHaveCount(5);
+    await expect(page.locator(".desktop-card")).toHaveCount(4);
     // Select a card and try to delete it.
     await page.locator('.desktop-card[data-desktop-block="pdf"]').click();
     await page.keyboard.press("Backspace");
     await page.keyboard.press("Delete");
-    await expect(page.locator(".desktop-card")).toHaveCount(5);
+    await expect(page.locator(".desktop-card")).toHaveCount(4);
+    await expect(page.getByTestId("listen-widget")).toHaveCount(1);
 
     // Edit one paragraph.
     const first = page.locator(".ProseMirror > p").first();

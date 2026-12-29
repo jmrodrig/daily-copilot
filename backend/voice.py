@@ -1187,3 +1187,102 @@ def completed_block(widget_id: str, source: str, result: dict[str, Any]) -> dict
         "recorded_at": datetime.datetime.now().replace(microsecond=0).isoformat(),
         **result,
     }
+
+
+# --- Meeting titles -----------------------------------------------------------------------------------------------
+# A meeting note made with "auto-title" is renamed after its topic once its recording is transcribed.
+
+MEETING_TITLE_MIN_CHARS = 15
+MEETING_TITLE_MIN_WORDS = 3
+MEETING_TITLE_EXCERPT_CHARS = 4000
+MEETING_TITLE_MAX_CHARS = 80
+MEETING_TITLE_GEMINI_TIMEOUT = 15
+MEETING_TITLE_CLAUDE_TIMEOUT = 20
+MEETING_TITLE_PROMPT = (
+    "Below is the transcript of a meeting. Reply with a concise title of 3 to 7 words describing its main topic. "
+    "Plain text only: no quotes, no trailing punctuation, no markdown, nothing else.\n\n"
+    "Transcript:\n{transcript}\n"
+)
+
+
+def transcript_long_enough(transcript: str | None) -> bool:
+    """Whether a transcript says enough (at least 3 words, 15 characters) to name its meeting after."""
+    text = re.sub(r"\s+", " ", transcript or "").strip()
+    return len(text) >= MEETING_TITLE_MIN_CHARS and len(text.split()) >= MEETING_TITLE_MIN_WORDS
+
+
+def clean_meeting_title(reply: str | None) -> str | None:
+    """A model's reply as a title: its first non-blank line without quotes, markdown or trailing punctuation, at most
+    80 characters; None when less than 3 characters are left."""
+    line = next((line.strip() for line in (reply or "").splitlines() if line.strip()), "")
+    previous = None
+    while line != previous:
+        previous = line
+        line = line.strip().strip("\"'`“”‘’").lstrip("#*:- ").rstrip("*.,;: ")
+        line = re.sub(r"^title\s*:\s*", "", line, flags=re.IGNORECASE)
+    line = re.sub(r"\s+", " ", line).strip()
+    line = line[:MEETING_TITLE_MAX_CHARS].rstrip(" .,;:")
+    return line if len(line) >= 3 else None
+
+
+def _fast_gemini_model(models: dict[str, str]) -> str | None:
+    """The quickest of the Gemini API models: a `hydrogen` or `flash` one, else the first."""
+    values = list(models.values())
+    for hint in ("hydrogen", "flash"):
+        for model in values:
+            if hint in model.lower():
+                return model
+    return values[0] if values else None
+
+
+def generate_meeting_title(transcript: str, settings: Any = None) -> str | None:
+    """A 3-7 word title for the meeting `transcript` is about, from the Gemini API (when its key is set) or else the
+    Claude CLI; None if the transcript is too short, neither is available, or the model fails. Never raises."""
+    if not transcript_long_enough(transcript):
+        return None
+    try:
+        settings = settings or get_settings()
+        prompt = MEETING_TITLE_PROMPT.format(transcript=transcript.strip()[:MEETING_TITLE_EXCERPT_CHARS])
+        if settings.gemini_api_key is not None:
+            import agent  # noqa: PLC0415 - heavy, and imported lazily so voice stays light
+            import litellm  # noqa: PLC0415
+            import model_catalog  # noqa: PLC0415
+
+            model = _fast_gemini_model(model_catalog.active_gemini_api_models(agent.GEMINI_API_MODELS, settings))
+            if model is None:
+                return None
+            response = litellm.completion(
+                model=model,
+                api_key=settings.gemini_api_key.get_secret_value(),
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=40,
+                temperature=0.2,
+                timeout=MEETING_TITLE_GEMINI_TIMEOUT,
+            )
+            return clean_meeting_title(response.choices[0].message.content)
+        import shutil  # noqa: PLC0415
+        import subprocess  # noqa: PLC0415
+
+        claude_bin = shutil.which("claude")
+        if not claude_bin:
+            return None
+        import agent  # noqa: PLC0415
+
+        # The prompt goes on stdin: a `claude.cmd` shim on Windows mangles long or multi-line arguments.
+        completed = subprocess.run(
+            [claude_bin, "-p", "--model", "haiku", "--output-format", "text", "--no-session-persistence", "--tools", ""],
+            input=prompt,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=agent._claude_env(),
+            timeout=MEETING_TITLE_CLAUDE_TIMEOUT,
+        )
+        if completed.returncode != 0:
+            logger.warning("The Claude CLI could not title a meeting (exit code %s)", completed.returncode)
+            return None
+        return clean_meeting_title(completed.stdout)
+    except Exception as exc:  # noqa: BLE001 - best effort: a provider error, a timeout, a missing CLI...
+        logger.warning("Could not title a meeting: %s", type(exc).__name__)
+        return None

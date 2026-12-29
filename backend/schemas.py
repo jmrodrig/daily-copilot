@@ -1092,6 +1092,64 @@ def clean_custom_fields_schema(value: Any) -> list[CustomFieldDef]:
     return fields
 
 
+DEFAULT_QUICK_NOTE_FOLDER = "Inbox"
+DEFAULT_MEETING_NOTES_FOLDER = "Meetings"
+
+_ILLEGAL_FOLDER_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
+
+
+def _clean_default_folder(value: Any) -> Any:
+    """A default note folder relative to content/: `/` separators, no outer slashes; `""` is content/ itself.
+
+    Rejects `..`, `.` and hidden (`.`-prefixed) segments and characters Windows cannot hold in a path.
+    """
+    if value is None or not isinstance(value, str):
+        return value
+    value = value.replace("\\", "/").strip().strip("/")
+    if not value:
+        return ""
+    if _ILLEGAL_FOLDER_CHARS.search(value):
+        raise ValueError('a folder cannot contain < > : " | ? * or control characters')
+    segments = [segment.strip() for segment in value.split("/")]
+    if any(not segment for segment in segments):
+        raise ValueError("a folder cannot have empty segments")
+    if any(segment.startswith(".") for segment in segments):
+        raise ValueError("a folder cannot contain '.', '..' or hidden (dot) segments")
+    return "/".join(segments)
+
+
+class SpaceDefaultFolders(BaseModel):
+    """Where a space's new quick notes and meeting minutes go, relative to content/ (`""` = content/ itself).
+
+    Folders that do not exist yet are made on the first note written into them.
+    """
+
+    quick_notes: str = Field(default=DEFAULT_QUICK_NOTE_FOLDER, max_length=200)
+    meeting_notes: str = Field(default=DEFAULT_MEETING_NOTES_FOLDER, max_length=200)
+
+    @field_validator("quick_notes", "meeting_notes", mode="before")
+    @classmethod
+    def _clean(cls, value: Any, info: Any) -> Any:
+        if value is None:
+            return cls.model_fields[info.field_name].default
+        return _clean_default_folder(value)
+
+
+def clean_default_folders(value: Any) -> SpaceDefaultFolders:
+    """A space's stored `default_folders` as `SpaceDefaultFolders`; anything missing or invalid means the defaults."""
+    if isinstance(value, SpaceDefaultFolders):
+        return value
+    if not isinstance(value, dict):
+        return SpaceDefaultFolders()
+    folders = {}
+    for key in ("quick_notes", "meeting_notes"):
+        try:
+            folders[key] = SpaceDefaultFolders.model_validate({key: value.get(key)}).model_dump()[key]
+        except ValueError:
+            continue
+    return SpaceDefaultFolders(**folders)
+
+
 class SpaceUpdate(BaseModel):
     """`PUT /api/spaces/{id}`: rename a space and/or set its task preferences. Unsent fields are kept."""
 
@@ -1122,6 +1180,9 @@ class SpaceUpdate(BaseModel):
     )
     mcp_settings: SpaceMcpSettings | None = Field(
         default=None, description="Replaces the space's MCP server settings (e.g. the Autodesk Inventor & Vault link)"
+    )
+    default_folders: SpaceDefaultFolders | None = Field(
+        default=None, description="Replaces the folders new quick notes and meeting minutes go into"
     )
 
     @field_validator("name")
@@ -1176,12 +1237,20 @@ class Space(SpaceIn):
     status_colors: dict[Status, str] = Field(default_factory=dict, description="See `SpaceUpdate.status_colors`")
     rag_folders: list[str] = Field(default_factory=list, description="See `SpaceUpdate.rag_folders`")
     mcp_settings: SpaceMcpSettings = Field(default_factory=SpaceMcpSettings, description="See `SpaceUpdate.mcp_settings`")
+    default_folders: SpaceDefaultFolders = Field(
+        default_factory=SpaceDefaultFolders, description="See `SpaceUpdate.default_folders`"
+    )
     created_at: datetime | None = None
 
     @field_validator("mcp_settings", mode="before")
     @classmethod
     def _clean_mcp(cls, value: Any) -> SpaceMcpSettings:
         return clean_mcp_settings(value)
+
+    @field_validator("default_folders", mode="before")
+    @classmethod
+    def _clean_default_folders(cls, value: Any) -> SpaceDefaultFolders:
+        return clean_default_folders(value)
 
     @field_validator("status_flow", mode="before")
     @classmethod
@@ -1266,6 +1335,21 @@ class NoteCreate(BaseModel):
         description="`whiteboard` for a whiteboard page: `type: whiteboard` front-matter and an empty board's JSON as its "
         "body (see WhiteboardView.tsx); a template is ignored",
     )
+    content: str | None = Field(
+        default=None,
+        max_length=200_000,
+        description="The note's body when it has neither a template nor a type (e.g. a quick note written offline)",
+    )
+    tags: list[str] | None = Field(default=None, description="Tags for its front-matter")
+    unique: bool = Field(
+        default=False,
+        description="When the path is taken, save as `<name>_2`, `<name>_3`, ... instead of answering 409",
+    )
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _clean_tags(cls, value: Any) -> list[str] | None:
+        return None if value is None else clean_tags(value)
 
 
 class ContentKind(str, Enum):
@@ -1715,6 +1799,8 @@ class VoiceResult(BaseModel):
     note_updated: bool = False
     # The note it was written into (`POST /api/voice/transcribe` makes one when it isn't given one).
     note_path: str | None = None
+    # The note's new title when `POST /api/voice/transcribe` was asked to name it after the meeting's topic.
+    note_title: str | None = None
 
 
 class VoiceTagRequest(BaseModel):

@@ -1,5 +1,5 @@
-/** Embedded widgets the desktop app edits: the companion shows them as neutral cards and never changes them. */
-export const DESKTOP_BLOCKS = ["whiteboard", "spreadsheet", "pdf", "listen", "illustration"] as const;
+/** Embedded widgets the desktop app edits (a `listen` block is the exception: the companion records and plays it, see MobileListenWidget): the companion shows them as neutral cards and never changes them. */
+export const DESKTOP_BLOCKS = ["whiteboard", "spreadsheet", "pdf", "illustration"] as const;
 export type DesktopBlockKind = (typeof DESKTOP_BLOCKS)[number];
 
 export const isDesktopBlock = (lang: string): lang is DesktopBlockKind => (DESKTOP_BLOCKS as readonly string[]).includes(lang);

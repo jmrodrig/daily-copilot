@@ -1,22 +1,24 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { ChevronDown, ChevronRight, Clock, Close, Doc, Dots, Folder, Plus, Search, TreeIcon } from "../components/icons";
+import { Bolt, ChevronDown, ChevronRight, Clock, Close, Doc, Dots, Folder, Mic, NotePlus, Plus, Search, TreeIcon } from "../components/icons";
 import { Pill, ProjectDot, projectColor, projectOf, relativeTime, tint, useLongPress } from "../components/ui";
 import { getJson } from "../lib/api";
+import { dismissTopLayer, useLayerHistory, useVisualViewportHeight } from "../lib/platform";
 import { useSpace } from "../lib/space";
 import type { FolderNode, NoteRecent, NoteSummary } from "../lib/types";
 import { ContentSheets, type Overlay, type Target } from "./ContentSheets";
+import MeetingSetupSheet from "./MeetingSetupSheet";
 import NewNoteSheet from "./NewNoteSheet";
 import { countNotes, useExpanded, useNotesData } from "./useNotesData";
 
 export type NotesBrowserHandle = { scrollToTop: () => void };
 
 /** Notes tab: Tree and Recent views, search, and the content action sheets. */
-const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNote: (path: string, edit: boolean, focusBody?: boolean) => void; hidden: boolean; inert: boolean }>(function NotesBrowser(
-  { version, onOpenNote, hidden, inert },
-  ref,
-) {
-  const { spaceId, projects } = useSpace();
+const NotesBrowser = forwardRef<
+  NotesBrowserHandle,
+  { version: number; onOpenNote: (path: string, edit: boolean, focusBody?: boolean) => void; onQuickNote: (folder: string) => void; hidden: boolean; inert: boolean }
+>(function NotesBrowser({ version, onOpenNote, onQuickNote, hidden, inert }, ref) {
+  const { spaceId, projects, space } = useSpace();
   const { tree, recent, error, loading, reload } = useNotesData(spaceId, version);
   const root = tree?.content ?? null;
   const projectRoots = useMemo(() => (root?.folders ?? []).filter((f) => f.is_project).map((f) => f.path), [root]);
@@ -29,6 +31,28 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
   const [tags, setTags] = useState<string[]>([]);
   const [allTags, setAllTags] = useState<string[]>([]);
   const [tagError, setTagError] = useState(false);
+  // The create menu: a speed dial over the brass button. Back, Escape and a tap outside close it before anything else.
+  const [dialOpen, setDialOpen] = useState(false);
+  const fab = useRef<HTMLButtonElement>(null);
+  const firstItem = useRef<HTMLButtonElement>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const vvh = useVisualViewportHeight();
+  const closeDial = () => setDialOpen(false);
+  useLayerHistory(dialOpen, closeDial);
+  useEffect(() => {
+    if (dialOpen) firstItem.current?.focus({ preventScroll: true });
+    else if (document.activeElement === document.body || document.activeElement === firstItem.current) fab.current?.focus({ preventScroll: true });
+  }, [dialOpen]);
+  useEffect(() => {
+    if (hidden || inert) setDialOpen(false);
+  }, [hidden, inert]);
+  const pick = (action: () => void) => {
+    // Leave the menu's history entry first, then act: the sheet or note opened next owns the next entry.
+    setDialOpen(false);
+    action();
+  };
+  // A short viewport means the keyboard is up while searching: the button would ride over it.
+  const hideFab = searchFocused && vvh < 560;
 
   useImperativeHandle(ref, () => ({ scrollToTop: () => scroller.current?.scrollTo({ top: 0, behavior: "smooth" }) }));
 
@@ -95,6 +119,9 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
     openNote: onOpenNote,
   };
 
+  // Closes the dial the way Back would, so its history entry goes with it.
+  const dismissDial = () => dismissTopLayer();
+
   const openActions = (target: Target) => setOverlay({ k: "actions", target });
 
   return (
@@ -137,6 +164,8 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
               autoComplete="off"
               autoCorrect="off"
               aria-label="Search notes or tags"
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
               placeholder="Search notes or #tags…"
               className="h-12 w-full appearance-none rounded-xl border border-border-light bg-surface-raised pl-10 pr-12 text-text-primary placeholder:text-text-muted [&::-webkit-search-cancel-button]:hidden"
             />
@@ -210,17 +239,61 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
         </div>
       </div>
 
-      <button
-        type="button"
-        aria-label="New note"
-        onClick={() => setOverlay({ k: "newNote" })}
-        className="absolute right-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-accent text-text-onAccent shadow-[0_6px_20px_rgba(0,0,0,0.5)] active:brightness-90"
-        style={{ bottom: 16 }}
-      >
-        <Plus size={26} />
-      </button>
+      {dialOpen && <div className="absolute inset-0 z-20 animate-fade-in bg-background/70" data-testid="dial-scrim" onClick={() => dismissDial()} aria-hidden="true" />}
+      {!hideFab && (
+        <div className="absolute bottom-4 right-4 z-30 flex flex-col items-end gap-3" onKeyDown={(e) => e.key === "Escape" && dialOpen && (e.stopPropagation(), dismissDial())}>
+          {dialOpen && (
+            <div role="menu" aria-label="Create" className="flex flex-col items-end gap-3">
+              {[
+                { label: "Meeting minutes", Icon: Mic, run: () => setOverlay({ k: "meeting" }) },
+                { label: "New note", Icon: NotePlus, run: () => setOverlay({ k: "newNote" }) },
+                { label: "Quick note", Icon: Bolt, run: () => onQuickNote(space?.default_folders?.quick_notes ?? "Inbox") },
+              ].map(({ label, Icon, run }, i, all) => (
+                <button
+                  key={label}
+                  ref={i === all.length - 1 ? firstItem : undefined}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => pick(run)}
+                  className="animate-dial-in flex h-12 items-center gap-3 rounded-full border border-border-light bg-surface-raised pl-1.5 pr-5 shadow-2xl active:bg-surface-active"
+                  style={{ animationDelay: `${(all.length - 1 - i) * 35}ms` }}
+                >
+                  <span className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-accent/15 text-accent">
+                    <Icon size={20} />
+                  </span>
+                  <span className="text-[15px] font-medium text-text-primary">{label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <button
+            ref={fab}
+            type="button"
+            aria-label={dialOpen ? "Close create menu" : "Create"}
+            aria-haspopup="menu"
+            aria-expanded={dialOpen}
+            onClick={() => (dialOpen ? dismissDial() : setDialOpen(true))}
+            className="flex h-14 w-14 items-center justify-center rounded-2xl bg-accent text-text-onAccent shadow-[0_6px_20px_rgba(0,0,0,0.5)] active:brightness-90"
+          >
+            <Plus size={26} className={`transition-transform duration-150 ${dialOpen ? "rotate-45" : ""}`} />
+          </button>
+        </div>
+      )}
 
       <ContentSheets overlay={overlay} ctx={ctx} />
+      {overlay?.k === "meeting" && (
+        <MeetingSetupSheet
+          spaceId={spaceId}
+          tree={tree}
+          defaultFolder={space?.default_folders?.meeting_notes ?? "Meetings"}
+          onClose={() => setOverlay(null)}
+          onCreated={(path) => {
+            setOverlay(null);
+            void reload();
+            onOpenNote(path, true, true);
+          }}
+        />
+      )}
       {overlay?.k === "newNote" && (
         <NewNoteSheet
           spaceId={spaceId}

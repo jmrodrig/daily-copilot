@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { Chat, ChevronLeft } from "../components/icons";
+import { Chat, ChevronLeft, Folder } from "../components/icons";
+import Sheet, { SheetHeader } from "../components/Sheet";
 import { Button, Pill, Spinner, useToast } from "../components/ui";
 import { ApiError, getJson, isNetworkError, message, sendJson } from "../lib/api";
 import { dismissTopLayer, useLayerHistory } from "../lib/platform";
 import { useSpace } from "../lib/space";
-import type { NoteFile } from "../lib/types";
+import type { NoteFile, TreeResponse } from "../lib/types";
+import { useVoiceActions } from "../lib/voiceContext";
+import { FolderList } from "./ContentSheets";
 import Lightbox from "./Lightbox";
 import MobileNoteEditor, { type EditorHandle, type SaveState } from "./MobileNoteEditor";
 import NoteMarkdown from "./NoteMarkdown";
@@ -18,7 +21,8 @@ const noteTags = (note: NoteFile) => (Array.isArray(note.frontmatter.tags) ? (no
 
 /** Where Back goes when the note was opened from a task sheet: the Tasks tab, with that task open again. */
 export type NoteReturn = { tab: "tasks"; taskId: number } | { tab: "copilot" };
-export type NoteEntry = { id: number; path: string; edit: boolean; focusBody?: boolean; returnTo?: NoteReturn };
+/** `path: ""` is a Quick note nothing has been written to yet: `quickFolder` is where its file will be created. */
+export type NoteEntry = { id: number; path: string; edit: boolean; focusBody?: boolean; returnTo?: NoteReturn; quickFolder?: string };
 
 const SAVE_LABEL: Record<SaveState, string> = {
   saved: "draft · Saved",
@@ -26,6 +30,7 @@ const SAVE_LABEL: Record<SaveState, string> = {
   saving: "draft · Saving…",
   failed: "Save failed",
   offline: "Offline · not saved",
+  empty: "Draft · not saved",
 };
 
 /**
@@ -49,16 +54,23 @@ export default function NoteScreen({
   onSetEdit: (edit: boolean, focusBody?: boolean) => void;
   onOpenNote: (path: string) => void;
   onOpenChat: (threadId: string) => void;
-  onNewChat: (notePath: string) => void;
+  onNewChat: (notePath: string, prompt?: string) => void;
   onPath: (path: string) => void;
   onChanged: () => void;
 }) {
   const { spaceId } = useSpace();
   const toast = useToast();
   useLayerHistory(true, onClose);
-  const [note, setNote] = useState<NoteFile | null>(null);
+  const quick = entry.path === "";
+  const [note, setNote] = useState<NoteFile | null>(() => (entry.path === "" ? { path: "", frontmatter: { state: "draft" }, content: "" } : null));
+  // A Quick note's destination, changeable until its first words create the file.
+  const [folder, setFolder] = useState(entry.quickFolder ?? "");
+  const folderRef = useRef(folder);
+  folderRef.current = folder;
+  const [picking, setPicking] = useState<TreeResponse | "loading" | null>(null);
+  const voice = useVoiceActions();
   const [error, setError] = useState<{ text: string; missing: boolean } | null>(null);
-  const [saveState, setSaveState] = useState<SaveState>("saved");
+  const [saveState, setSaveState] = useState<SaveState>(entry.path === "" ? "empty" : "saved");
   const [busy, setBusy] = useState<"edit" | "publish" | null>(null);
   const [taskId, setTaskId] = useState<number | null>(null);
   const [image, setImage] = useState<{ src: string; alt: string | null } | null>(null);
@@ -72,6 +84,7 @@ export default function NoteScreen({
   const wantsEdit = useRef(entry.edit);
   wantsEdit.current = entry.edit;
   const load = useCallback(() => {
+    if (entry.path === "") return;
     setError(null);
     getJson<NoteFile>(`/api/notes/file?space_id=${spaceId}&path=${encodeURIComponent(entry.path)}`)
       .then((n) => {
@@ -82,6 +95,21 @@ export default function NoteScreen({
       .catch((err) => setError({ text: message(err), missing: err instanceof ApiError && err.status === 404 }));
   }, [spaceId, entry.path]);
   useEffect(load, [load]);
+
+  // A recording of this note finished while its viewer was showing: the viewer reads the note again for the transcript.
+  const showing = useRef(false);
+  const { onResult } = voice;
+  useEffect(() => onResult((_id, _result, session) => (showing.current && session.notePath === entry.path ? load() : undefined)), [onResult, load, entry.path]);
+
+  const openPicker = () => {
+    setPicking("loading");
+    getJson<TreeResponse>(`/api/tree?space_id=${spaceId}`)
+      .then(setPicking)
+      .catch((err) => {
+        setPicking(null);
+        toast(message(err), "error");
+      });
+  };
 
   const state = note?.frontmatter.state === "draft" ? "draft" : "published";
   const crumbs = entry.path.split("/").slice(0, -1).join(" / ");
@@ -131,6 +159,10 @@ export default function NoteScreen({
     try {
       await editor.current?.flush();
       const snap = editor.current?.snapshot();
+      if (quick && !snap?.path) {
+        toast("Write something before publishing");
+        return;
+      }
       const res = await sendJson<NoteFile>("PUT", "/api/notes/file", { space_id: spaceId, path: snap?.path ?? entry.path, state: "published" });
       setNote(res);
       onChanged();
@@ -148,6 +180,7 @@ export default function NoteScreen({
   const closeScreen = () => dismissTopLayer();
 
   const editing = entry.edit && !!note;
+  showing.current = !editing;
 
   return (
     <div className="absolute inset-0 z-30 flex flex-col bg-background" hidden={!active} data-testid={editing ? "note-editor" : "note-viewer"}>
@@ -156,21 +189,40 @@ export default function NoteScreen({
           <ChevronLeft size={24} />
         </button>
         {editing ? (
-          <SavePill state={saveState} onRetry={() => void editor.current?.flush()} />
+          <>
+            {quick && (
+              <button
+                type="button"
+                aria-label={`Destination folder: ${folder || "Top level"}`}
+                data-testid="quick-folder"
+                onClick={openPicker}
+                className="flex h-11 max-w-[30%] flex-none items-center gap-1.5 rounded-lg px-2 font-mono text-xs text-text-secondary active:bg-surface-active"
+              >
+                <Folder size={13} className="flex-none" />
+                <span className="truncate">{folder || "Top level"}</span>
+              </button>
+            )}
+            <SavePill state={saveState} onRetry={() => void editor.current?.flush()} />
+          </>
         ) : (
           <div className="min-w-0 flex-1">
             {crumbs && <div className="truncate font-mono text-xs text-text-muted">{crumbs}</div>}
             <div className="truncate font-mono text-xs text-text-secondary">{stemOf(entry.path)}.md</div>
           </div>
         )}
-        {editing && <div className="flex-1" />}
-        {note && (
+        {editing && !quick && <div className="flex-1" />}
+        {note && !quick && (
           <button
             type="button"
             aria-label="Ask Co-Pilot about this note"
             data-testid="note-open-copilot"
             onClick={() => {
-              if (editing) void editor.current?.flush().then(() => onNewChat(editor.current?.snapshot().path ?? entry.path));
+              if (editing)
+                void editor.current?.flush().then(() => {
+                  const path = editor.current?.snapshot().path;
+                  if (path) onNewChat(path);
+                  else toast("Write something first, then ask Co-Pilot about it");
+                });
               else onNewChat(entry.path);
             }}
             className="flex h-11 w-11 flex-none items-center justify-center rounded-xl text-text-secondary active:bg-surface-active"
@@ -217,6 +269,7 @@ export default function NoteScreen({
           note={note}
           title={noteTitle(note)}
           focusBody={!!entry.focusBody}
+          getFolder={() => folderRef.current}
           onPath={onPath}
           onSaveState={setSaveState}
           onOpenTask={setTaskId}
@@ -257,6 +310,29 @@ export default function NoteScreen({
             if (path !== entry.path) onOpenNote(path);
           }}
         />
+      )}
+      {picking && (
+        <Sheet
+          full
+          label="Choose folder"
+          onClose={() => setPicking(null)}
+          header={<SheetHeader title="Choose folder" kind="Destination" path={folder || "Top level"} />}
+          footer={
+            <Button className="w-full" onClick={() => dismissTopLayer()}>
+              Use {folder ? folder.split("/").pop() : "Top level"}
+            </Button>
+          }
+        >
+          <div className="border-t border-border">
+            {picking === "loading" ? (
+              <div className="flex justify-center p-8 text-text-muted">
+                <Spinner size={22} />
+              </div>
+            ) : (
+              <FolderList root={picking.content} value={folder} onPick={setFolder} />
+            )}
+          </div>
+        </Sheet>
       )}
       {image && <Lightbox src={image.src} alt={image.alt} onClose={() => setImage(null)} />}
     </div>

@@ -24,6 +24,7 @@ import { defaultSchema, type Options as SanitizeSchema } from "rehype-sanitize";
 
 import { blockSummary, DESKTOP_BLOCKS, type DesktopBlockKind } from "../lib/desktopBlocks";
 import { isServerPath } from "../lib/localPaths";
+import { MobileListenNodeView } from "./MobileListenWidget";
 import { MobilePillNodeView } from "./RefPill";
 import { decodeHref, PILL, pillMarkdown, REF_KINDS, refKind, unescapeLabel, type RefKind, type RefPillAttrs } from "../lib/refs";
 
@@ -370,7 +371,7 @@ export function desktopCard(kind: string, data: string): HTMLElement {
  * A widget block as an opaque atom: it keeps the fenced payload in `data`, byte for byte, and writes it back as it
  * came (on one line, with no backtick that could end the fence, exactly as the desktop does).
  */
-function desktopBlock(kind: DesktopBlockKind, empty: string) {
+function desktopBlock(kind: DesktopBlockKind | "listen", empty: string) {
   return Node.create({
     name: kind,
     group: "block",
@@ -422,12 +423,23 @@ export const DesktopBlocks = [
   desktopBlock("illustration", "{}"),
 ];
 
-/** The widget payloads of a document, counted: what a guarded edit must not lose. */
-function blockCounts(doc: ProseMirrorNode): Map<string, number> {
+/** The listen block is the one widget the note editor works itself: it records, plays and tags it (same ```listen markdown). */
+export const ListenBlock = desktopBlock("listen", '{"id":"","status":"idle"}').extend({
+  addNodeView() {
+    return ReactNodeViewRenderer(MobileListenNodeView);
+  },
+});
+
+/** The widget blocks of the note editor: locked cards for the desktop's, the interactive listen widget. */
+export const NoteBlocks = [...DesktopBlocks.filter((b) => b.name !== "listen"), ListenBlock];
+
+/** The widget payloads of a document, counted: what a guarded edit must not lose. A listen block counts by presence only when `loose`. */
+function blockCounts(doc: ProseMirrorNode, loose: boolean): Map<string, number> {
   const counts = new Map<string, number>();
   doc.descendants((node) => {
-    if ((DESKTOP_BLOCKS as readonly string[]).includes(node.type.name)) {
-      const key = `${node.type.name}\u0000${String(node.attrs.data)}`;
+    const name = node.type.name;
+    if ((DESKTOP_BLOCKS as readonly string[]).includes(name) || name === "listen") {
+      const key = name === "listen" && loose ? "listen" : `${name} ${String(node.attrs.data)}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
       return false;
     }
@@ -439,7 +451,8 @@ function blockCounts(doc: ProseMirrorNode): Map<string, number> {
 /**
  * Refuses any transaction that takes a desktop widget out of the note (Backspace or Delete beside it, cut, paste over,
  * undo): the companion can't confirm a removal the way the desktop's WidgetRemovalGuard does, so it simply keeps them.
- * Unlike the desktop guard it also holds the widget's payload fixed, so it can't be altered either.
+ * Unlike the desktop guard it also holds the widget's payload fixed, so it can't be altered either. A listen block can't
+ * be removed either, but its payload may change in a transaction flagged `listenUpdate` (a recording or a speaker tag).
  */
 export const DesktopBlockGuard = Extension.create({
   name: "desktopBlockGuard",
@@ -449,9 +462,10 @@ export const DesktopBlockGuard = Extension.create({
         key: new PluginKey("desktopBlockGuard"),
         filterTransaction: (tr) => {
           if (!tr.docChanged) return true;
-          const before = blockCounts(tr.before);
+          const loose = tr.getMeta("listenUpdate") === true;
+          const before = blockCounts(tr.before, loose);
           if (!before.size) return true;
-          const after = blockCounts(tr.doc);
+          const after = blockCounts(tr.doc, loose);
           for (const [key, n] of before) if ((after.get(key) ?? 0) < n) return false;
           return true;
         },

@@ -3,6 +3,7 @@
 import html
 import io
 import json
+import logging
 import os
 import posixpath
 import re
@@ -1712,8 +1713,8 @@ def create_space(request: schemas.SpaceIn, db: Session = Depends(get_db)) -> sch
 
 @app.put("/api/spaces/{space_id}")
 def update_space(space_id: int, request: schemas.SpaceUpdate, db: Session = Depends(get_db)) -> schemas.Space:
-    """Rename a space and/or set its status flow, custom task fields, status colours and RAG folders; fields left out
-    are kept.
+    """Rename a space and/or set its status flow, custom task fields, status colours, RAG folders, MCP settings and
+    default note folders; fields left out are kept.
 
     Replacing the custom fields keeps the tasks' values, except those of fields that were removed (and values
     that don't fit a field whose type changed); `renamed_options` carries renamed dropdown options over.
@@ -1881,6 +1882,8 @@ def create_note(request: NoteCreate, db: Session = Depends(get_db)) -> NoteFile:
     With `type: whiteboard` it's a whiteboard page, an empty board, instead. Templates may use `{title}`, `{date}` and
     `{project}` placeholders (or `{{title}}` etc.) in their body and
     front-matter values; `{project}` is the code of the note's project folder, e.g. `tags: ["{project}"]`.
+    Without a template or type, `content` is the body. `tags` are added to the front-matter. With `unique`, a taken
+    path becomes `<name>_2`, `<name>_3`, ... instead of a 409. Missing folders on the path are made.
     """
     root = spaces.content_dir(_space_id_or_404(db, request.space_id))
     path = request.path.strip().strip("/")
@@ -1890,6 +1893,11 @@ def create_note(request: NoteCreate, db: Session = Depends(get_db)) -> NoteFile:
         resolved = file_layer.resolve_note_path(path, root)
     except file_layer.NotePathError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if request.unique and resolved.exists():
+        stem, n = resolved.stem, 2
+        while (candidate := resolved.with_name(f"{stem}_{n}{file_layer.NOTE_SUFFIX}")).exists():
+            n += 1
+        resolved = candidate
     rel = resolved.relative_to(root.resolve()).as_posix()
     if _hidden(rel):
         raise HTTPException(status_code=400, detail=f"{rel} is in a hidden folder")
@@ -1919,7 +1927,13 @@ def create_note(request: NoteCreate, db: Session = Depends(get_db)) -> NoteFile:
         }
         frontmatter = {key: _fill_frontmatter(value, values) for key, value in template["frontmatter"].items()}
         content = _fill_template(template["content"], values)
-        
+    elif request.content is not None:
+        content = request.content
+
+    if request.tags:
+        tags = schemas.clean_tags(frontmatter.get("tags"))
+        frontmatter["tags"] = tags + [tag for tag in request.tags if tag not in tags]
+
     if project:
         tags = frontmatter.get("tags", [])
         if isinstance(tags, list) and project not in tags:
@@ -1994,13 +2008,15 @@ def _retitle(root: Path, path: str, old_title: str, new_title: str) -> None:
     file_layer.write_note(path, content, frontmatter, AccessMode.WRITE_DIRECTLY, notes_dir=root, source=DESKTOP_SOURCE)
 
 
-def _move_entry(db: Session, space_id: int, root: Path, entry: ContentEntry, new_path: str) -> ContentEntry:
-    """Move or rename a note or folder, taking its folder flags and task links along."""
+def _move_entry(
+    db: Session, space_id: int, root: Path, entry: ContentEntry, new_path: str, source: str = DESKTOP_SOURCE
+) -> ContentEntry:
+    """Move or rename a note or folder, taking its folder flags and task links along (`source`: the actor in history)."""
     if new_path == entry.path:
         return entry
     move = file_layer.rename_note if entry.kind is ContentKind.NOTE else file_layer.move_folder
     try:
-        move(entry.path, new_path, AccessMode.WRITE_DIRECTLY, notes_dir=root, source=DESKTOP_SOURCE)
+        move(entry.path, new_path, AccessMode.WRITE_DIRECTLY, notes_dir=root, source=source)
     except file_layer.NotePathError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileExistsError as exc:
@@ -2878,12 +2894,16 @@ async def transcribe_upload(
     project: str = Form(INBOX, pattern=r"^[A-Za-z0-9_-]+$", max_length=64),
     widget_id: str | None = Form(None, max_length=64),
     source: str = Form("mic", pattern=r"^(mic|loopback|mixed|upload)$"),
+    auto_title: bool = Form(False),
     db: Session = Depends(get_db),
 ) -> schemas.VoiceResult:
     """Transcribe an uploaded recording. With `widget_id` and `note_path` (a listen widget's recording, made in the
     browser) the result is written into that widget's block in the note; otherwise (the Android app's, or a file picked
     on the desktop) into a new listen block: appended to `note_path`, else in a new voice note in the project's inbox
-    (as a capture is)."""
+    (as a capture is).
+
+    With `auto_title` too (a meeting note nobody has titled), the note is then renamed after the meeting's topic and
+    given it as its front-matter `title`, best effort: `note_path` and `note_title` in the result say where it went."""
     root = spaces.content_dir(_space_id_or_404(db, space_id))
     if note_path:
         try:
@@ -2910,7 +2930,15 @@ async def transcribe_upload(
     if widget_id and note_path:
         block = voice.completed_block(widget_id, source, result)
         written = _write_listen_block(space_id, note_path, widget_id, lambda _old: block)
-        return schemas.VoiceResult.model_validate({**block, "note_updated": written is not None, "note_path": note_path})
+        final_path, final_title = note_path, None
+        if written is not None and auto_title and voice.transcript_long_enough(result.get("full_text")):
+            transcript = result.get("dialogue") or result.get("full_text") or ""
+            generated = await anyio.to_thread.run_sync(voice.generate_meeting_title, transcript)
+            if generated:
+                final_path, final_title = _apply_meeting_title(db, space_id, root, note_path, generated)
+        return schemas.VoiceResult.model_validate(
+            {**block, "note_updated": written is not None, "note_path": final_path, "note_title": final_title}
+        )
     block = voice.completed_block(f"lw_{secrets.token_hex(6)}", "upload", result)
     markdown = voice.listen_block_markdown(block)
 
@@ -2932,6 +2960,46 @@ async def transcribe_upload(
         }
         file_layer.write_note(written_path, f"{markdown}\n", frontmatter, AccessMode.WRITE_DIRECTLY, notes_dir=root, source=VOICE_SOURCE)
     return schemas.VoiceResult.model_validate({**block, "note_updated": True, "note_path": written_path})
+
+
+def _apply_meeting_title(db: Session, space_id: int, root: Path, note_path: str, title: str) -> tuple[str, str | None]:
+    """Rename the meeting note `note_path` after `title` (`<title>.md`, else `<title> (<date>).md`, else
+    `<title> (<date> 2).md`, ... in its folder) and set its front-matter `title`; its (new) path and the title, or its
+    path and None if that failed. Task links and chat links follow the note (`_move_entry`)."""
+    try:
+        current = file_layer.read_note(note_path, notes_dir=root)["path"]
+    except (file_layer.FileLayerError, FileNotFoundError, UnicodeDecodeError):
+        return note_path, None
+    stem = sanitize_note_filename(title, fallback="Meeting")
+    today = _today().isoformat()
+    candidates = [f"{stem}{file_layer.NOTE_SUFFIX}", f"{stem} ({today}){file_layer.NOTE_SUFFIX}"]
+    n = 2
+    while True:
+        if candidates:
+            name = candidates.pop(0)
+        else:
+            name = f"{stem} ({today} {n}){file_layer.NOTE_SUFFIX}"
+            n += 1
+        target = _sibling(current, name)
+        if target.lower() == current.lower():
+            target = current  # it's already named so (in any case): no rename
+            break
+        if not (root / target).exists():
+            break
+    try:
+        if target != current:
+            current = _move_entry(
+                db, space_id, root, ContentEntry(kind=ContentKind.NOTE, path=current), target, source=VOICE_SOURCE
+            ).path
+        note = file_layer.read_note(current, notes_dir=root)
+        frontmatter = {**note["frontmatter"], "title": title}
+        file_layer.write_note(
+            current, note["content"], frontmatter, AccessMode.WRITE_DIRECTLY, notes_dir=root, source=VOICE_SOURCE
+        )
+    except (HTTPException, file_layer.FileLayerError, OSError) as exc:
+        logging.getLogger(__name__).warning("Could not title the meeting note %s: %s", note_path, exc)
+        return current, None
+    return current, title
 
 
 def _voice_file(folder: Path, name: str) -> FileResponse:

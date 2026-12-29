@@ -266,3 +266,32 @@ export const Pdf = (p: P) => (
     <path d="M8.5 16.5v-3h1.3a1 1 0 0 1 0 2H8.5M13 13.5v3M13 13.5h1.2" />
   </Icon>
 );
+
+export const Mic = (p: P) => (
+  <Icon {...p}>
+    <rect x="9" y="3" width="6" height="11" rx="3" />
+    <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+  </Icon>
+);
+export const Pause = (p: P) => (
+  <Icon fill="currentColor" stroke="none" {...p}>
+    <rect x="6.5" y="5" width="4" height="14" rx="1.2" />
+    <rect x="13.5" y="5" width="4" height="14" rx="1.2" />
+  </Icon>
+);
+export const Play = (p: P) => (
+  <Icon fill="currentColor" stroke="none" {...p}>
+    <path d="M8 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 8 5.2z" />
+  </Icon>
+);
+export const Bolt = (p: P) => (
+  <Icon {...p}>
+    <path d="M13 3L5 13.5h6L10 21l8-10.5h-6z" />
+  </Icon>
+);
+export const Users = (p: P) => (
+  <Icon {...p}>
+    <circle cx="9" cy="8.5" r="3.2" />
+    <path d="M3 19.5c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 5.6a3.2 3.2 0 0 1 0 5.8M18 14.4c1.7.7 3 2.3 3 5.1" />
+  </Icon>
+);

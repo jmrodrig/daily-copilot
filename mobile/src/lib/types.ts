@@ -17,9 +17,11 @@ export type CustomFieldType = "text" | "number" | "date" | "checkbox" | "dropdow
 export type CustomFieldDef = { id: string; name: string; type: CustomFieldType; options?: string[]; colors?: Record<string, string>; show_inline?: boolean };
 /** Status -> the statuses a task may move to next -> whether that move asks for a comment; `null` allows every move. */
 export type StatusFlow = Partial<Record<TaskStatus, Partial<Record<TaskStatus, boolean>>>>;
+export type SpaceDefaultFolders = { quick_notes: string; meeting_notes: string };
 export type Space = {
   id: number;
   name: string;
+  default_folders?: SpaceDefaultFolders;
   status_colors?: Record<string, string>;
   status_flow?: StatusFlow | null;
   custom_fields_schema?: CustomFieldDef[];

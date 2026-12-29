@@ -1,0 +1,344 @@
+import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+
+import { Bolt, ChevronDown, ChevronRight, Mic, Pause, Play, Stop, Users } from "../components/icons";
+import { Spinner } from "../components/ui";
+import { apiUrl } from "../lib/platform";
+import { mmss, newWidgetId, useVoice } from "../lib/voiceContext";
+import SpeakerTagSheet from "./SpeakerTagSheet";
+
+export type ListenParticipant = {
+  speaker_id: string;
+  display_name: string;
+  is_tagged?: boolean;
+  email?: string;
+  cluster_id?: number | null;
+  audio_stem?: string | null;
+  snippet_url?: string | null;
+  sample_text?: string;
+};
+export type ListenData = {
+  id: string;
+  status?: string;
+  source?: string;
+  recorded_at?: string;
+  duration?: number;
+  audio_url?: string;
+  dialogue?: string;
+  full_text?: string;
+  participants?: ListenParticipant[];
+  [key: string]: unknown;
+};
+
+/** What a listen widget needs to know about the note it's in. */
+export type ListenNoteContextValue = {
+  notePath: string;
+  spaceId: number;
+  /** Starts a Co-Pilot conversation linked to the note, sending `prompt`. */
+  onPromptChat?: (notePath: string, prompt: string) => void;
+  /** Saves the note's unsaved edits (Stop runs it before the audio is sent). */
+  flush?: () => Promise<void>;
+};
+export const ListenNoteContext = createContext<ListenNoteContextValue | null>(null);
+
+export function parseListen(raw: string): ListenData {
+  try {
+    const data = JSON.parse(raw);
+    if (data && typeof data === "object") return { ...data, id: typeof data.id === "string" ? data.id : "" } as ListenData;
+  } catch {
+    // an unreadable payload shows as an empty widget
+  }
+  return { id: "", status: "idle" };
+}
+
+const TURN = /^\[([^\]]+)\]\s*\*\*(.+?):\*\*\s*([\s\S]*)$/;
+const PROMPTS = [
+  { label: "Summarize", prompt: "Summarize this meeting: the key points, in a few short bullets." },
+  { label: "Action items", prompt: "List the action items from this meeting: who does what, and by when if it was said." },
+  { label: "Decisions", prompt: "List the decisions made in this meeting, and any open questions." },
+] as const;
+const BARS = 28;
+
+/** A live waveform: bars set straight on the DOM from the recorder's level, never through React state. */
+export function Waveform({ active, bars: barCount = BARS }: { active: boolean; bars?: number }) {
+  const voice = useVoice();
+  const box = useRef<HTMLDivElement>(null);
+  const getLevel = useRef(voice.getLevel);
+  getLevel.current = voice.getLevel;
+  useEffect(() => {
+    const bars = Array.from(box.current?.children ?? []) as HTMLElement[];
+    const history = new Array<number>(bars.length).fill(0);
+    let frame = 0;
+    let last = 0;
+    const draw = (t: number) => {
+      frame = requestAnimationFrame(draw);
+      if (t - last < 60) return;
+      last = t;
+      history.shift();
+      history.push(active ? getLevel.current() : 0);
+      bars.forEach((bar, i) => {
+        bar.style.height = `${Math.round(4 + history[i] * 28)}px`;
+      });
+    };
+    frame = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(frame);
+  }, [active]);
+  return (
+    <div ref={box} aria-hidden="true" className="flex h-9 flex-1 items-center gap-[3px] overflow-hidden" data-testid="waveform">
+      {Array.from({ length: barCount }, (_, i) => (
+        <span key={i} className="w-[3px] flex-none rounded-full bg-danger/80" style={{ height: 4 }} />
+      ))}
+    </div>
+  );
+}
+
+/** The recording's controls: the live waveform, the timer, Pause/Resume and Stop. */
+export function RecordingControls({ compact = false }: { compact?: boolean }) {
+  const voice = useVoice();
+  const paused = voice.status === "paused";
+  return (
+    <div className={`flex items-center gap-3 ${compact ? "" : "rounded-xl border border-border-light bg-surface-panel p-3"}`}>
+      <span className={`h-3 w-3 flex-none rounded-full bg-danger ${paused ? "" : "animate-pulse2"}`} aria-hidden="true" />
+      <span role="timer" aria-label="Recording time" className="w-[52px] flex-none font-mono text-[15px] font-medium text-text-primary" data-testid="record-timer">
+        {mmss(voice.elapsed)}
+      </span>
+      <Waveform active={voice.status === "recording"} />
+      <button
+        type="button"
+        aria-label={paused ? "Resume recording" : "Pause recording"}
+        onClick={() => (paused ? voice.resume() : voice.pause())}
+        className="flex h-11 w-11 flex-none items-center justify-center rounded-full border border-border-light text-text-primary active:bg-surface-active"
+      >
+        {paused ? <Play size={18} /> : <Pause size={18} />}
+      </button>
+      <button type="button" aria-label="Stop recording" onClick={() => void voice.stop()} className="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-danger text-text-onAccent active:brightness-90">
+        <Stop size={18} />
+      </button>
+    </div>
+  );
+}
+
+/**
+ * A note's listen widget on the phone: start recording (draft), watch the waveform, stop, and get the recording, its
+ * transcript by speaker, the speaker tags and Co-Pilot shortcuts back. Published notes show the finished result only.
+ * Its data is the same ```listen block the desktop writes; the recording itself is held by the app-level voice context,
+ * so it carries on while other notes or tabs are open.
+ */
+export function MobileListenWidget({ data, published, onChange }: { data: ListenData; published: boolean; onChange?: (data: ListenData) => void }) {
+  const voice = useVoice();
+  const ctx = useContext(ListenNoteContext);
+  const [local, setLocal] = useState<ListenData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tagging, setTagging] = useState(false);
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const raw = JSON.stringify(data);
+  useEffect(() => setLocal(null), [raw]);
+  const view = local ?? data;
+  const mine = !!view.id && voice.session?.widgetId === view.id;
+  const notePath = ctx?.notePath ?? "";
+
+  // Reports whether this card is on screen, so the floating pill hides while it is.
+  const { setInlineVisible } = voice;
+  useEffect(() => {
+    const el = root.current;
+    if (!el || !view.id || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(([entry]) => setInlineVisible(view.id, entry.isIntersecting), { threshold: 0.4 });
+    io.observe(el);
+    return () => {
+      io.disconnect();
+      setInlineVisible(view.id, false);
+    };
+  }, [view.id, setInlineVisible]);
+
+  // Stop saves the note before sending the audio.
+  const { registerNoteFlush } = voice;
+  const flush = ctx?.flush;
+  useEffect(() => (view.id && flush ? registerNoteFlush(view.id, flush) : undefined), [view.id, flush, registerNoteFlush]);
+
+  const begin = async () => {
+    setError(null);
+    if (voice.busy) return setError("Another recording is running. Stop it first.");
+    let id = view.id;
+    try {
+      const rec = await voice.acquireMic();
+      if (!id) {
+        id = newWidgetId();
+        onChange?.({ ...view, id, status: "idle", source: "mic" });
+      }
+      voice.attachSession({ recorder: rec, widgetId: id, spaceId: ctx?.spaceId ?? 1, notePath, autoTitle: false });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const completed = view.status === "completed" && !mine;
+  const turns = useMemo(() => (view.dialogue ?? "").split(/\n{2,}/).filter((t) => t.trim()), [view.dialogue]);
+  const participants = view.participants ?? [];
+  const untagged = participants.filter((p) => !p.is_tagged).length;
+
+  let body;
+  if (mine && (voice.status === "recording" || voice.status === "paused")) {
+    body = (
+      <>
+        <RecordingControls compact />
+        <p className="mt-2 text-xs text-text-muted">
+          {voice.interrupted ? "The microphone was interrupted: what was captured is kept. Tap Stop to transcribe it." : voice.wakeLockActive ? "Screen stays on while recording." : "Keep this screen open while recording: this browser can't hold the screen awake."}
+        </p>
+      </>
+    );
+  } else if (mine && voice.status === "processing") {
+    body = (
+      <div className="flex items-center gap-3 rounded-xl border border-border-light bg-surface-panel p-3 text-text-primary" role="status" aria-live="polite">
+        <Spinner size={18} />
+        <span className="text-sm">Transcribing and working out who spoke…</span>
+      </div>
+    );
+  } else if (mine && voice.status === "failed") {
+    body = (
+      <div role="alert" className="rounded-xl border border-danger/50 bg-danger/10 p-3">
+        <p className="text-sm text-text-primary">The recording couldn't be transcribed.</p>
+        <p className="mt-1 break-words font-mono text-xs text-text-muted">{voice.stopError}</p>
+        <div className="mt-2 flex gap-2">
+          <button type="button" onClick={() => void voice.retry()} className="h-11 rounded-xl bg-accent px-4 text-sm font-semibold text-text-onAccent">
+            Try again
+          </button>
+          <button type="button" onClick={() => voice.cancel()} className="h-11 rounded-xl border border-border-light px-4 text-sm text-text-secondary">
+            Discard
+          </button>
+        </div>
+      </div>
+    );
+  } else if (completed) {
+    body = (
+      <div className="space-y-3">
+        {view.audio_url && <audio controls preload="metadata" src={apiUrl(view.audio_url)} className="h-10 w-full" />}
+        {participants.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2" aria-label="Participants">
+            {participants.map((p) => (
+              <span
+                key={p.speaker_id}
+                className={`inline-flex h-7 items-center rounded-full border px-2.5 text-xs ${p.is_tagged ? "border-accent/50 bg-accent/10 text-accent-soft" : "border-border-light text-text-secondary"}`}
+              >
+                {p.is_tagged ? p.display_name : `${p.display_name} · untagged`}
+              </span>
+            ))}
+            <button type="button" onClick={() => setTagging(true)} className="flex h-11 items-center gap-1.5 px-2 text-sm font-medium text-accent">
+              <Users size={16} />
+              Tag speakers{untagged ? ` (${untagged})` : ""}
+            </button>
+          </div>
+        )}
+        {turns.length > 0 && (
+          <div>
+            <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex h-11 w-full items-center gap-2 text-left text-sm font-medium text-text-primary">
+              {open ? <ChevronDown size={16} className="text-text-muted" /> : <ChevronRight size={16} className="text-text-muted" />}
+              Transcript
+              <span className="font-mono text-xs text-text-muted">{turns.length} {turns.length === 1 ? "turn" : "turns"}</span>
+            </button>
+            {open && (
+              <ol className="!m-0 !list-none space-y-3 !p-0 border-t border-border !pt-3" data-testid="transcript">
+                {turns.map((t, i) => {
+                  const m = TURN.exec(t.trim());
+                  return (
+                    <li key={i} className="text-sm leading-5 text-text-primary">
+                      {m ? (
+                        <>
+                          <span className="font-semibold text-accent-soft">{m[2]}</span> <span className="font-mono text-xs text-text-muted">{m[1]}</span>
+                          <p className="mt-0.5">{m[3]}</p>
+                        </>
+                      ) : (
+                        t
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </div>
+        )}
+        {ctx?.onPromptChat && notePath && (
+          <div className="no-scrollbar -mx-3 flex gap-2 overflow-x-auto px-3" aria-label="Ask Co-Pilot">
+            {PROMPTS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => ctx.onPromptChat!(notePath, p.prompt)}
+                className="flex h-11 flex-none items-center gap-1.5 rounded-full border border-border-light bg-surface-panel px-4 text-sm font-medium text-text-primary active:bg-surface-active"
+              >
+                <Bolt size={15} className="text-accent" />
+                {p.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  } else if (published) {
+    body = <p className="py-1 text-sm text-text-muted">No recording yet · tap Edit to record</p>;
+  } else {
+    body = (
+      <div>
+        <button
+          type="button"
+          onClick={() => void begin()}
+          disabled={!notePath}
+          className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-accent text-[16px] font-semibold text-text-onAccent active:brightness-90 disabled:opacity-45"
+        >
+          <Mic size={20} />
+          Start listening
+        </button>
+        {error && (
+          <p role="alert" className="mt-2 text-sm text-danger">
+            {error}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  const live = mine && (voice.status === "recording" || voice.status === "paused");
+  return (
+    <div ref={root} className="my-3 rounded-xl border border-border-light bg-surface-raised p-3" data-testid="listen-widget" data-state={mine ? voice.status : completed ? "completed" : "idle"} contentEditable={false}>
+      <div className="mb-2 flex items-center gap-2">
+        <span className={`flex h-7 w-7 items-center justify-center rounded-lg ${live ? "bg-danger/15 text-danger" : "bg-accent/15 text-accent"}`}>
+          <Mic size={16} />
+        </span>
+        <span className="font-mono text-xs font-medium tracking-[0.08em] text-text-muted">LISTEN</span>
+        {completed && typeof view.duration === "number" && <span className="font-mono text-xs text-text-muted">{mmss(view.duration)}</span>}
+        {mine && voice.status === "paused" && <span className="font-mono text-xs text-accent">PAUSED</span>}
+      </div>
+      {body}
+      {tagging && (
+        <SpeakerTagSheet
+          data={view}
+          notePath={notePath}
+          spaceId={ctx?.spaceId ?? 1}
+          onClose={() => setTagging(false)}
+          onSaved={(block) => {
+            setLocal(block);
+            onChange?.(block);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** The editor's view of a listen block: its payload is updated in place (flagged so it is neither guarded nor re-saved). */
+export function MobileListenNodeView({ node, editor, getPos }: NodeViewProps) {
+  const data = useMemo(() => parseListen(String(node.attrs.data ?? "")), [node.attrs.data]);
+  const write = (next: ListenData) => {
+    const pos = getPos();
+    if (typeof pos !== "number") return;
+    const tr = editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, data: JSON.stringify(next) }).setMeta("listenUpdate", true);
+    // A new id has to reach the note on disk (the transcript is written into the block by its id); anything else already has.
+    if (next.id === data.id) tr.setMeta("skipAutoSave", true);
+    editor.view.dispatch(tr);
+  };
+  return (
+    <NodeViewWrapper data-listen-widget="">
+      <MobileListenWidget data={data} published={false} onChange={write} />
+    </NodeViewWrapper>
+  );
+}
