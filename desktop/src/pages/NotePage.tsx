@@ -1,29 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Link, useBlocker, useNavigate, useSearchParams, type Blocker } from "react-router-dom";
+import { useBlocker, useNavigate, useSearchParams, type Blocker } from "react-router-dom";
 
+import NoteReferences from "../components/NoteReferences";
 import TagEditor from "../components/TagEditor";
-import { formatDay, NEUTRAL_TAG, ProjectTag, Tag, TagPills } from "../components/TriageBoard";
+import { NEUTRAL_TAG, Tag, TagPills } from "../components/TriageBoard";
 import { getJson, message, sendJson } from "../lib/api";
-import {
-  CHAT_HISTORY_UPDATED,
-  notifyChatHistoryUpdated,
-  notifyChatNoteRelocated,
-  openChatThread,
-  setChatThreadLink,
-  startLinkedChat,
-  useChatEvent,
-} from "../lib/chat";
+import { notifyChatHistoryUpdated, notifyChatNoteRelocated } from "../lib/chat";
 import { useNoteUpdates } from "../lib/notes";
 import { notePath, openNoteInNewWindow, useSpace } from "../lib/space";
 import { useTitle } from "../lib/title";
-import { isOverdue, STATUS_LABELS, useTaskChanges, useTaskPanel, type TaskItem } from "../lib/tasks";
+import { useTaskChanges, type TaskItem } from "../lib/tasks";
 import NoteHistoryModal, { type RestoredNote } from "../components/NoteHistoryModal";
 import { isTyping } from "../components/markupCore";
 import NoteEditor from "../components/NoteEditor";
 import NoteMarkdown from "../components/NoteMarkdown";
 import { NOTE_COLUMN } from "../components/noteFormatting";
-import Popover from "../components/Popover";
 import WhiteboardView from "../components/WhiteboardView";
 import { COLLAPSE_ICON, EXPAND_ICON, WhiteboardFrame } from "../components/WhiteboardWidget";
 import { Segment, ToolIcon } from "../components/markupUi";
@@ -432,13 +424,12 @@ export default function NotePage() {
   // A note's tags can always be edited, drafts and published notes alike; a template's are only shown.
   const tagsEditable = state !== null;
   // A note's conversations with the Co-pilot (not a template's), left out of print.
-  const linkedChats = !isTemplate && path && note.state === "ok" ? (
-    <div className="print:hidden">
-      <LinkedChats spaceId={spaceId} notePath={path} />
-    </div>
-  ) : null;
+  const references =
+    !isTemplate && path && note.state === "ok" ? (
+      <NoteReferences key={`${spaceId}:${path}`} spaceId={spaceId} path={path} tasks={tasks} refreshToken={note.note} />
+    ) : null;
   const details =
-    props.length > 0 || tasks.length > 0 || tags.length > 0 || tagsEditable || linkedChats ? (
+    props.length > 0 || tasks.length > 0 || tags.length > 0 || tagsEditable || references ? (
       <>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
           {props.length > 0 && (
@@ -462,8 +453,7 @@ export default function NotePage() {
           )}
         </div>
         {tagError && <p className="-mt-3 print:hidden text-[15px] text-accent">Could not update the tags ({tagError}).</p>}
-        {tasks.length > 0 && <LinkedTasks tasks={tasks} />}
-        {linkedChats}
+        {references}
       </>
     ) : null;
 
@@ -833,206 +823,3 @@ function RestoredToast({ label, onClose }: { label: string; onClose: () => void 
 }
 
 const DRAFT_TAG = "border-accent/60 text-accent";
-
-function LinkedTasks({ tasks }: { tasks: TaskItem[] }) {
-  const { taskId, openTask } = useTaskPanel();
-  return (
-    <section aria-label="Linked tasks" className="rounded-lg border border-border-default bg-surface-raised">
-      <h2 className="flex items-center justify-between border-b border-border-default px-4 py-2 text-xs font-medium uppercase tracking-wider text-text-muted">
-        <span>Linked tasks</span>
-        <Link to="/tasks/backlog" className="print:hidden normal-case tracking-normal text-accent hover:underline">
-          Backlog
-        </Link>
-      </h2>
-      <ul className="divide-y divide-border-default/60">
-        {tasks.map((task) => (
-          <li key={task.id} className={`flex items-center gap-2 px-4 py-2 text-[15px] ${taskId === task.id ? "bg-surface-active" : ""}`}>
-            <button
-              type="button"
-              onClick={() => openTask(task.id)}
-              title="Open task details"
-              className={`flex-1 truncate text-left hover:underline ${task.status === "done" ? "text-text-muted line-through" : "text-text-primary"}`}
-            >
-              {task.title}
-            </button>
-            {task.project_code && (
-              <ProjectTag code={task.project_code} color={task.project_color} />
-            )}
-            <Tag className={NEUTRAL_TAG}>{STATUS_LABELS[task.status]}</Tag>
-            {task.assignee && <span className="text-xs text-text-muted">👤 {task.assignee}</span>}
-            {task.deadline && (
-              <span className={`font-mono text-xs ${isOverdue(task) ? "text-accent" : "text-text-muted"}`}>
-                {formatDay(task.deadline)}
-              </span>
-            )}
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-/** A saved conversation as the note page lists it (see ChatThread in CopilotChat). */
-type LinkedThread = { id: string; title: string; updatedAt: number; entries?: unknown[]; linkedNotes?: string[] };
-
-/** When a conversation was last active, e.g. "5m ago", "Yesterday" or "Mar 4". */
-function chatTime(time: number): string {
-  const minutes = Math.floor((Date.now() - time) / 60_000);
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const day = (t: number) => new Date(t).setHours(0, 0, 0, 0);
-  const days = Math.round((day(Date.now()) - day(time)) / 86_400_000);
-  if (days === 0) return `${Math.floor(minutes / 60)}h ago`;
-  if (days === 1) return "Yesterday";
-  return new Date(time).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-/**
- * The Co-pilot conversations linked to the note (GET /api/chat/history?note_path=): each opens in the chat, or is
- * unlinked; a new one can be started linked to the note, or an existing one linked. The chat makes the change (see
- * lib/chat), and tells the page once it's saved.
- */
-function LinkedChats({ spaceId, notePath: path }: { spaceId: number; notePath: string }) {
-  const [threads, setThreads] = useState<LinkedThread[]>([]);
-  const [picker, setPicker] = useState(false);
-  const [all, setAll] = useState<LinkedThread[] | null>(null);
-  const pickerRef = useRef<HTMLButtonElement>(null);
-  const emptyPickerRef = useRef<HTMLButtonElement>(null);
-
-  const load = useCallback(
-    async (signal?: AbortSignal) => {
-      try {
-        const query = new URLSearchParams({ space_id: String(spaceId), note_path: path });
-        const data = await getJson<{ threads: LinkedThread[] }>(`/api/chat/history?${query}`, signal);
-        setThreads([...(data.threads ?? [])].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)));
-      } catch {
-        // ignore: the list stays as it was
-      }
-    },
-    [spaceId, path],
-  );
-
-  useEffect(() => {
-    setThreads([]);
-    setPicker(false);
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
-
-  useChatEvent<{ spaceId: number }>(CHAT_HISTORY_UPDATED, (detail) => {
-    if (detail.spaceId === spaceId) void load();
-  });
-
-  async function openPicker() {
-    setPicker((open) => !open);
-    setAll(null);
-    try {
-      const data = await getJson<{ threads: LinkedThread[] }>(`/api/chat/history?space_id=${spaceId}`);
-      setAll([...(data.threads ?? [])].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)));
-    } catch {
-      setAll([]);
-    }
-  }
-
-  const linkedIds = new Set(threads.map((t) => t.id));
-  const unlinked = (all ?? []).filter((t) => !linkedIds.has(t.id));
-  const pickerPopover = (anchor: typeof pickerRef) => (
-    <Popover anchor={anchor} open={picker} onClose={() => setPicker(false)} label="Link a conversation" role="dialog" align="end" className="w-72">
-      <button
-        type="button"
-        onClick={() => {
-          setPicker(false);
-          startLinkedChat(spaceId, path);
-        }}
-        className="flex w-full items-center gap-2 border-b border-border-default px-2.5 py-2 text-left text-xs font-medium text-accent hover:bg-surface-hover"
-      >
-        + Start new linked chat
-      </button>
-      <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wider text-text-muted">Link an existing chat</div>
-      {all === null ? (
-        <p className="px-2.5 pb-2 text-xs text-text-muted">Loading…</p>
-      ) : unlinked.length === 0 ? (
-        <p className="px-2.5 pb-2 text-xs text-text-muted">No other conversations in this space.</p>
-      ) : (
-        <div className="max-h-64 overflow-y-auto pb-1">
-          {unlinked.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => {
-                setPicker(false);
-                setChatThreadLink(spaceId, t.id, path, "link");
-              }}
-              className="flex w-full flex-col items-start gap-0.5 rounded px-2.5 py-1.5 text-left hover:bg-surface-hover"
-            >
-              <span className="w-full truncate text-xs text-text-primary">{t.title || "New chat"}</span>
-              <span className="text-[11px] text-text-muted">{chatTime(t.updatedAt)}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </Popover>
-  );
-
-  if (threads.length === 0) {
-    return (
-      <div className="flex items-center gap-2 text-xs text-text-muted">
-        <span>No linked conversations.</span>
-        <button ref={emptyPickerRef} type="button" onClick={() => void openPicker()} aria-expanded={picker} className="text-accent hover:underline">
-          + Link chat
-        </button>
-        {pickerPopover(emptyPickerRef)}
-      </div>
-    );
-  }
-
-  return (
-    <section aria-label="Linked conversations" className="rounded-lg border border-border-default bg-surface-raised">
-      <h2 className="flex items-center justify-between border-b border-border-default px-4 py-2 text-xs font-medium uppercase tracking-wider text-text-muted">
-        <span>Linked conversations ({threads.length})</span>
-        <span className="flex items-center gap-3 normal-case tracking-normal">
-          <button type="button" onClick={() => startLinkedChat(spaceId, path)} className="text-accent hover:underline">
-            New chat
-          </button>
-          <button ref={pickerRef} type="button" onClick={() => void openPicker()} aria-expanded={picker} className="text-accent hover:underline">
-            + Link
-          </button>
-        </span>
-      </h2>
-      {pickerPopover(pickerRef)}
-      <ul className="divide-y divide-border-default/60">
-        {threads.map((t) => {
-          const count = t.entries?.length ?? 0;
-          return (
-            <li key={t.id} className="group flex items-center gap-2 px-4 py-2 text-[15px]">
-              <button
-                type="button"
-                onClick={() => openChatThread(spaceId, t.id)}
-                title="Open in the Co-pilot chat"
-                className="flex-1 truncate text-left text-text-primary hover:underline"
-              >
-                {t.title || "New chat"}
-              </button>
-              <span className="shrink-0 text-xs text-text-muted">
-                {count} message{count === 1 ? "" : "s"} · {chatTime(t.updatedAt)}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setThreads((current) => current.filter((x) => x.id !== t.id));
-                  setChatThreadLink(spaceId, t.id, path, "unlink");
-                }}
-                aria-label={`Unlink “${t.title}”`}
-                title="Unlink this conversation from the note"
-                className="shrink-0 rounded px-1 text-text-muted opacity-60 hover:bg-surface-hover hover:text-text-primary focus-visible:opacity-100 group-hover:opacity-100"
-              >
-                ×
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
-  );
-}

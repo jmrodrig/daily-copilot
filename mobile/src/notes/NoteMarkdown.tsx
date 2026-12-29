@@ -13,6 +13,11 @@ import { BARE_SERVER_PATH, decodeServerPath, isServerPath, trimPath } from "../l
 import { apiUrl } from "../lib/platform";
 import { isHttpUrl, notePathFromHref, refKind, taskIdFromHref } from "../lib/refs";
 import { liftCellColors, NOTE_HTML_SCHEMA } from "./mobileNoteFormatting";
+import { PillContent } from "./RefPill";
+import { useLongPress } from "./useLongPress";
+
+/** A pill's label as plain text (react-markdown hands over React children). */
+const labelOf = (children: ReactNode): string => (typeof children === "string" ? children : Array.isArray(children) ? children.map(labelOf).join("") : "");
 
 export type NoteMarkdownHandlers = {
   onOpenTask: (id: number) => void;
@@ -161,6 +166,26 @@ function DesktopCard({ kind, data }: { kind: string; data: string }) {
   );
 }
 
+/** A published task pill: a tap or a 450ms hold opens the task in place. */
+function TaskPillButton({ id, href, label, onOpen }: { id: number | null; href: string; label: string; onOpen: (id: number) => void }) {
+  const press = useLongPress(id ? () => onOpen(id) : undefined);
+  return (
+    <button
+      type="button"
+      {...press.handlers}
+      data-longpress=""
+      data-pressing={String(press.pressing)}
+      onClick={() => {
+        if (press.swallowClick()) return;
+        if (id) onOpen(id);
+      }}
+      className="reference-pill task"
+    >
+      <PillContent kind="task" href={href} label={label} />
+    </button>
+  );
+}
+
 function makeComponents(h: NoteMarkdownHandlers): Components {
   return {
     img: (props) => <NoteImage {...props} onOpen={h.onOpenImage} />,
@@ -198,23 +223,19 @@ function makeComponents(h: NoteMarkdownHandlers): Components {
       const kind = refKind(title, href);
       if (kind === "task") {
         const id = taskIdFromHref(href);
-        return (
-          <button type="button" onClick={() => id && h.onOpenTask(id)} className="reference-pill task">
-            <span className="reference-pill-label">{children}</span>
-          </button>
-        );
+        return <TaskPillButton id={id} href={href} label={labelOf(children)} onOpen={h.onOpenTask} />;
       }
       if (kind === "note") {
         return (
           <button type="button" onClick={() => h.onOpenNote(notePathFromHref(href))} className="reference-pill note">
-            <span className="reference-pill-label">{children}</span>
+            <PillContent kind="note" href={href} label={labelOf(children)} />
           </button>
         );
       }
       if (isHttpUrl(href)) {
         return (
           <a href={href} target="_blank" rel="noopener noreferrer" className={kind === "url" ? "reference-pill url" : undefined}>
-            {kind === "url" ? <span className="reference-pill-label">{children}</span> : children}
+            {kind === "url" ? <PillContent kind="url" href={href} label={labelOf(children)} /> : children}
           </a>
         );
       }

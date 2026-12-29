@@ -16,6 +16,7 @@ export default function Sheet({
   children,
   footer,
   full = false,
+  tall = false,
 }: {
   label: string;
   onClose: () => void;
@@ -24,6 +25,8 @@ export default function Sheet({
   footer?: ReactNode;
   /** Takes the whole visible height (pickers). */
   full?: boolean;
+  /** About 92% of the visible height (the task sheet), leaving the scrim visible above it. */
+  tall?: boolean;
 }) {
   useLayerHistory(true, onClose);
   const vvh = useVisualViewportHeight();
@@ -61,6 +64,7 @@ export default function Sheet({
   };
 
   const maxHeight = Math.max(240, vvh - 8);
+  const tallHeight = Math.min(maxHeight, Math.round(vvh * 0.92));
   return (
     <div className="fixed inset-x-0 top-0 z-50 flex flex-col justify-end" style={{ height: vvh }} onKeyDown={onKeyDown}>
       <div className="absolute inset-0 animate-fade-in bg-black/60" onClick={() => dismissTopLayer()} data-testid="scrim" aria-hidden="true" />
@@ -71,7 +75,7 @@ export default function Sheet({
         aria-label={label}
         tabIndex={-1}
         className="chrome relative flex animate-sheet-in flex-col rounded-t-2xl border border-b-0 border-border-light bg-surface-raised shadow-2xl"
-        style={{ maxHeight, height: full ? maxHeight : undefined, transform: drag ? `translateY(${drag}px)` : undefined, transition: drag ? "none" : undefined }}
+        style={{ maxHeight, height: tall ? tallHeight : full ? maxHeight : undefined, transform: drag ? `translateY(${drag}px)` : undefined, transition: drag ? "none" : undefined }}
       >
         <div
           className="flex-none touch-none"

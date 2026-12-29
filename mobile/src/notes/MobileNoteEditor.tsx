@@ -9,11 +9,16 @@ import StarterKit from "@tiptap/starter-kit";
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from "react";
 
 import { Close } from "../components/icons";
-import { downscaleImage, fetchUrlMetadata, getJson, isNetworkError, sendJson, uploadImage, ApiError, message } from "../lib/api";
+import { getJson, isNetworkError, sendJson, ApiError } from "../lib/api";
 import { useConnection } from "../lib/connection";
 import { isServerPath } from "../lib/localPaths";
 import type { NoteFile } from "../lib/types";
-import EditorToolbar from "./EditorToolbar";
+import type { TaskItem as TaskRecord } from "../lib/types";
+import EditorToolbar, { type ToolbarHandle } from "./EditorToolbar";
+import NoteTaskCreate from "./NoteTaskCreate";
+import { RefPillActionsContext } from "./RefPill";
+import { createSlashExtension, SlashMenu, type SlashControl, type SlashItem, type SlashState } from "./mobileSlashCommand";
+import { pasteWebUrl, startImageUpload } from "./editorShared";
 import {
   AlignedBlocks,
   AlignedHeading,
@@ -30,8 +35,8 @@ import {
   ReferencePill,
   SizedImage,
 } from "./mobileNoteFormatting";
-import { LinkedTasks } from "./Tasks";
-import { UploadChip, uploads } from "./uploads";
+import NoteReferences from "./NoteReferences";
+import { UploadChip } from "./uploads";
 
 export type SaveState = "saved" | "dirty" | "saving" | "failed" | "offline";
 
@@ -45,7 +50,6 @@ export type EditorHandle = {
 const DEBOUNCE_MS = 2000;
 const RETRY_MS = 5000;
 const cleanTag = (raw: string) => raw.trim().replace(/^#+/, "").trim().toLowerCase().replace(/\s+/g, "-");
-let uid = 0;
 
 type Props = {
   spaceId: number;
@@ -55,6 +59,7 @@ type Props = {
   onPath: (path: string) => void;
   onSaveState: (s: SaveState) => void;
   onOpenTask: (id: number) => void;
+  onOpenNote: (path: string) => void;
 };
 
 /**
@@ -63,7 +68,7 @@ type Props = {
  * Desktop widgets show as locked cards that can't be removed or changed; tables keep their shape; nothing else is
  * rewritten, so a note edited here reads the same on the desktop.
  */
-const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEditor({ spaceId, note, title: initialTitle, focusBody, onPath, onSaveState, onOpenTask }, ref) {
+const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEditor({ spaceId, note, title: initialTitle, focusBody, onPath, onSaveState, onOpenTask, onOpenNote }, ref) {
   const pathRef = useRef(note.path);
   const [titleText, setTitleText] = useState(initialTitle);
   const [tags, setTags] = useState<string[]>(() => (Array.isArray(note.frontmatter.tags) ? (note.frontmatter.tags as unknown[]).map(String) : []));
@@ -71,7 +76,14 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
   const [tagInput, setTagInput] = useState<string | null>(null);
   const [allTags, setAllTags] = useState<string[]>([]);
   const [taskKey, setTaskKey] = useState(0);
+  const [savedCount, setSavedCount] = useState(0);
   const connection = useConnection();
+  // The "/" menu and the task sheets a note can open (from "/", Attach → Create task).
+  const [slash, setSlash] = useState<SlashState | null>(null);
+  const [creating, setCreating] = useState<{ title: string; from: number; to: number } | null>(null);
+  const slashKey = useRef<(e: KeyboardEvent) => boolean>(() => false);
+  const slashControl = useRef<SlashControl>({ dismissedFrom: null });
+  const toolbar = useRef<ToolbarHandle | null>(null);
 
   const latest = useRef({ content: note.content, title: initialTitle, tags });
   const dirty = useRef({ body: false, title: false, tags: false });
@@ -85,7 +97,10 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
   const report = useCallback(
     (s: SaveState) => {
       saveStateRef.current = s;
-      if (mounted.current) onSaveState(s);
+      if (mounted.current) {
+        onSaveState(s);
+        if (s === "saved") setSavedCount((n) => n + 1);
+      }
     },
     [onSaveState],
   );
@@ -164,56 +179,6 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
   flushRef.current = flush;
 
   // ---- The editor ----------------------------------------------------------------------------------------------------
-  const startUpload = useCallback(
-    (editor: Editor, file: File) => {
-      const id = `up${++uid}`;
-      const controller = { abort: new AbortController() };
-      const run = async () => {
-        controller.abort = new AbortController();
-        uploads.patch(id, { status: "uploading", progress: 0, error: undefined });
-        try {
-          const small = await downscaleImage(file);
-          const res = await uploadImage(spaceId, small, { signal: controller.abort.signal, onProgress: (p) => uploads.patch(id, { progress: p }) });
-          if (editor.isDestroyed) return;
-          let at = -1;
-          let size = 0;
-          editor.state.doc.descendants((node, pos) => {
-            if (node.type.name === "uploadChip" && node.attrs.id === id) {
-              at = pos;
-              size = node.nodeSize;
-            }
-          });
-          uploads.delete(id);
-          if (at >= 0) {
-            editor
-              .chain()
-              .insertContentAt({ from: at, to: at + size }, { type: "paragraph", content: [{ type: "image", attrs: { src: res.url, alt: file.name.replace(/\.\w+$/, "") } }] })
-              .run();
-          }
-        } catch (err) {
-          if ((err as Error)?.name === "AbortError") return;
-          uploads.patch(id, { status: "failed", error: isNetworkError(err) ? "offline" : message(err) });
-        }
-      };
-      const remove = () => {
-        controller.abort.abort();
-        uploads.delete(id);
-        if (editor.isDestroyed) return;
-        editor.state.doc.descendants((node, pos) => {
-          if (node.type.name === "uploadChip" && node.attrs.id === id) {
-            editor.chain().deleteRange({ from: pos, to: pos + node.nodeSize }).run();
-            return false;
-          }
-          return true;
-        });
-      };
-      uploads.set({ id, name: file.name, progress: 0, status: "uploading", cancel: remove, retry: () => void run() });
-      editor.chain().focus().insertContent({ type: "uploadChip", attrs: { id } }).run();
-      void run();
-    },
-    [spaceId],
-  );
-
   const extensions = useMemo(
     () => [
       StarterKit.configure({ link: false, paragraph: false, heading: false }),
@@ -239,6 +204,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
       Markdown,
       ReferencePill,
       UploadChip,
+      createSlashExtension({ onState: setSlash, onKey: (e) => slashKey.current(e), control: slashControl.current }),
     ],
     [],
   );
@@ -263,35 +229,8 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
     editable: true,
     editorProps: {
       attributes: { class: "note-body", "aria-label": "Note body", spellcheck: "true", autocapitalize: "sentences", enterkeyhint: "enter" },
-      // A pasted web address becomes a link pill (never a server path); its label is swapped for the page title when known.
-      handlePaste: (view, event) => {
-        const text = event.clipboardData?.getData("text/plain")?.trim() ?? "";
-        const live = editorRef.current;
-        if (!live || !/^https?:\/\/[^\s<>"]+$/i.test(text) || isServerPath(text)) return false;
-        const { $from, from, to } = view.state.selection;
-        if ($from.parent.type.spec.code || $from.marks().some((m) => m.type.spec.code)) return false;
-        event.preventDefault();
-        const custom = from !== to ? view.state.doc.textBetween(from, to, " ").trim() : "";
-        live
-          .chain()
-          .focus()
-          .insertContent([{ type: "referencePill", attrs: { kind: "url", href: text, label: custom || text } }, { type: "text", text: " " }])
-          .run();
-        if (!custom) {
-          void fetchUrlMetadata(text).then((title) => {
-            if (!title || live.isDestroyed) return;
-            const { state } = live.view;
-            const tr = state.tr;
-            state.doc.descendants((node, pos) => {
-              if (node.type.name === "referencePill" && node.attrs.kind === "url" && node.attrs.href === text && node.attrs.label === text) {
-                tr.setNodeMarkup(pos, undefined, { ...node.attrs, label: title });
-              }
-            });
-            if (tr.docChanged) live.view.dispatch(tr.setMeta("addToHistory", false));
-          });
-        }
-        return true;
-      },
+      // A pasted web address becomes a link pill (never a server path).
+      handlePaste: pasteWebUrl(() => editorRef.current),
     },
     // Only a real change to the document counts as an edit (not selection, focus or a decoration).
     onUpdate: ({ editor, transaction, appendedTransactions }) => {
@@ -384,10 +323,45 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
       : [];
 
   const onFiles = (files: File[]) => {
-    if (editorRef.current) files.forEach((f) => startUpload(editorRef.current!, f));
+    if (editorRef.current) files.forEach((f) => startImageUpload(editorRef.current!, spaceId, f));
+  };
+
+  const pickSlash = (item: SlashItem) => {
+    const ed = editorRef.current;
+    if (!ed || !slash) return;
+    const { from, to } = slash;
+    ed.chain().focus().deleteRange({ from, to }).run();
+    setSlash(null);
+    if (item.kind === "task") setCreating({ title: "", from, to: from });
+    else toolbar.current?.openPopover(item.kind === "link-task" ? "task" : item.kind === "link-note" ? "note" : "link");
+  };
+
+  /** Attach → Create task: the selected words (if any) become the title and are replaced by the new task's pill. */
+  const startCreateFromSelection = () => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const { from, to } = ed.state.selection;
+    setCreating({ title: from === to ? "" : ed.state.doc.textBetween(from, to, " ").trim(), from, to });
+  };
+
+  const taskCreated = (task: TaskRecord) => {
+    const ed = editorRef.current;
+    const at = creating;
+    setCreating(null);
+    setTaskKey((k) => k + 1);
+    if (!ed || !at) return;
+    const size = ed.state.doc.content.size;
+    ed.chain()
+      .focus()
+      .insertContentAt({ from: Math.min(at.from, size), to: Math.min(at.to, size) }, [
+        { type: "referencePill", attrs: { kind: "task", href: `/tasks/backlog?taskId=${task.id}`, label: task.title } },
+        { type: "text", text: " " },
+      ])
+      .run();
   };
 
   return (
+    <RefPillActionsContext.Provider value={{ onOpenTask }}>
     <div className="flex min-h-0 flex-1 flex-col">
       <div ref={scroller} className="scroll-y min-h-0 flex-1 px-4 pb-6 pt-3" data-testid="editor-scroll">
         <textarea
@@ -477,15 +451,18 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
         )}
 
         <div className="mt-3">
-          <LinkedTasks notePath={pathRef.current} onOpen={onOpenTask} compact refreshKey={taskKey} />
+          <NoteReferences notePath={pathRef.current} onOpenTask={onOpenTask} onOpenNote={(p) => void flush().then(() => onOpenNote(p))} refreshKey={taskKey + savedCount} />
         </div>
 
         <div className="relative mt-4">
           <EditorContent editor={editor} />
         </div>
       </div>
-      {editor && <EditorToolbar editor={editor} spaceId={spaceId} onFiles={onFiles} notePath={pathRef.current} />}
+      {editor && <EditorToolbar editor={editor} spaceId={spaceId} onFiles={onFiles} notePath={pathRef.current} onCreateTask={startCreateFromSelection} handleRef={toolbar} />}
+      {slash && <SlashMenu state={slash} onPick={pickSlash} onDismiss={() => { slashControl.current.dismissedFrom = slash.from; setSlash(null); }} keyRef={slashKey} />}
+      {creating && <NoteTaskCreate notePath={pathRef.current} initialTitle={creating.title} onCreated={taskCreated} onClose={() => setCreating(null)} />}
     </div>
+    </RefPillActionsContext.Provider>
   );
 });
 

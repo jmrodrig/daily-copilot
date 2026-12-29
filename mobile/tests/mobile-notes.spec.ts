@@ -69,6 +69,26 @@ test.describe("notes tree", () => {
     await expect(page.getByRole("tab", { name: "Tree" })).toBeVisible();
   });
 
+  test("compact Tree/Recent toggle sits in the header, right of the title, above search", async ({ page }) => {
+    await boot(page);
+    const tabs = page.getByRole("tablist", { name: "Notes view" });
+    const tb = (await tabs.boundingBox())!;
+    const h1 = (await page.getByRole("heading", { name: "Notes", level: 1 }).boundingBox())!;
+    const search = (await page.getByRole("searchbox", { name: "Search notes or tags" }).boundingBox())!;
+    expect(tb.width).toBeLessThanOrEqual(100);
+    expect(tb.height).toBeLessThanOrEqual(40);
+    expect(tb.x).toBeGreaterThan(h1.x + h1.width);
+    expect(tb.y + tb.height).toBeLessThanOrEqual(search.y);
+    expect(tb.x + tb.width).toBeGreaterThan(page.viewportSize()!.width - 24);
+    await expect(page.getByRole("tab", { name: "Tree" })).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("tab", { name: "Recent" }).click();
+    await expect(page.getByRole("tab", { name: "Recent" })).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("tab", { name: "Tree" }).click();
+    await expect(page.getByRole("tab", { name: "Tree" })).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("searchbox", { name: "Search notes or tags" }).fill("rudder");
+    await expect(tabs).toHaveCount(0);
+  });
+
   test("recent view groups by day and shows a skeleton while loading", async ({ page }) => {
     const mock = new Mock();
     mock.recentDelay = 1500;
@@ -243,8 +263,9 @@ test.describe("viewer", () => {
     await openRudder(page);
     await shot(page, "08a-viewer-top");
 
-    // Linked tasks (44px rows) with status, title and due date.
-    const tasks = page.getByRole("region", { name: "Linked tasks" });
+    // Linked tasks (44px rows) with status, title and due date, inside the collapsed-by-default References.
+    await page.getByTestId("references-toggle").click();
+    const tasks = page.getByRole("region", { name: "References" });
     await expect(tasks).toContainText("Order the steel");
     await expect(tasks).toContainText("In progress");
     await expect(tasks).toContainText("overdue 2026-12-01");
@@ -310,28 +331,28 @@ test.describe("viewer", () => {
     expect(errors).toEqual([]);
   });
 
-  test("a linked task opens a read-only preview sheet; a failed load can be retried", async ({ page }) => {
+  test("a linked task opens the task sheet; a failed load can be retried", async ({ page }) => {
     const mock = new Mock();
     mock.failTasks = true;
     await boot(page, mock);
     await openRudder(page);
+    await page.getByTestId("references-toggle").click();
     await expect(page.getByRole("alert").filter({ hasText: "Couldn't load linked tasks" })).toBeVisible();
     await shot(page, "09a-linked-tasks-error");
     // The note is still readable.
     await expect(page.getByTestId("note-body")).toContainText("Rudder stock scantlings follow");
     mock.failTasks = false;
     await page.getByRole("button", { name: "Retry" }).click();
-    await page.getByRole("region", { name: "Linked tasks" }).getByRole("button", { name: /Order the steel/ }).click();
-    const sheet = page.getByRole("dialog", { name: "Task preview" });
+    await page.getByRole("region", { name: "References" }).getByRole("button", { name: /Order the steel/ }).click();
+    const sheet = page.getByRole("dialog", { name: "Task 12" });
     await expect(sheet).toContainText("TASK #12");
-    await expect(sheet).toContainText("High");
+    await expect(sheet.getByLabel("Title")).toHaveValue("Order the steel");
+    await expect(sheet.getByLabel("Priority")).toHaveValue("high");
     await expect(sheet).toContainText("AM");
-    await expect(sheet).toContainText("2026-12-01");
-    await expect(sheet).toContainText("Editing arrives with the Tasks tab");
-    await expect(sheet.locator("input, textarea")).toHaveCount(0);
+    await expect(sheet.getByLabel("Due date")).toHaveValue("2026-12-01");
     // The description's server path is inert too.
     await expect(sheet.locator(".inert-path")).toHaveText("Y:\\Specs\\steel.pdf");
-    await shot(page, "09b-task-preview");
+    await shot(page, "09b-task-sheet-from-note");
     await page.goBack();
     await expect(sheet).toHaveCount(0);
     await expect(page.getByTestId("viewer-title")).toBeVisible();
@@ -341,7 +362,7 @@ test.describe("viewer", () => {
     await boot(page);
     await openRudder(page);
     await page.getByTestId("note-body").getByRole("button", { name: "Order the steel" }).click();
-    await expect(page.getByRole("dialog", { name: "Task preview" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Task 12" })).toBeVisible();
     await page.goBack();
     await page.getByTestId("note-body").getByRole("button", { name: "Stability booklet" }).click();
     // The referenced note is a draft: it opens on top of this one, straight in the editor.
@@ -674,13 +695,12 @@ test.describe("shell", () => {
     expect(await page.evaluate(() => localStorage.getItem("copilot.mobile.space"))).toBe("2");
   });
 
-  test("Tasks and Co-Pilot are honest placeholders; Back returns to Notes", async ({ page }) => {
+  test("Tasks is the real tab and Co-Pilot an honest placeholder; Back returns to Notes", async ({ page }) => {
     await boot(page);
     await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Tasks" }).click();
     await expect(page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
-    await expect(page.getByText("Tasks aren't in the mobile app yet. Use the desktop for now.")).toBeVisible();
-    await expect(page.getByText(/milestone/i)).toHaveCount(0);
-    await shot(page, "19a-tasks-placeholder");
+    await expect(page.getByTestId("tasks-tab")).toBeVisible();
+    await expect(page.getByText("Tasks aren't in the mobile app yet. Use the desktop for now.")).toHaveCount(0);
     await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Co-Pilot" }).click();
     await expect(page.getByText("Co-Pilot chat isn't in the mobile app yet. Use the desktop for now.")).toBeVisible();
     await shot(page, "19b-copilot-placeholder");

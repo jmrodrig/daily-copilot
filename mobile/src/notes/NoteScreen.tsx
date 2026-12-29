@@ -9,13 +9,16 @@ import type { NoteFile } from "../lib/types";
 import Lightbox from "./Lightbox";
 import MobileNoteEditor, { type EditorHandle, type SaveState } from "./MobileNoteEditor";
 import NoteMarkdown from "./NoteMarkdown";
-import { LinkedTasks, TaskPreviewSheet } from "./Tasks";
+import TaskDetailSheet from "../tasks/TaskDetailSheet";
+import NoteReferences from "./NoteReferences";
 
 const stemOf = (path: string) => (path.split("/").pop() ?? path).replace(/\.md$/i, "");
 const noteTitle = (note: NoteFile) => (typeof note.frontmatter.title === "string" && note.frontmatter.title ? note.frontmatter.title : stemOf(note.path));
 const noteTags = (note: NoteFile) => (Array.isArray(note.frontmatter.tags) ? (note.frontmatter.tags as unknown[]).map(String) : []);
 
-export type NoteEntry = { id: number; path: string; edit: boolean; focusBody?: boolean };
+/** Where Back goes when the note was opened from a task sheet: the Tasks tab, with that task open again. */
+export type NoteReturn = { tab: "tasks"; taskId: number };
+export type NoteEntry = { id: number; path: string; edit: boolean; focusBody?: boolean; returnTo?: NoteReturn };
 
 const SAVE_LABEL: Record<SaveState, string> = {
   saved: "draft · Saved",
@@ -199,6 +202,7 @@ export default function NoteScreen({
           onPath={onPath}
           onSaveState={setSaveState}
           onOpenTask={setTaskId}
+          onOpenNote={onOpenNote}
         />
       )}
 
@@ -216,7 +220,7 @@ export default function NoteScreen({
             ))}
           </div>
           <div className="mt-4">
-            <LinkedTasks notePath={entry.path} onOpen={setTaskId} />
+            <NoteReferences key={`${entry.id}:${entry.path}`} notePath={entry.path} onOpenTask={setTaskId} onOpenNote={onOpenNote} onChanged={onChanged} refreshKey={note.content.length} />
           </div>
           <div className="mt-5">
             <NoteMarkdown content={note.content} handlers={{ onOpenTask: setTaskId, onOpenNote, onOpenImage: (src, alt) => setImage({ src, alt }) }} />
@@ -224,7 +228,16 @@ export default function NoteScreen({
         </div>
       )}
 
-      {taskId !== null && <TaskPreviewSheet taskId={taskId} onClose={() => setTaskId(null)} />}
+      {taskId !== null && (
+        <TaskDetailSheet
+          taskId={taskId}
+          onClose={() => setTaskId(null)}
+          onOpenNote={(path) => {
+            setTaskId(null);
+            if (path !== entry.path) onOpenNote(path);
+          }}
+        />
+      )}
       {image && <Lightbox src={image.src} alt={image.alt} onClose={() => setImage(null)} />}
     </div>
   );

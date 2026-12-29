@@ -192,6 +192,22 @@ export const Expand = (p: P) => (
   </Icon>
 );
 
+export const Archive = (p: P) => (
+  <Icon {...p}>
+    <path d="M4 5h16v4H4zM5.5 9v9a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9M10 13h4" />
+  </Icon>
+);
+export const Warning = (p: P) => (
+  <Icon {...p}>
+    <path d="M12 4l9 16H3zM12 10v4.5M12 17.2h.01" />
+  </Icon>
+);
+export const Sliders = (p: P) => (
+  <Icon {...p}>
+    <path d="M4 7h9M17 7h3M4 17h3M11 17h9M13 4v6M7 14v6" />
+  </Icon>
+);
+
 /** The Ashlar mark (brand: docs/brand). */
 export function AshlarMark({ size = 30 }: { size?: number }) {
   return (
@@ -205,3 +221,21 @@ export function AshlarMark({ size = 30 }: { size?: number }) {
     </svg>
   );
 }
+export const Send = (p: P) => (
+  <Icon {...p}>
+    <path d="M21 3L10.5 13.5" />
+    <path d="M21 3l-6.5 18-4-7.5L3 9.5z" />
+  </Icon>
+);
+
+export const TreeIcon = (p: P) => (
+  <Icon {...p}>
+    <path d="M5 4v16M5 6h14M5 12h10M5 18h14" />
+  </Icon>
+);
+export const Clock = (p: P) => (
+  <Icon {...p}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M12 7.5V12l3 2" />
+  </Icon>
+);

@@ -48,11 +48,12 @@ body {
   display: none !important;
 }
 
+/* Only the width is reset: a button given `border` by a utility keeps the solid style from Tailwind's base. */
 button {
   font: inherit;
   color: inherit;
   background: none;
-  border: 0;
+  border-width: 0;
   padding: 0;
   cursor: pointer;
 }
@@ -386,6 +387,29 @@ textarea {
   overflow: visible;
   text-overflow: clip;
 }
+.reference-pill .reference-pill-icon {
+  flex: none;
+}
+/* The task's live status: `[TO DO]` in its colour, between the icon and the label. */
+.reference-pill .reference-pill-status {
+  flex: none;
+  font: 600 12px/20px "IBM Plex Mono", monospace;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.ProseMirror .reference-pill .reference-pill-icon,
+.ProseMirror .reference-pill .reference-pill-status {
+  /* A wrapped label keeps the icon and tag on its first line. */
+  margin-top: 0;
+}
+.ProseMirror .reference-pill .reference-pill-icon {
+  margin-top: 3px;
+}
+.ProseMirror-selectednode > .reference-pill,
+.ProseMirror-selectednode.reference-pill {
+  outline: 2px solid #f2b544;
+  outline-offset: 1px;
+}
 .reference-pill.task {
   border-color: rgba(242, 181, 68, 0.5);
 }
@@ -461,10 +485,13 @@ textarea {
 /* ---- Editor ------------------------------------------------------------------------------------------------------ */
 .ProseMirror {
   outline: none;
-  min-height: 40vh;
   caret-color: #f2b544;
   user-select: text;
   -webkit-user-select: text;
+}
+/* The note editor fills the screen; the compact one (task descriptions, comments) sizes itself, see .compact-editor. */
+.ProseMirror:not(.compact-body) {
+  min-height: 40vh;
 }
 .ProseMirror p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);
@@ -518,4 +545,82 @@ textarea {
   100% {
     background-position: 200px 0;
   }
+}
+
+/* ---- Compact rich editor (task description, comments, status-change comment) ---------------------------------------- */
+.compact-editor {
+  position: relative;
+  border: 1px solid #34434d;
+  border-radius: 12px;
+  background: #131b21;
+}
+.compact-editor:focus-within {
+  border-color: #f2b544;
+}
+.compact-editor .compact-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  border-radius: 12px 12px 0 0;
+}
+.compact-editor[data-size="comment"] .compact-scroll {
+  max-height: 120px;
+}
+.compact-editor[data-size="edit"] .compact-scroll {
+  max-height: 180px;
+}
+.compact-editor[data-size="description"] .compact-scroll {
+  max-height: 260px;
+}
+.compact-editor .compact-body {
+  font-size: 16px;
+  line-height: 24px;
+  min-height: 24px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.compact-editor[data-size="comment"] .compact-body {
+  min-height: 24px;
+}
+.compact-editor[data-size="edit"] .compact-body {
+  min-height: 72px;
+}
+.compact-editor[data-size="description"] .compact-body {
+  min-height: 116px;
+}
+.compact-editor .compact-body > * + * {
+  margin-top: 8px;
+}
+.compact-editor .compact-placeholder {
+  position: absolute;
+  left: 12px;
+  top: 10px;
+  pointer-events: none;
+  color: #5d6e79;
+  font-size: 16px;
+  line-height: 24px;
+}
+.compact-editor .compact-toolbar {
+  border-top: 1px solid #25323b;
+  border-radius: 0 0 12px 12px;
+}
+
+/* Long-press on a task pill (opens the task in place): no Android callout, a brass "pressing" cue while the hold builds. */
+.reference-pill.task[data-longpress] {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+  transition: transform 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+.reference-pill.task[data-pressing="true"] {
+  transform: scale(0.97);
+  background: rgba(242, 181, 68, 0.14);
+  border-color: rgba(242, 181, 68, 0.9);
+}
+
+/* The "/" menu */
+.slash-menu {
+  position: fixed;
+  z-index: 90;
 }
