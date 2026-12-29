@@ -2,7 +2,7 @@ import { reportFetch } from "./connection";
 import { apiUrl } from "./platform";
 
 /** The backend's error message (FastAPI `detail`), or the HTTP status. */
-async function errorDetail(res: Response): Promise<string> {
+export async function errorDetail(res: Response): Promise<string> {
   const body = await res.json().catch(() => null);
   if (typeof body?.detail === "string") return body.detail;
   if (Array.isArray(body?.detail) && typeof body.detail[0]?.msg === "string") return body.detail[0].msg;
