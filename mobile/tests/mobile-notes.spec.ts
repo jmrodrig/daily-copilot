@@ -69,6 +69,26 @@ test.describe("notes tree", () => {
     await expect(page.getByRole("tab", { name: "Tree" })).toBeVisible();
   });
 
+  test("compact Tree/Recent toggle sits in the header, right of the title, above search", async ({ page }) => {
+    await boot(page);
+    const tabs = page.getByRole("tablist", { name: "Notes view" });
+    const tb = (await tabs.boundingBox())!;
+    const h1 = (await page.getByRole("heading", { name: "Notes", level: 1 }).boundingBox())!;
+    const search = (await page.getByRole("searchbox", { name: "Search notes or tags" }).boundingBox())!;
+    expect(tb.width).toBeLessThanOrEqual(100);
+    expect(tb.height).toBeLessThanOrEqual(40);
+    expect(tb.x).toBeGreaterThan(h1.x + h1.width);
+    expect(tb.y + tb.height).toBeLessThanOrEqual(search.y);
+    expect(tb.x + tb.width).toBeGreaterThan(page.viewportSize()!.width - 24);
+    await expect(page.getByRole("tab", { name: "Tree" })).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("tab", { name: "Recent" }).click();
+    await expect(page.getByRole("tab", { name: "Recent" })).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("tab", { name: "Tree" }).click();
+    await expect(page.getByRole("tab", { name: "Tree" })).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("searchbox", { name: "Search notes or tags" }).fill("rudder");
+    await expect(tabs).toHaveCount(0);
+  });
+
   test("recent view groups by day and shows a skeleton while loading", async ({ page }) => {
     const mock = new Mock();
     mock.recentDelay = 1500;

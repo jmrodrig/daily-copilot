@@ -339,3 +339,23 @@ Branch: `phase-23-mobile-pwa-tasks`. Do **NOT** merge to `main` and do **NOT** p
 - **Tests & Screenshots (Iris):**
   - **Mobile (`mobile/tests/`):** mock `GET /api/notes/references` & `GET /api/chat/history`; update existing tests looking for `Linked tasks` / `+ Link task` / `+ New task` to expand `References` first; add tests verifying collapsed-by-default subtle height (`< 48px`), summary counts, expanding to reveal Tasks (`+ Link`, `+ New`, open task), Linked notes (tap navigates), and Conversations, plus re-collapsing; capture `m2f3-references-collapsed.png`, `m2f3-references-expanded.png`, `m2f3-references-empty.png` in `mobile/screenshots/`; run `npm run typecheck`, `npm run build`, and `npx playwright test` in `mobile/`.
   - **Desktop (`desktop/tests/`):** add `desktop/tests/note-references.spec.ts` verifying collapsed-by-default `References` trigger on both published & draft notes, summary counts, expanding to show Tasks (opens `TaskPanel`), Linked notes (navigates), and Conversations (opens chat, `+ Link` popover, `New chat`, unlink `×`), capturing `desktop/screenshots/note-references-collapsed.png` and `desktop/screenshots/note-references-expanded.png`; run `npm run typecheck`, `npm run build`, and `npx playwright test tests/note-references.spec.ts tests/reference-pills.spec.ts tests/note-tags.spec.ts tests/chat-history-sync.spec.ts` in `desktop/`.
+
+---
+
+## 8. Compact Notes Tree/Recent Toggle (`mobile/` only — Iris)
+
+Branch: `phase-23-mobile-pwa-tasks` (`mobile/`-only UI work, delegated to Iris). Do **NOT** merge to `main` and do **NOT** push.
+
+- **`mobile/src/components/icons.tsx`:**
+  - Add crisp `TreeView` icon (vertical stem + three branching horizontal rungs, matching Jose's sketched tree icon) and `Clock` icon (for Recent).
+- **`mobile/src/notes/NotesBrowser.tsx`:**
+  - Remove the full-width `Tree | Recent` segmented bar below the search box, reclaiming vertical space above the notes list.
+  - Update the `KNOWLEDGE BASE / Notes` header row to a flex row (`flex items-end justify-between gap-3 px-4 pt-4`) with the title block on the left and, when `!searching`, a compact 2-icon segmented toggle on the right:
+    - Container: `role="tablist" aria-label="Notes view"` with `flex h-9 flex-none overflow-hidden rounded-lg border border-border-light bg-surface-panel` (matching `TasksTab`'s `List | Board` segmented control).
+    - Left tab: `role="tab" aria-label="Tree" title="Tree" aria-selected={view === "tree"}` — `flex h-9 w-11 items-center justify-center` with `bg-accent/15 text-accent` when active, `text-text-secondary` otherwise, rendering the `TreeView` icon (`size={18}`).
+    - Right tab: `role="tab" aria-label="Recent" title="Recent" aria-selected={view === "recent"}` — `flex h-9 w-11 items-center justify-center border-l border-border-light` with `bg-accent/15 text-accent` when active, `text-text-secondary` otherwise, rendering the `Clock` icon (`size={18}`).
+    - Preserve `role="tablist"`, `role="tab"`, `aria-label="Tree"`, `aria-label="Recent"`, and `!searching` visibility so all existing `mobile-notes.spec.ts` assertions continue to work cleanly.
+- **Playwright verification (`mobile/tests/mobile-notes.spec.ts`):**
+  - Add assertions verifying the `Notes view` `tablist` sits in the header row (above the search input, right-aligned beside `Notes`, width `<= 100px`), toggles between Tree and Recent, and hides during search.
+  - Regenerate and visually inspect `mobile/screenshots/01a-tree-collapsed.png` and `mobile/screenshots/04b-recent.png`.
+  - Run `npm run typecheck`, `npm run build`, and `npx playwright test` in `mobile/`.

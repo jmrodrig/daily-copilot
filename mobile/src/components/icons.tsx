@@ -227,3 +227,15 @@ export const Send = (p: P) => (
     <path d="M21 3l-6.5 18-4-7.5L3 9.5z" />
   </Icon>
 );
+
+export const TreeIcon = (p: P) => (
+  <Icon {...p}>
+    <path d="M5 4v16M5 6h14M5 12h10M5 18h14" />
+  </Icon>
+);
+export const Clock = (p: P) => (
+  <Icon {...p}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M12 7.5V12l3 2" />
+  </Icon>
+);

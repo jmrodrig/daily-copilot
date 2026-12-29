@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { ChevronDown, ChevronRight, Close, Doc, Dots, Folder, Plus, Search } from "../components/icons";
+import { ChevronDown, ChevronRight, Clock, Close, Doc, Dots, Folder, Plus, Search, TreeIcon } from "../components/icons";
 import { Pill, ProjectDot, projectColor, projectOf, relativeTime, tint, useLongPress } from "../components/ui";
 import { getJson } from "../lib/api";
 import { useSpace } from "../lib/space";
@@ -100,9 +100,29 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" hidden={hidden} {...(inert ? ({ inert: "" } as object) : {})}>
       <div ref={scroller} className="scroll-y min-h-0 flex-1" data-testid="notes-scroll">
-        <div className="chrome px-4 pt-4">
-          <div className="text-xs font-semibold tracking-[0.06em] text-text-muted">KNOWLEDGE BASE</div>
-          <h1 className="text-[20px] font-semibold leading-[26px] text-text-primary">Notes</h1>
+        <div className="chrome flex items-end justify-between gap-3 px-4 pt-4">
+          <div>
+            <div className="text-xs font-semibold tracking-[0.06em] text-text-muted">KNOWLEDGE BASE</div>
+            <h1 className="text-[20px] font-semibold leading-[26px] text-text-primary">Notes</h1>
+          </div>
+          {!searching && (
+            <div role="tablist" aria-label="Notes view" className="flex h-9 flex-none overflow-hidden rounded-lg border border-border-light bg-surface-panel">
+              {(["tree", "recent"] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  role="tab"
+                  aria-label={v === "tree" ? "Tree" : "Recent"}
+                  title={v === "tree" ? "Tree" : "Recent"}
+                  aria-selected={view === v}
+                  onClick={() => setView(v)}
+                  className={`flex h-9 w-11 items-center justify-center ${v === "recent" ? "border-l border-border-light" : ""} ${view === v ? "bg-accent/15 text-accent" : "text-text-secondary"}`}
+                >
+                  {v === "tree" ? <TreeIcon size={18} /> : <Clock size={18} />}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="sticky top-0 z-10 space-y-2 bg-background px-4 pb-2 pt-3">
@@ -168,22 +188,6 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
                 </button>
               ))}
               {!suggestions.length && <span className="flex h-9 items-center text-sm text-text-muted">{tagError ? "Couldn't load tags" : allTags.length ? "No matching tags" : "Loading tags…"}</span>}
-            </div>
-          )}
-
-          {!searching && (
-            <div role="tablist" aria-label="Notes view" className="flex gap-[3px] rounded-xl border border-border bg-surface-panel p-[3px]">
-              {(["tree", "recent"] as const).map((v) => (
-                <button
-                  key={v}
-                  role="tab"
-                  aria-selected={view === v}
-                  onClick={() => setView(v)}
-                  className={`h-11 flex-1 rounded-[9px] text-sm font-medium ${view === v ? "bg-surface-active text-text-primary shadow-[inset_0_0_0_1px_#34434D]" : "text-text-muted"}`}
-                >
-                  {v === "tree" ? "Tree" : "Recent"}
-                </button>
-              ))}
             </div>
           )}
         </div>
