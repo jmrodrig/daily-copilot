@@ -565,7 +565,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
         )}
 
         <div className="mt-3" hidden={!notePath}>
-          {notePath && <NoteReferences notePath={notePath} onOpenTask={onOpenTask} onOpenNote={(p) => void flush().then(() => onOpenNote(p))} onOpenChat={(id) => void flush().then(() => onOpenChat(id))} onNewChat={(p) => void flush().then(() => onNewChat(p))} refreshKey={taskKey + savedCount} />}
+          {notePath && <NoteReferences notePath={notePath} onOpenTask={onOpenTask} onOpenNote={(p) => void flush().then(() => onOpenNote(p))} onOpenChat={(id) => void flush().then(() => onOpenChat(id))} refreshKey={taskKey + savedCount} />}
         </div>
 
         <div className="relative mt-4">

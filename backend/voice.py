@@ -140,6 +140,43 @@ def new_recording_path(suffix: str = ".wav") -> Path:
     return path
 
 
+# Browsers' MediaRecorder writes WebM without a Duration or Cues, so <audio> can't show its length or seek in it.
+_REMUX_LOCK = threading.Lock()
+
+
+def ensure_seekable_audio(path: Path) -> bool:
+    """Give the WebM recording at `path` a Duration and Cues (a lossless stream-copy remux, then an atomic replace)
+    when it has none; True if it was rewritten. False for anything else (not WebM, already seekable, unreadable):
+    never raises."""
+    if path.suffix.lower() != ".webm" or not path.is_file():
+        return False
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.remux.webm")
+    with _REMUX_LOCK:
+        try:
+            import av  # noqa: PLC0415 - only needed for browser recordings
+
+            with av.open(str(path)) as source:
+                if source.duration is not None and source.duration > 0:
+                    return False
+                in_stream = next(s for s in source.streams if s.type == "audio")
+                with av.open(str(tmp), mode="w", format="webm") as out:
+                    out_stream = out.add_stream_from_template(in_stream)
+                    for packet in source.demux(in_stream):
+                        if packet.dts is None:
+                            continue
+                        packet.stream = out_stream
+                        out.mux(packet)
+            if tmp.stat().st_size <= 0:
+                raise VoiceError("the remuxed file is empty")
+            os.replace(tmp, path)
+            return True
+        except Exception as exc:  # noqa: BLE001 - a corrupt upload or a locked file must not break upload or playback
+            logger.warning("Could not make %s seekable: %s", path.name, exc)
+            return False
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
 # --- Audio devices and capture ---------------------------------------------------------------------------------
 
 
@@ -1203,6 +1240,25 @@ MEETING_TITLE_PROMPT = (
     "Plain text only: no quotes, no trailing punctuation, no markdown, nothing else.\n\n"
     "Transcript:\n{transcript}\n"
 )
+
+
+_MONTHS = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def fallback_meeting_title(recorded_at: str | datetime.datetime | None = None) -> str:
+    """A meeting note's title when none can be generated: "Untitled Meeting on 29 December 2026, 17:47" (English month
+    names whatever the system locale). `recorded_at` is an ISO date-time or a datetime; now when missing or invalid."""
+    dt = recorded_at if isinstance(recorded_at, datetime.datetime) else None
+    if isinstance(recorded_at, str):
+        try:
+            dt = datetime.datetime.fromisoformat(recorded_at)
+        except ValueError:
+            dt = None
+    dt = dt or datetime.datetime.now()
+    return f"Untitled Meeting on {dt.day} {_MONTHS[dt.month - 1]} {dt.year}, {dt:%H:%M}"
 
 
 def transcript_long_enough(transcript: str | None) -> bool:

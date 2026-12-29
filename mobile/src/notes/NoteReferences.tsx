@@ -1,16 +1,13 @@
 import { useCallback, useEffect, useId, useState } from "react";
 
-import { Chat, ChevronRight, Doc, Plus } from "../components/icons";
-import { useToast } from "../components/ui";
+import { Chat, ChevronRight, Doc } from "../components/icons";
 import { message } from "../lib/api";
 import { useChatHistoryUpdated } from "../lib/chatApi";
 import { apiUrl } from "../lib/platform";
 import { useSpace } from "../lib/space";
-import { createTask, fetchTasks, patchTask, useTaskChanges } from "../lib/tasksApi";
+import { fetchTasks, useTaskChanges } from "../lib/tasksApi";
 import type { TaskItem } from "../lib/types";
 import { DueDate, StatusChip } from "../tasks/bits";
-import { TaskPickerSheet } from "../tasks/TaskPicker";
-import NoteTaskCreate from "./NoteTaskCreate";
 
 type LinkedNote = { path: string; title: string; direction: "incoming" | "outgoing" | "both" };
 type LinkedThread = { id: string; title: string; updatedAt: number; entries?: unknown[] };
@@ -44,11 +41,10 @@ const SubHeader = ({ label, children }: { label: string; children?: React.ReactN
   </div>
 );
 const None = () => <p className="px-3 pb-2.5 text-sm text-text-muted">None</p>;
-const linkBtn = "flex h-11 items-center gap-1 px-2 text-sm font-medium text-accent active:bg-surface-active";
 
 /**
  * A note's References: a quiet collapsed row ("References · 2 tasks · 1 note · 1 chat") that opens to its linked tasks
- * (link an existing one or create one), the notes linking to or from it, and its Co-pilot conversations. Collapses again
+ * (read-only), the notes linking to or from it, and its Co-pilot conversations. Collapses again
  * for another note (mount with a `key`). The tasks and the lists load while collapsed, for the summary.
  */
 export default function NoteReferences({
@@ -56,30 +52,22 @@ export default function NoteReferences({
   onOpenTask,
   onOpenNote,
   refreshKey = 0,
-  onChanged,
   onOpenChat,
-  onNewChat,
 }: {
   notePath: string;
   onOpenTask: (id: number) => void;
   onOpenNote: (path: string) => void;
   refreshKey?: number;
-  onChanged?: () => void;
   /** Open a conversation in the Co-Pilot tab. */
   onOpenChat: (threadId: string) => void;
-  /** Start a new Co-Pilot conversation linked to this note. */
-  onNewChat: (notePath: string) => void;
 }) {
   const { spaceId } = useSpace();
-  const toast = useToast();
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [tasks, setTasks] = useState<TaskItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notes, setNotes] = useState<LinkedNote[]>([]);
   const [threads, setThreads] = useState<LinkedThread[]>([]);
-  const [picking, setPicking] = useState(false);
-  const [creating, setCreating] = useState(false);
   const [nonce, setNonce] = useState(0);
   const [chatNonce, setChatNonce] = useState(0);
   // A conversation linked, renamed or saved in Co-Pilot shows here without reopening the note.
@@ -124,17 +112,6 @@ export default function NoteReferences({
     }
   });
 
-  const link = async (run: () => Promise<unknown>, done: string) => {
-    try {
-      await run();
-      toast(done);
-      setNonce((n) => n + 1);
-      onChanged?.();
-    } catch (err) {
-      toast(message(err), "error");
-    }
-  };
-
   const summary = [
     tasks && tasks.length > 0 && plural(tasks.length, "task", "tasks"),
     notes.length > 0 && plural(notes.length, "note", "notes"),
@@ -158,16 +135,7 @@ export default function NoteReferences({
 
       {open && (
         <div id={panelId} className="mb-1 overflow-hidden rounded-xl border border-border/80 bg-surface-panel/60 pb-1">
-          <SubHeader label="TASKS">
-            <button type="button" onClick={() => setPicking(true)} className={linkBtn}>
-              <Plus size={14} />
-              Link
-            </button>
-            <button type="button" onClick={() => setCreating(true)} className={linkBtn}>
-              <Plus size={14} />
-              New
-            </button>
-          </SubHeader>
+          <SubHeader label="TASKS" />
           {error ? (
             <div role="alert" className="flex min-h-11 items-center gap-3 px-3 text-sm text-text-secondary">
               <span className="min-w-0 flex-1">Couldn't load linked tasks.</span>
@@ -216,12 +184,7 @@ export default function NoteReferences({
             </ul>
           )}
 
-          <SubHeader label="CONVERSATIONS">
-            <button type="button" onClick={() => onNewChat(notePath)} className={linkBtn}>
-              <Plus size={14} />
-              New
-            </button>
-          </SubHeader>
+          <SubHeader label="CONVERSATIONS" />
           {threads.length === 0 ? (
             <None />
           ) : (
@@ -249,26 +212,6 @@ export default function NoteReferences({
         </div>
       )}
 
-      {creating && (
-        <NoteTaskCreate
-          notePath={notePath}
-          onCreated={() => {
-            setCreating(false);
-            setNonce((n) => n + 1);
-            onChanged?.();
-          }}
-          onClose={() => setCreating(false)}
-        />
-      )}
-      {picking && (
-        <TaskPickerSheet
-          title="Link a task"
-          exclude={(tasks ?? []).map((t) => t.id)}
-          onPick={(t) => void link(() => patchTask(t.id, { note_path: notePath }), `Linked “${t.title}”`)}
-          onCreate={(title) => void link(() => createTask({ space_id: spaceId, title, status: "todo", note_path: notePath }), `Created “${title}”`)}
-          onClose={() => setPicking(false)}
-        />
-      )}
     </section>
   );
 }

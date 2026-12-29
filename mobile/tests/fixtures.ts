@@ -125,7 +125,23 @@ export class Mock {
 
   title(path: string) {
     const n = this.notes[path];
-    return String(n?.frontmatter.title ?? path.split("/").pop()!.replace(/\.md$/, ""));
+    const stem = path.split("/").pop()!.replace(/\.md$/, "");
+    if (n?.frontmatter.title) return String(n.frontmatter.title);
+    // As backend spaces.note_title: fenced blocks (```listen, ```whiteboard ...) never become the title.
+    let fence: string | null = null;
+    for (const raw of String(n?.content ?? "").split(String.fromCharCode(10))) {
+      const m = /^ {0,3}(`{3,}|~{3,})/.exec(raw);
+      if (fence) {
+        if (m && m[1][0] === fence[0] && m[1].length >= fence.length) fence = null;
+        continue;
+      }
+      if (m) {
+        fence = m[1];
+        continue;
+      }
+      if (raw.trim()) return raw.trim().replace(/^#+\s*/, "") || stem;
+    }
+    return stem;
   }
 
   tree(): FolderOut {
@@ -165,6 +181,26 @@ export class Mock {
       .map(([path, n]) => ({ path, title: this.title(path), state: n.frontmatter.state ?? "published", tags: n.frontmatter.tags ?? [], modified: n.modified }))
       .sort((a, b) => (a.modified < b.modified ? 1 : -1));
   }
+}
+
+/** A real, valid silent 8-bit mono 8 kHz PCM WAV, so <audio> loads and plays in Chromium. */
+function silentWav(seconds: number): Buffer {
+  const rate = 8000;
+  const n = rate * seconds;
+  const b = Buffer.alloc(44 + n, 128);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + n, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate, 28);
+  b.writeUInt16LE(1, 32);
+  b.writeUInt16LE(8, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(n, 40);
+  return b;
 }
 
 const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -272,7 +308,16 @@ export async function mockApi(page: Page, mock = new Mock()): Promise<Mock> {
       const participants = b.block.participants.map((x) => (x.speaker_id === b.speaker_id ? (tag === "tag" ? { ...x, display_name: b.alias!, is_tagged: true } : { ...x, display_name: x.speaker_id, is_tagged: false }) : x));
       return json(route, { block: { ...b.block, participants }, note_updated: true, has_untagged: participants.some((x) => !x.is_tagged), contact: {} });
     }
-    if (p.startsWith("/api/voice/audio/") || p.startsWith("/api/voice/snippets/")) return route.fulfill({ status: 200, contentType: "audio/wav", body: Buffer.alloc(64) });
+    if (p.startsWith("/api/voice/audio/") || p.startsWith("/api/voice/snippets/")) {
+      // Honour Range requests like the real FileResponse, so Chromium can seek.
+      const wav = silentWav(15);
+      const m = /bytes=(\d*)-(\d*)/.exec(req.headers()["range"] ?? "");
+      const headers = { "Accept-Ranges": "bytes" };
+      if (!m) return route.fulfill({ status: 200, contentType: "audio/wav", headers, body: wav });
+      const start = m[1] ? Number(m[1]) : 0;
+      const end = m[2] ? Math.min(Number(m[2]), wav.length - 1) : wav.length - 1;
+      return route.fulfill({ status: 206, contentType: "audio/wav", headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${wav.length}` }, body: wav.subarray(start, end + 1) });
+    }
     if (p === "/api/folders" && method === "POST") {
       mock.emptyFolders.add((body as { path: string }).path);
       return json(route, { name: "x", path: (body as { path: string }).path, folders: [], notes: [] }, 201);

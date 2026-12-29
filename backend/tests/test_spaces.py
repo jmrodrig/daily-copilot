@@ -1235,3 +1235,22 @@ def test_create_note_unique_suffixes_a_taken_path(client):
 def test_create_note_content_is_limited(client):
     too_long = {"space_id": 1, "path": "Big", "content": "x" * 200_001}
     assert client.post("/api/notes", json=too_long).status_code == 422
+
+
+def test_note_title_skips_fenced_widget_blocks():
+    listen = '```listen\n{"id":"lw_1","status":"completed"}\n```'
+    assert spaces.note_title(f"{listen}\n\n# Frame 12 review\n") == "Frame 12 review"
+    assert spaces.note_title(f"\n{listen}\n") == "(empty note)"
+    assert spaces.note_title("```whiteboard\n{}\n```\nSketch notes") == "Sketch notes"
+    assert spaces.note_title("~~~listen\n```\nnot closed by backticks\n~~~\nAfter tildes") == "After tildes"
+    assert spaces.note_title("````listen\n```\nstill inside\n````\nOutside") == "Outside"
+    assert spaces.note_title("Plain first line\n```listen\n{}\n```") == "Plain first line"
+
+
+def test_note_summary_never_titles_a_note_after_its_widget(tmp_path):
+    listen = '```listen\n{"id":"lw_1","status":"idle"}\n```'
+    file_layer.write_note("Meetings/Standup.md", f"{listen}\n", {}, "write_directly", notes_dir=tmp_path)
+    file_layer.write_note("Meetings/Review.md", f"{listen}\n\nAgenda first\n", {}, "write_directly", notes_dir=tmp_path)
+
+    assert spaces.note_summary("Meetings/Standup.md", tmp_path).title == "Standup"
+    assert spaces.note_summary("Meetings/Review.md", tmp_path).title == "Agenda first"

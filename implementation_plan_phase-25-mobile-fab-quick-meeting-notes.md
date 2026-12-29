@@ -305,3 +305,87 @@ Per Jose's review on 2026-12-29 (strictly `mobile/` UI-only — zero `backend/` 
 - `recording-logo` and `note-recording-logo` never exist; `note-meeting-indicator` is visible in `NoteScreen` strictly to the left of `note-open-copilot` (`meetingBox.x + meetingBox.width <= chatBox.x + 2`), and `meeting-indicator` appears in `TopBar` across Notes/Tasks/Co-Pilot while active and disappears when stopped.
 - Real pointer drag-selection assertions for `[data-testid="transcript"]` in BOTH Draft mode (after focusing `.ProseMirror` first) and Published mode (`Minutes/Done.md`): drag with `page.mouse` across a turn paragraph, wait 150ms for any ProseMirror `selectionchange`/`DOMObserver` pass, verify `window.getSelection()?.toString().trim()` contains the selected words and `.ProseMirror-selectednode` count is `0`.
 - Refresh screenshots: `fab-05a-meeting-recording-collapsed.png`, `fab-05-meeting-recording-widget.png`, `fab-07-listen-completed.png`, and replace `fab-06-recording-top-logo.png` with `fab-06-recording-topbar-icon.png` (delete obsolete `mobile/screenshots/fab-06-recording-top-logo.png`).
+
+---
+
+## Feedback Round 3 (Playback duration/progress, slimmer header/Publish, read-only References, intelligible meeting titles, collapsed bar label)
+
+Per Jose's review on 2026-12-29 (Items **A–E** only; Item **F** is a feasibility answer, NOT implemented in this round). `backend/` (Jibby) and `mobile/` (Iris) only — zero `desktop/` changes.
+
+### Backend changes — Jibby (`backend/` only)
+1. **Item A — Seekable WebM audio with full `Duration` & `Cues` (`backend/voice.py`, `backend/main.py`):**
+   - Root cause verified on `voice_20261229_174706.webm`: Chrome/Android `MediaRecorder` writes WebM/Opus with `Duration = None` and no `Cues`, so `<audio>` reports `duration = Infinity` (`0:00 / 0:00`) and the progress bar cannot grow or seek. PyAV (`av 18.1.0`, already installed) stream-copy remuxes it losslessly in ~6.6ms with real `Duration` + `Cues`.
+   - In `backend/voice.py`: add `ensure_seekable_audio(path: Path) -> bool`:
+     - Return `False` immediately if `path.suffix.lower() != ".webm"` or not `path.is_file()`.
+     - Guard remuxing with a lightweight module lock (`_REMUX_LOCK = threading.Lock()` or per-name lock) so concurrent Range requests to `GET /api/voice/audio/{name}` never collide.
+     - Open `path` with `av.open(str(path))`: if `container.duration is not None and container.duration > 0`, return `False` (already seekable).
+     - Otherwise remux the audio stream losslessly (`out_stream = out.add_stream_from_template(in_stream)`, writing every packet with `pkt.dts is not None`) into a sibling temp file (`path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.remux.webm")`), close both containers, verify temp file is non-empty, and atomically replace `path` via `os.replace(tmp, path)`.
+     - Catch any `Exception` (e.g., corrupt/mock bytes in tests), unlink `tmp` if present, log a debug/warning, and return `False` without crashing upload or playback.
+   - In `backend/main.py`:
+     - Call `voice.ensure_seekable_audio(path)` inside `_transcribe(path)` (right before `voice.transcribe_audio(path, ...)`) so every uploaded `.webm` is immediately seekable with full duration.
+     - In `get_voice_audio(name)` (`GET /api/voice/audio/{name}`), if `path.suffix.lower() == ".webm"`, call `voice.ensure_seekable_audio(path)` before returning `FileResponse` so existing recordings already on disk upgrade transparently on first play.
+2. **Item D — Never show ```` ```listen ```` (or any code fence) as note title + intelligible meeting fallback title (`backend/spaces.py`, `backend/voice.py`, `backend/main.py`):**
+   - In `backend/spaces.py`: update `note_title(content: str) -> str` to skip fenced code blocks (lines opening with 0–3 spaces + ```` ``` ```` or `~~~` through their matching closing fence of the same char and `>=` length) when looking for the first non-blank line. If only fenced blocks / blank lines exist, return `"(empty note)"` so `note_summary` cleanly falls back to the filename stem instead of ```` ```listen ````, ```` ```whiteboard ````, etc.
+   - In `backend/voice.py`: add `fallback_meeting_title(recorded_at: str | datetime.datetime | None = None) -> str` formatting e.g. `"Untitled Meeting on 29 December 2026, 17:47"` (`f"Untitled Meeting on {dt.day} {_MONTHS[dt.month - 1]} {dt.year}, {dt:%H:%M}"` using a static tuple of 12 English month names independent of Windows locale).
+   - In `backend/main.py` (`POST /api/voice/transcribe`): when `written is not None and auto_title`:
+     - If `voice.transcript_long_enough(result.get("full_text"))`, try `generated = await anyio.to_thread.run_sync(voice.generate_meeting_title, transcript)`.
+     - If `generated`: apply `_apply_meeting_title(db, space_id, root, note_path, generated)` (existing behavior).
+     - Else (`generated is None` or transcript too short): check if the note's `frontmatter.get("title")` is empty/missing; **only** if empty/missing, apply `fallback = voice.fallback_meeting_title(block.get("recorded_at"))` via `_apply_meeting_title(...)`. (Preserves existing tests where the note already has a `frontmatter.title`, AND guarantees any untitled meeting note never stays blank or named ```` ```listen ````.)
+3. **Backend tests (`backend/tests/test_spaces.py`, `backend/tests/test_voice.py`):**
+   - `test_spaces.py`: test `note_title` & `note_summary` skip ```` ```listen ```` / ```` ```whiteboard ```` / `~~~` fenced blocks (falling back to subsequent prose line when present, or filename stem when the note only holds a widget block).
+   - `test_voice.py`:
+     - Test `ensure_seekable_audio` on a real duration-less WebM generated via PyAV (verifying duration becomes populated & non-webm/invalid stub bytes safely return `False` without raising) and that `GET /api/voice/audio/{name}` serves range requests (`Accept-Ranges: bytes`).
+     - Test `fallback_meeting_title` formatting (`"Untitled Meeting on 29 December 2026, 17:47"`).
+     - Test `POST /api/voice/transcribe` with `auto_title=true` on a note with NO `frontmatter.title` when `generate_meeting_title` returns `None` → applies `"Untitled Meeting on ..."` fallback title and renames cleanly.
+   - Run `cd backend && python -m pytest -q -p no:warnings` and confirm all pass.
+
+### Mobile UI changes — Iris (`mobile/` only)
+1. **Item A — Custom Ashlar Audio Playback Bar with full duration + growing progress + seeking (`mobile/src/notes/MobileListenWidget.tsx`):**
+   - Replace `<audio controls ... />` with a compact `AudioPlayer` component (`data-testid="audio-player"`, `flex h-9 items-center gap-2 rounded-lg border border-border bg-surface-panel px-2`):
+     - Keeps a real `<audio ref={audioRef} preload="metadata" src={apiUrl(src)} className="hidden" />` in the DOM.
+     - Play / Pause button (`h-7 w-7 flex-none rounded-full bg-accent/15 text-accent`, `aria-label={playing ? "Pause audio" : "Play audio"}`, `<Play size={12} />` / `<Pause size={12} />`).
+     - Visual progress track (`relative flex h-6 flex-1 items-center`) with background track (`h-1.5 w-full overflow-hidden rounded-full bg-border-light`), brass fill (`h-full rounded-full bg-accent`, `data-testid="audio-progress"`, `style={{ width: `${pct}%` }}`), and full-overlay accessible `<input type="range" min={0} max={total || 0} step={0.05} value={current} disabled={!total} aria-label="Playback position" ... />` (`opacity-0 cursor-pointer absolute inset-0 w-full h-full`) for tap/drag scrubbing.
+     - Mono time readout (`data-testid="audio-time"`, `flex-none font-mono text-xs tabular-nums text-text-secondary`): `${mmss(current)} / ${mmss(total)}`.
+     - `total` = `Number.isFinite(metaDuration) && metaDuration > 0 ? metaDuration : typeof duration === "number" && duration > 0 ? duration : 0` — guarantees full meeting duration is shown immediately even before `<audio>` metadata loads.
+     - While playing, drive smooth `current` updates via `requestAnimationFrame` + `<audio>` `timeupdate`/`loadedmetadata`/`durationchange`/`play`/`pause`/`ended`/`seeked` events so the brass progress bar grows visibly and continuously from 0% to 100%.
+     - Update `MobileListenWidget` `completed` state to pass `src={view.audio_url}` and `duration={view.duration}` to `<AudioPlayer />`.
+2. **Item B — Smaller Publish / Edit button & slimmer NoteScreen header bar (`mobile/src/notes/NoteScreen.tsx`):**
+   - Slim `<header>` from `h-14` (`56px`) to **`h-11` (`44px`)** with compact padding (`pl-1 pr-2`).
+   - Back button: `h-9 w-9` (`<ChevronLeft size={22} />`).
+   - `quick-folder` button: `h-9`.
+   - `SavePill`: compact `h-6 px-2` pill (`SavePill` Retry button `-my-1 h-8 px-1`).
+   - Viewer filename block: compact `leading-tight`.
+   - `NoteMeetingIndicator`: stays compact `h-9 w-9` left of `note-open-copilot`.
+   - Co-Pilot chat button (`note-open-copilot`): `h-9 w-9` (`<Chat size={18} />`).
+   - **`Publish` button:** `!h-8 flex-none !rounded-lg !px-2.5 !text-xs` (`32px` tall, smaller padding, crisp `12px` semibold).
+   - **`Edit` button:** `!h-8 flex-none !rounded-lg !px-3 !text-xs` (`32px` tall, smaller padding, crisp `12px` semibold).
+3. **Item C — Clean read-only References collapsible container (`mobile/src/notes/NoteReferences.tsx`, `mobile/src/notes/NoteScreen.tsx`, `mobile/src/notes/MobileNoteEditor.tsx`):**
+   - Remove the `+ Link` and `+ New` buttons from the `TASKS` subheader and remove the `+ New` button from the `CONVERSATIONS` subheader.
+   - Remove the now-unused `picking`/`creating` state, `TaskPickerSheet`, `NoteTaskCreate`, `createTask`, `patchTask`, `Plus`, `linkBtn`, `link`, `useToast`, and unused `onNewChat`/`onChanged` props (update callers in `NoteScreen.tsx` and `MobileNoteEditor.tsx` cleanly).
+   - Keep `References` collapsed summary counts (`References · 2 tasks · 2 notes · 1 chat`), expandable sections (`TASKS`, `NOTES`, `CONVERSATIONS`), `None` empty placeholders, and tapping any task/note/conversation to open it.
+4. **Item D — Intelligible default meeting title (`mobile/src/notes/MeetingSetupSheet.tsx`, `mobile/tests/fixtures.ts`):**
+   - Replace `Meeting YYYY-MM-DD HH-mm` with explicit English month names:
+     - `meetingTitle = "Untitled Meeting on ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${pad(d.getHours())}:${pad(d.getMinutes())}"`
+     - `meetingStem = "Untitled Meeting on ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${pad(d.getHours())}-${pad(d.getMinutes())}"`
+   - When `!named` (blank title or `"Use defaults"`): pass `path: where ? "${where}/${meetingStem}" : meetingStem`, **`title: meetingTitle`**, `unique: true`, AND keep `autoTitle: true` in `voice.attachSession(...)`.
+   - In `mobile/tests/fixtures.ts`: update `Mock.title(path)` to mirror backend `spaces.note_title` (skip fenced code blocks when frontmatter `title` is absent).
+5. **Item E — Collapsed horizontal bar label `"Meeting in progress, taking notes"` (`mobile/src/notes/MobileListenWidget.tsx`):**
+   - Keep the bare borderless, backgroundless horizontal hairlines (`h-px flex-1 bg-border-light` on both sides, zero card border/bg, zero `"LISTEN"` label, zero mic icon).
+   - Between the hairlines, display:
+     - `recording`: `<BrassDot live={true} />` + `<span className="flex-none whitespace-nowrap text-xs text-text-muted">Meeting in progress, taking notes</span>`
+     - `paused`: `<BrassDot live={false} />` + `<span className="flex-none whitespace-nowrap text-xs text-text-muted">Meeting paused</span>`
+     - `processing`: `<span className="text-accent"><Spinner size={14} /></span>` + `<span className="flex-none whitespace-nowrap text-xs text-text-muted">Transcribing meeting…</span>`
+   - Keep `aria-label` clean (`"Meeting in progress, taking notes. Show controls"` / `"Meeting paused. Show controls"` / `"Transcribing meeting"`).
+6. **Mobile Playwright tests & screenshots:**
+   - Update `mobile/tests/fixtures.ts` line 275: serve a real tiny valid 2-second silent PCM WAV (generated inline) for `/api/voice/audio/*` and `/api/voice/snippets/*` so `<audio>` loads & plays cleanly in Chromium.
+   - Update `mobile/tests/mobile-fab-meeting.spec.ts`:
+     - Update `quick-folder` height expectation to `36px` (`>= 34 && <= 38`) and assert slimmer `NoteScreen` header (`44px`) + compact `Publish` (`32px`) and `Edit` (`32px`).
+     - Assert `"Use defaults"` creates path matching `/^Meetings\/Untitled Meeting on \d{1,2} [A-Z][a-z]+ \d{4}, \d\d-\d\d$/` with `title` matching `/^Untitled Meeting on \d{1,2} [A-Z][a-z]+ \d{4}, \d\d:\d\d$/` and `unique: true`, and when `voiceTitle = null` keeps `"Untitled Meeting on ..."` (never ```` ```listen ````).
+     - Assert collapsed active bar contains `"Meeting in progress, taking notes"` (and `"Meeting paused"` when paused), still with `0px` border, transparent background, no `"LISTEN"` text, and no mic `<svg>`.
+     - Assert `audio-player` shows `00:00 / 00:15` (full duration), tapping Play advances `audio-time` and grows `audio-progress` width (`> 0%`), and seeking via the range input updates `audio-time`.
+   - Update affected existing tests for Items B & C:
+     - `mobile/tests/mobile-notes.spec.ts` (line 277: compact `Edit` button `32px`).
+     - `mobile/tests/mobile-references.spec.ts` (assert zero `Link`/`New` buttons inside `References`; update `note-open-copilot` box size to `36px` in the `44px` header; remove the removed `+ New in CONVERSATIONS` test while keeping all opening/navigation and header Co-Pilot button tests).
+     - `mobile/tests/mobile-m2-feedback2.spec.ts` (update lines 165–189 to assert `References` has no `Link`/`New` buttons, keeping `/task` and `Attach → Create task` tests intact).
+     - `mobile/tests/mobile-task-sheet.spec.ts` (update lines 423–449 to verify read-only `References` shows `TASKS` + `None` with no `Link`/`New` buttons, keeping opening linked tasks and `Attach → Reference task` tests intact).
+   - Refresh screenshots: `fab-05a-meeting-recording-collapsed.png`, `fab-05-meeting-recording-widget.png`, `fab-07-listen-completed.png`, `m2f3-references-expanded.png`. Restore any unrelated regenerated screenshots to `HEAD`. Run `npm run typecheck`, `npm run build`, and full `npx playwright test`.

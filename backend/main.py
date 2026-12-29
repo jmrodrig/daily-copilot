@@ -2862,6 +2862,7 @@ def resume_recording() -> schemas.VoiceStatus:
 
 
 def _transcribe(path: Path, progress=None) -> dict[str, Any]:
+    voice.ensure_seekable_audio(path)  # a browser's WebM: give it a duration so it plays back seekable
     try:
         return voice.transcribe_audio(path, progress=progress)
     except Exception as exc:  # noqa: BLE001 - a model that won't load or download, an unreadable file...
@@ -2931,11 +2932,17 @@ async def transcribe_upload(
         block = voice.completed_block(widget_id, source, result)
         written = _write_listen_block(space_id, note_path, widget_id, lambda _old: block)
         final_path, final_title = note_path, None
-        if written is not None and auto_title and voice.transcript_long_enough(result.get("full_text")):
-            transcript = result.get("dialogue") or result.get("full_text") or ""
-            generated = await anyio.to_thread.run_sync(voice.generate_meeting_title, transcript)
+        if written is not None and auto_title:
+            generated = None
+            if voice.transcript_long_enough(result.get("full_text")):
+                transcript = result.get("dialogue") or result.get("full_text") or ""
+                generated = await anyio.to_thread.run_sync(voice.generate_meeting_title, transcript)
             if generated:
                 final_path, final_title = _apply_meeting_title(db, space_id, root, note_path, generated)
+            elif not _note_has_title(root, note_path):
+                # No topic to name it after: an untitled meeting note still gets a readable name, never ```listen.
+                fallback = voice.fallback_meeting_title(block.get("recorded_at"))
+                final_path, final_title = _apply_meeting_title(db, space_id, root, note_path, fallback)
         return schemas.VoiceResult.model_validate(
             {**block, "note_updated": written is not None, "note_path": final_path, "note_title": final_title}
         )
@@ -2960,6 +2967,15 @@ async def transcribe_upload(
         }
         file_layer.write_note(written_path, f"{markdown}\n", frontmatter, AccessMode.WRITE_DIRECTLY, notes_dir=root, source=VOICE_SOURCE)
     return schemas.VoiceResult.model_validate({**block, "note_updated": True, "note_path": written_path})
+
+
+def _note_has_title(root: Path, note_path: str) -> bool:
+    """Whether the note at `note_path` has a front-matter `title` (True when it can't be read: leave it alone)."""
+    try:
+        note = file_layer.read_note(note_path, notes_dir=root)
+    except (file_layer.FileLayerError, FileNotFoundError, UnicodeDecodeError):
+        return True
+    return bool(str(note["frontmatter"].get("title") or "").strip())
 
 
 def _apply_meeting_title(db: Session, space_id: int, root: Path, note_path: str, title: str) -> tuple[str, str | None]:
@@ -3016,7 +3032,13 @@ def _voice_file(folder: Path, name: str) -> FileResponse:
 
 @app.get("/api/voice/audio/{name}")
 def get_voice_audio(name: str) -> FileResponse:
-    """A recording, to play back in its widget (seekable: range requests are served)."""
+    """A recording, to play back in its widget (seekable: range requests are served). A browser's WebM recording made
+    before uploads were remuxed gets its duration and cues on first play."""
+    if name.lower().endswith(".webm"):
+        try:
+            voice.ensure_seekable_audio(voice.stored_file(voice.recordings_dir(), name))
+        except (ValueError, FileNotFoundError):
+            pass  # _voice_file answers 400 / 404
     return _voice_file(voice.recordings_dir(), name)
 
 

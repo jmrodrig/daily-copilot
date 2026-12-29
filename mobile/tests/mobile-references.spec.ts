@@ -42,11 +42,9 @@ test.describe("References container", () => {
     await expect(refs).toContainText("mentions this");
     await expect(refs).toContainText("R5301 brief");
     await expect(refs).toContainText("Check rudder scantlings vs class rules");
-    expect((await refs.getByRole("button", { name: "Link", exact: true }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    // TASKS and CONVERSATIONS each have a New.
-    const news = refs.getByRole("button", { name: "New", exact: true });
-    await expect(news).toHaveCount(2);
-    for (const b of await news.all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    // Read-only: no Link / New buttons anywhere in References.
+    await expect(refs.getByRole("button", { name: "Link", exact: true })).toHaveCount(0);
+    await expect(refs.getByRole("button", { name: "New", exact: true })).toHaveCount(0);
     await shot(page, "m2f3-references-expanded");
 
     // A linked task opens its sheet.
@@ -115,55 +113,13 @@ test.describe("References container", () => {
 });
 
 test.describe("References → Co-Pilot", () => {
-  test("+ New in CONVERSATIONS starts a fresh chat linked to the note, with the note as context; the note's list gains it", async ({ page }) => {
-    const { chat } = await openRudder(page);
+  test("CONVERSATIONS is read-only: no + New; tapping a conversation opens it in Co-Pilot", async ({ page }) => {
+    await openRudder(page);
     await page.getByTestId("references-toggle").click();
     const refs = page.getByRole("region", { name: "References" });
-    const subheader = refs.getByText("CONVERSATIONS").locator("..");
-    const newChat = subheader.getByRole("button", { name: "New" });
-    expect((await newChat.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
-    await newChat.click();
-
+    await expect(refs.getByRole("button", { name: "New", exact: true })).toHaveCount(0);
+    await refs.getByRole("button", { name: /Check rudder scantlings/ }).click();
     await expect(page.getByTestId("copilot-tab")).toBeVisible();
-    await expect(page.getByTestId("chat-empty")).toBeVisible();
-    await expect(page.getByTestId("context-pill")).toContainText("Context:");
-    await expect(page.getByTestId("context-pill")).toContainText("Rudder stock scantlings");
-    await shot(page, "m3-13-chat-new-linked");
-
-    await composer(page).fill("What about the skeg?");
-    await page.getByRole("button", { name: "Send" }).click();
-    await waitStream(page);
-    const [req] = await streamRequests(page);
-    expect(req.note_path).toBe(RUDDER_PATH);
-    await answer(page, { text: "The skeg is fabricated." });
-    await expect(page.getByTestId("assistant-bubble")).toContainText("The skeg is fabricated.");
-    // Saved linked to the note (and so past the 50-thread cap), beside the desktop's own.
-    await expect.poll(() => chat.puts.length).toBeGreaterThan(0);
-    const mine = chat.puts[chat.puts.length - 1].threads.find((t: any) => t.entries[0]?.content === "What about the skeg?");
-    expect(mine.linkedNotes).toEqual([RUDDER_PATH]);
-    expect(chat.puts[chat.puts.length - 1].threads.find((t: any) => t.id === "th1").pinnedBy).toBe("desktop");
-
-    // Back to the note: its conversations now count two.
-    await page.goBack();
-    await expect(page.getByTestId("viewer-title")).toBeVisible();
-    await expect(page.getByTestId("references-toggle")).toContainText("2 chats");
-    await expect(refs).toContainText("What about the skeg?");
-  });
-
-  test("the draft editor opens a conversation too, after saving its draft, and Back returns to the editor", async ({ page }) => {
-    const { mock } = await openRudder(page);
-    await page.getByRole("button", { name: "Edit", exact: true }).click();
-    const editor = page.locator("[data-testid=note-editor]:visible");
-    await expect(editor.getByLabel("Title")).toBeVisible();
-    await editor.getByTestId("references-toggle").click();
-    await editor.getByRole("button", { name: /Check rudder scantlings/ }).click();
-    await expect(page.getByTestId("copilot-tab")).toBeVisible();
-    await expect(page.getByTestId("user-bubble").first()).toContainText("Check the rudder stock scantlings");
-    // The editor's own bar is not on the Co-Pilot tab.
-    await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
-    expect(mock.requests.some((r) => r.url.includes("/api/local-files"))).toBe(false);
-    await page.goBack();
-    await expect(page.locator("[data-testid=note-editor]:visible").getByLabel("Title")).toBeVisible();
   });
 });
 
@@ -174,8 +130,8 @@ test.describe("Note header → Co-Pilot", () => {
     const edit = page.getByRole("button", { name: "Edit", exact: true });
     const b = (await btn.boundingBox())!;
     const e = (await edit.boundingBox())!;
-    expect(b.width).toBeGreaterThanOrEqual(43.5);
-    expect(b.height).toBeGreaterThanOrEqual(43.5);
+    expect(b.width).toBeCloseTo(36, 0);
+    expect(b.height).toBeCloseTo(36, 0);
     expect(b.x + b.width).toBeLessThanOrEqual(e.x + 0.5);
     await expect(btn).toHaveAttribute("aria-label", "Ask Co-Pilot about this note");
     await shot(page, "m3-14-note-header-copilot-btn");
@@ -210,8 +166,8 @@ test.describe("Note header → Co-Pilot", () => {
     const pub = editor.getByRole("button", { name: "Publish" });
     const b = (await btn.boundingBox())!;
     const p = (await pub.boundingBox())!;
-    expect(b.width).toBeGreaterThanOrEqual(43.5);
-    expect(b.height).toBeGreaterThanOrEqual(43.5);
+    expect(b.width).toBeCloseTo(36, 0);
+    expect(b.height).toBeCloseTo(36, 0);
     expect(b.x + b.width).toBeLessThanOrEqual(p.x + 0.5);
     await shot(page, "m3-14b-note-editor-copilot-btn");
     await btn.click();

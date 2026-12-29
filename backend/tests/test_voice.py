@@ -1208,3 +1208,144 @@ def test_transcribe_auto_title_ignored_when_the_widget_is_gone(client, session, 
 
     assert titled == []
     assert (result["note_path"], result["note_updated"]) == ("Other.md", False)
+
+
+# --- Seekable browser recordings & fallback meeting titles (phase 25, feedback round 3) ---------------------------
+
+
+def live_webm(path: Path, seconds: float = 2.0) -> Path:
+    """A WebM/Opus file written as a browser's MediaRecorder writes it: no Duration, no Cues."""
+    import av
+
+    with av.open(str(path), "w", format="webm", options={"live": "1"}) as out:
+        stream = out.add_stream("libopus", rate=48000)
+        stream.layout = "mono"
+        for i in range(int(seconds * 50)):
+            frame = av.AudioFrame.from_ndarray(np.zeros((1, 960), dtype=np.int16), format="s16", layout="mono")
+            frame.sample_rate = 48000
+            frame.pts = i * 960
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode(None):
+            out.mux(packet)
+    return path
+
+
+def webm_duration(path: Path):
+    import av
+
+    with av.open(str(path)) as container:
+        return container.duration
+
+
+def test_ensure_seekable_audio_gives_a_browser_webm_its_duration(tmp_path):
+    tmp_path = tmp_path / "recordings"
+    tmp_path.mkdir()
+    path = live_webm(tmp_path / "voice_1.webm")
+    assert webm_duration(path) is None
+
+    assert voice.ensure_seekable_audio(path) is True
+
+    assert webm_duration(path) / 1_000_000 == pytest.approx(2.0, abs=0.1)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["voice_1.webm"]  # no temp file left behind
+    assert voice.ensure_seekable_audio(path) is False  # already seekable: left alone
+
+
+def test_ensure_seekable_audio_never_raises(tmp_path):
+    tmp_path = tmp_path / "recordings"
+    tmp_path.mkdir()
+    stub = tmp_path / "stub.webm"
+    stub.write_bytes(b"fake webm")
+    wav = tmp_path / "a.wav"
+    voice.save_wav(np.zeros(160, dtype=np.float32), 16000, wav)
+
+    assert voice.ensure_seekable_audio(stub) is False
+    assert stub.read_bytes() == b"fake webm"
+    assert voice.ensure_seekable_audio(wav) is False
+    assert voice.ensure_seekable_audio(tmp_path / "missing.webm") is False
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.wav", "stub.webm"]
+
+
+def test_audio_endpoint_makes_old_webm_recordings_seekable(client):
+    path = live_webm(voice.recordings_dir() / "voice_20261229_174706.webm")
+
+    response = client.get("/api/voice/audio/voice_20261229_174706.webm", headers={"Range": "bytes=0-99"})
+
+    assert response.status_code == 206
+    assert response.headers["accept-ranges"] == "bytes"
+    assert response.headers["content-type"] == "audio/webm"
+    assert len(response.content) == 100
+    assert webm_duration(path) / 1_000_000 == pytest.approx(2.0, abs=0.1)
+    assert client.get("/api/voice/audio/missing.webm").status_code == 404
+    assert client.get("/api/voice/audio/..%5Csecret.webm").status_code == 400
+
+
+def test_transcribe_upload_makes_the_webm_seekable(client, notes_dir, monkeypatch):
+    import io
+
+    source = live_webm(voice.recordings_dir() / "source.webm")
+    body = source.read_bytes()
+    source.unlink()
+    seen = {}
+
+    def fake_transcribe(path, progress=None):
+        seen["duration"] = webm_duration(path)
+        return {**FAKE_RESULT, "audio_file": path.name, "audio_url": voice.audio_url(path.name)}
+
+    monkeypatch.setattr(voice, "transcribe_audio", fake_transcribe)
+
+    response = client.post("/api/voice/transcribe", files={"file": ("recording.webm", io.BytesIO(body), "audio/webm")})
+
+    assert response.status_code == 200
+    assert seen["duration"] / 1_000_000 == pytest.approx(2.0, abs=0.1)
+
+
+def test_fallback_meeting_title():
+    import datetime
+
+    assert voice.fallback_meeting_title("2026-12-29T17:47:06") == "Untitled Meeting on 29 December 2026, 17:47"
+    assert voice.fallback_meeting_title(datetime.datetime(2027, 3, 5, 9, 4)) == "Untitled Meeting on 5 March 2027, 09:04"
+    assert voice.fallback_meeting_title(None).startswith("Untitled Meeting on ")
+    assert voice.fallback_meeting_title("not a date").startswith("Untitled Meeting on ")
+
+
+def untitled_meeting(client, notes_dir, path="Meetings/Untitled.md"):
+    file_layer.write_note(path, f"{IDLE_BLOCK}\n", {"state": "draft"}, "write_directly", notes_dir=notes_dir)
+    return client.post(
+        "/api/voice/transcribe",
+        data={"note_path": path, "widget_id": "lw_abc", "auto_title": "true"},
+        files={"file": ("recording.webm", b"fake webm", "audio/webm")},
+    )
+
+
+def test_transcribe_auto_title_falls_back_to_an_untitled_meeting_title(client, session, notes_dir, monkeypatch):
+    import datetime
+
+    monkeypatch.setattr(voice, "generate_meeting_title", lambda transcript, settings=None: None)
+    monkeypatch.setattr(main, "_today", lambda: datetime.date(2026, 12, 29))
+
+    result = untitled_meeting(client, notes_dir).json()
+
+    title = voice.fallback_meeting_title(result["recorded_at"])
+    assert title.startswith("Untitled Meeting on ")
+    assert result["note_title"] == title
+    assert result["note_path"] == f"Meetings/{main.sanitize_note_filename(title)}.md"
+    assert not (notes_dir / "Meetings" / "Untitled.md").exists()
+    note = file_layer.read_note(result["note_path"], notes_dir=notes_dir)
+    assert note["frontmatter"]["title"] == title
+    import spaces
+
+    assert spaces.note_summary(result["note_path"], notes_dir).title == title
+
+
+def test_transcribe_auto_title_short_transcript_falls_back_too(client, session, notes_dir, titled, monkeypatch):
+    def short(path, progress=None):
+        return {**FAKE_RESULT, "full_text": "Hi.", "audio_file": path.name, "audio_url": voice.audio_url(path.name)}
+
+    monkeypatch.setattr(voice, "transcribe_audio", short)
+
+    result = untitled_meeting(client, notes_dir).json()
+
+    assert titled == []  # too short to ask a model
+    assert result["note_title"].startswith("Untitled Meeting on ")
+    assert result["note_path"].startswith("Meetings/Untitled Meeting on ")

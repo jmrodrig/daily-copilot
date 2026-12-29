@@ -12,6 +12,7 @@ those flags live in the `folder_meta` table (see `models.FolderMeta`).
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import time
@@ -36,6 +37,8 @@ MIGRATION_SOURCE = "phase9_migration"
 SPACES_SOURCE = "desktop"
 _CODE_MAX = 32  # `Project.code` length
 _TITLE_MAX = 100
+# A fenced code block's opening or closing line (CommonMark: up to 3 spaces, then 3+ backticks or tildes).
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 # Starter templates for a new space's templates/ folder.
 DEFAULT_TEMPLATES = {
@@ -421,8 +424,22 @@ def reference_folders(db: Session, space_id: int) -> list[str]:
 
 
 def note_title(content: str) -> str:
-    """The first non-blank line of a note, without heading marks."""
-    line = next((ln.strip() for ln in content.splitlines() if ln.strip()), "(empty note)")
+    """The first non-blank line of a note outside fenced code blocks (widgets such as ```listen), without heading
+    marks; "(empty note)" when there is none."""
+    line, fence = "(empty note)", None
+    for raw in content.splitlines():
+        opening = _FENCE_RE.match(raw)
+        if fence is not None:
+            marker = opening.group(1) if opening else ""
+            if marker[:1] == fence[0] and len(marker) >= len(fence) and not opening.group(2).strip():
+                fence = None  # its closing fence
+            continue
+        if opening:
+            fence = opening.group(1)
+            continue
+        if raw.strip():
+            line = raw.strip()
+            break
     line = line.lstrip("#").strip() or line
     return line if len(line) <= _TITLE_MAX else line[: _TITLE_MAX - 1] + "…"
 

@@ -274,7 +274,7 @@ test.describe("viewer", () => {
     const taskRow = tasks.getByRole("button", { name: /Order the steel/ });
     expect((await taskRow.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await expect(page.getByRole("button", { name: /Edit/ })).toBeVisible();
-    expect((await page.getByRole("button", { name: "Edit", exact: true }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await page.getByRole("button", { name: "Edit", exact: true }).boundingBox())!.height).toBeCloseTo(32, 0);
 
     // Math, rendered (KaTeX), the display kind scrolls rather than wraps.
     await expect(page.locator(".katex").first()).toBeVisible();

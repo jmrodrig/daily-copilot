@@ -162,7 +162,7 @@ test.describe("round 2 · A) create a task from a note", () => {
     expect(sent.note_path).toBe(DRAFT);
   });
 
-  test("References: + New sits beside + Link in the Tasks section, in the viewer and in the editor, and creates a task linked to the note", async ({ page }) => {
+  test("References is read-only: no Link or New buttons (tasks are created with /task or Attach)", async ({ page }) => {
     const mock = new Mock();
     await bootNotes(page, mock);
     await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
@@ -170,22 +170,9 @@ test.describe("round 2 · A) create a task from a note", () => {
     await page.getByTestId("references-toggle").click();
     const linked = page.getByRole("region", { name: "References" });
     await expect(linked).toBeVisible();
-    const link = linked.getByRole("button", { name: "Link", exact: true });
-    // The first New is the Tasks section's (CONVERSATIONS has its own, for Co-Pilot).
-    const add = linked.getByRole("button", { name: "New", exact: true }).first();
-    const lb = (await link.boundingBox())!;
-    const ab = (await add.boundingBox())!;
-    expect(Math.abs(lb.y - ab.y)).toBeLessThan(2);
-    expect(ab.height).toBeGreaterThanOrEqual(44);
+    await expect(linked.getByRole("button", { name: "Link", exact: true })).toHaveCount(0);
+    await expect(linked.getByRole("button", { name: "New", exact: true })).toHaveCount(0);
     await shot(page, "m2f2-a5-linked-tasks-new");
-    await add.click();
-    const sheet = dialog(page, "New task");
-    await expect(sheet.getByTestId("more-summary")).toContainText("Note linked");
-    await sheet.getByLabel("Title").fill("Close the rudder stock review");
-    await sheet.getByRole("button", { name: "Add task" }).click();
-    await expect(linked).toContainText("Close the rudder stock review");
-    const sent = calls(mock, "POST", /^\/api\/tasks$/).at(-1)!.body as { note_path: string };
-    expect(sent.note_path).toBe("C7801/Design/Rudder stock scantlings.md");
   });
 });
 

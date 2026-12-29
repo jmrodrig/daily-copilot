@@ -11,7 +11,10 @@ import { FolderList } from "./ContentSheets";
 import { fileStem } from "./NewNoteSheet";
 
 const pad = (n: number) => String(n).padStart(2, "0");
-const stamp = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}`;
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const when = (d: Date) => `Untitled Meeting on ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, `;
+const meetingTitle = (d = new Date()) => `${when(d)}${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const meetingStem = (d = new Date()) => `${when(d)}${pad(d.getHours())}-${pad(d.getMinutes())}`;
 
 /**
  * Meeting minutes: a title (optional), a folder, and one tap to start. The microphone is asked for first, inside that tap;
@@ -57,12 +60,13 @@ export default function MeetingSetupSheet({
       return;
     }
     const widgetId = newWidgetId();
-    const stem = named ? fileStem(title) : `Meeting ${stamp()}`;
+    const now = new Date();
+    const stem = named ? fileStem(title) : meetingStem(now);
     try {
       const note = await sendJson<NoteFile>("POST", "/api/notes", {
         space_id: spaceId,
         path: where ? `${where}/${stem}` : stem,
-        ...(named ? { title: title.trim() } : {}),
+        title: named ? title.trim() : meetingTitle(now),
         content: "```listen\n" + JSON.stringify({ id: widgetId, status: "idle", source: "mic" }) + "\n```\n\n",
         // A title the user typed must not silently become another note's neighbour: that's a 409 they can fix.
         unique: !named,

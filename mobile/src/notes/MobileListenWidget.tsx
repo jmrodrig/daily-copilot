@@ -102,15 +102,110 @@ function BrassDot({ live }: { live: boolean }) {
   );
 }
 
-/** The collapsed Listen bar: a thin horizontal line with a glowing brass dot in the middle (a spinner while transcribing). Tap to expand. */
+/** The collapsed Listen bar: bare hairlines with a short status label in the middle. Tap to expand. */
 function CollapsedBar({ status, onExpand }: { status: "recording" | "paused" | "processing"; onExpand: () => void }) {
-  const label = status === "recording" ? "Meeting in progress. Show controls" : status === "paused" ? "Meeting paused. Show controls" : "Transcribing meeting";
+  const label = status === "recording" ? "Meeting in progress, taking notes" : status === "paused" ? "Meeting paused" : "Transcribing meeting…";
+  const aria = status === "recording" ? "Meeting in progress, taking notes. Show controls" : status === "paused" ? "Meeting paused. Show controls" : "Transcribing meeting";
   return (
-    <button type="button" data-testid="listen-collapsed" aria-expanded="false" aria-label={label} onClick={onExpand} className="flex h-9 w-full items-center gap-3 rounded-lg">
+    <button type="button" data-testid="listen-collapsed" aria-expanded="false" aria-label={aria} onClick={onExpand} className="flex h-9 w-full items-center gap-2.5 rounded-lg">
       <span className="h-px flex-1 bg-border-light" aria-hidden="true" />
       {status === "processing" ? <span className="text-accent"><Spinner size={14} /></span> : <BrassDot live={status === "recording"} />}
+      <span className="flex-none whitespace-nowrap text-xs text-text-muted">{label}</span>
       <span className="h-px flex-1 bg-border-light" aria-hidden="true" />
     </button>
+  );
+}
+
+/** Playback bar: play/pause, a brass progress track you can tap or drag to seek, and a mono time readout. */
+function AudioPlayer({ src, duration }: { src: string; duration?: number }) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [current, setCurrent] = useState(0);
+  const [metaDuration, setMetaDuration] = useState(NaN);
+  const total = Number.isFinite(metaDuration) && metaDuration > 0 ? metaDuration : typeof duration === "number" && duration > 0 ? duration : 0;
+  const pct = total > 0 ? Math.min(100, (current / total) * 100) : 0;
+
+  useEffect(() => {
+    const a = audioRef.current;
+    if (!a) return;
+    let raf = 0;
+    const sync = () => {
+      setCurrent(a.currentTime || 0);
+      if (Number.isFinite(a.duration) && a.duration > 0) setMetaDuration(a.duration);
+    };
+    const tick = () => {
+      sync();
+      if (!a.paused && !a.ended) raf = requestAnimationFrame(tick);
+    };
+    const onPlay = () => {
+      setPlaying(true);
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(tick);
+    };
+    const onStop = () => {
+      setPlaying(false);
+      cancelAnimationFrame(raf);
+      sync();
+    };
+    a.addEventListener("play", onPlay);
+    a.addEventListener("pause", onStop);
+    a.addEventListener("ended", onStop);
+    for (const ev of ["timeupdate", "loadedmetadata", "durationchange", "seeked"]) a.addEventListener(ev, sync);
+    sync();
+    return () => {
+      cancelAnimationFrame(raf);
+      a.removeEventListener("play", onPlay);
+      a.removeEventListener("pause", onStop);
+      a.removeEventListener("ended", onStop);
+      for (const ev of ["timeupdate", "loadedmetadata", "durationchange", "seeked"]) a.removeEventListener(ev, sync);
+    };
+  }, [src]);
+
+  const toggle = () => {
+    const a = audioRef.current;
+    if (!a) return;
+    if (a.paused) void a.play().catch(() => setPlaying(false));
+    else a.pause();
+  };
+  const seek = (value: number) => {
+    const a = audioRef.current;
+    if (!a) return;
+    a.currentTime = value;
+    setCurrent(value);
+  };
+
+  return (
+    <div data-testid="audio-player" className="flex h-9 items-center gap-2 rounded-lg border border-border bg-surface-panel px-2">
+      <audio ref={audioRef} preload="metadata" src={src} className="hidden" />
+      <button
+        type="button"
+        aria-label={playing ? "Pause audio" : "Play audio"}
+        onClick={toggle}
+        className="flex h-7 w-7 flex-none items-center justify-center rounded-full bg-accent/15 text-accent active:bg-accent/25"
+      >
+        {playing ? <Pause size={12} /> : <Play size={12} />}
+      </button>
+      <div className="relative flex h-6 flex-1 items-center">
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-border-light">
+          {/* a span: .note-body forces width:100% on any div with an inline width */}
+          <span data-testid="audio-progress" className="block h-full rounded-full bg-accent" style={{ width: `${pct}%` }} />
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={total || 0}
+          step={0.05}
+          value={Math.min(current, total || 0)}
+          disabled={!total}
+          aria-label="Playback position"
+          onChange={(e) => seek(Number(e.target.value))}
+          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+        />
+      </div>
+      <span data-testid="audio-time" className="flex-none font-mono text-xs tabular-nums text-text-secondary">
+        {mmss(current)} / {mmss(total)}
+      </span>
+    </div>
   );
 }
 
@@ -252,7 +347,7 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
   } else if (completed) {
     body = (
       <div className="space-y-3">
-        {view.audio_url && <audio controls preload="metadata" src={apiUrl(view.audio_url)} className="h-9 w-full" />}
+        {view.audio_url && <AudioPlayer src={apiUrl(view.audio_url)} duration={view.duration} />}
         {participants.length > 0 && (
           <div className="flex flex-wrap items-center gap-2" aria-label="Participants">
             {participants.map((p) => (

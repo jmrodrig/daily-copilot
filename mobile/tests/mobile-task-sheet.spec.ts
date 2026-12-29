@@ -420,32 +420,16 @@ test.describe("notes and tasks together", () => {
     return mock;
   }
 
-  test("an empty note still shows References with + Link; link an existing task, or create a new one", async ({ page }) => {
-    const mock = await openBrief(page);
+  test("an empty note still shows read-only References: TASKS with None, no Link or New", async ({ page }) => {
+    await openBrief(page);
     const card = page.getByRole("region", { name: "References" });
     await page.getByTestId("references-toggle").click();
     await expect(card).toContainText("TASKS");
+    await expect(card).toContainText("None");
     await expect(card).not.toContainText("Hydrostatics report");
-    const add = card.getByRole("button", { name: "Link", exact: true });
-    expect((await add.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(card.getByRole("button", { name: "Link", exact: true })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "New", exact: true })).toHaveCount(0);
     await shot(page, "m2-17a-linked-tasks-empty");
-    await add.click();
-    const picker = dialog(page, "Link a task");
-    await picker.getByLabel("Find a task").fill("hydro");
-    await shot(page, "m2-17b-task-picker");
-    await picker.getByRole("option", { name: /Hydrostatics report/ }).click();
-    await expect(card.getByTestId("references-toggle")).toContainText("1 task");
-    await expect(card).toContainText("Hydrostatics report");
-    expect(patches(mock, 22).at(-1)).toEqual({ note_path: BRIEF });
-
-    await card.getByRole("button", { name: "Link", exact: true }).click();
-    await picker.getByLabel("Find a task").fill("Brand new brief task");
-    await picker.getByRole("button", { name: /Create “Brand new brief task” as a new task/ }).click();
-    await expect(card.getByTestId("references-toggle")).toContainText("2 tasks");
-    expect(calls(mock, "POST", /^\/api\/tasks$/).at(-1)!.body).toMatchObject({ title: "Brand new brief task", note_path: BRIEF, space_id: 1 });
-    // Opening a linked task here gives the editable sheet.
-    await card.getByRole("button", { name: /Hydrostatics report/ }).click();
-    await expect(dialog(page, "Task 22").getByLabel("Title")).toHaveValue("Hydrostatics report");
   });
 
   test("a task opened from a note opens its note on top of the stack (no Tasks return) and Back pops it", async ({ page }) => {

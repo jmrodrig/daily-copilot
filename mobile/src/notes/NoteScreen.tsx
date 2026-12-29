@@ -187,9 +187,9 @@ export default function NoteScreen({
 
   return (
     <div className="absolute inset-0 z-30 flex flex-col bg-background" hidden={!active} data-testid={editing ? "note-editor" : "note-viewer"}>
-      <header className="chrome flex h-14 flex-none items-center gap-1 border-b border-border bg-surface-panel pl-1 pr-2">
-        <button type="button" aria-label="Back" onClick={closeScreen} className="flex h-11 w-11 flex-none items-center justify-center text-text-primary">
-          <ChevronLeft size={24} />
+      <header className="chrome flex h-11 flex-none items-center gap-1 border-b border-border bg-surface-panel pl-1 pr-2">
+        <button type="button" aria-label="Back" onClick={closeScreen} className="flex h-9 w-9 flex-none items-center justify-center text-text-primary">
+          <ChevronLeft size={22} />
         </button>
         {editing ? (
           <>
@@ -199,7 +199,7 @@ export default function NoteScreen({
                 aria-label={`Destination folder: ${folder || "Top level"}`}
                 data-testid="quick-folder"
                 onClick={openPicker}
-                className="flex h-11 max-w-[30%] flex-none items-center gap-1.5 rounded-lg px-2 font-mono text-xs text-text-secondary active:bg-surface-active"
+                className="flex h-9 max-w-[30%] flex-none items-center gap-1.5 rounded-lg px-2 font-mono text-xs text-text-secondary active:bg-surface-active"
               >
                 <Folder size={13} className="flex-none" />
                 <span className="truncate">{folder || "Top level"}</span>
@@ -208,7 +208,7 @@ export default function NoteScreen({
             <SavePill state={saveState} onRetry={() => void editor.current?.flush()} />
           </>
         ) : (
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 leading-tight">
             {crumbs && <div className="truncate font-mono text-xs text-text-muted">{crumbs}</div>}
             <div className="truncate font-mono text-xs text-text-secondary">{stemOf(entry.path)}.md</div>
           </div>
@@ -229,18 +229,18 @@ export default function NoteScreen({
                 });
               else onNewChat(entry.path);
             }}
-            className="flex h-11 w-11 flex-none items-center justify-center rounded-xl text-text-secondary active:bg-surface-active"
+            className="flex h-9 w-9 flex-none items-center justify-center rounded-xl text-text-secondary active:bg-surface-active"
           >
-            <Chat size={20} />
+            <Chat size={18} />
           </button>
         )}
         {note &&
           (editing ? (
-            <Button busy={busy === "publish"} onClick={() => void publish()} className="!h-11 flex-none !px-4 !text-sm">
+            <Button busy={busy === "publish"} onClick={() => void publish()} className="!h-8 flex-none !rounded-lg !px-2.5 !text-xs">
               Publish
             </Button>
           ) : (
-            <Button tone="secondary" busy={busy === "edit"} onClick={() => void edit()} className="!h-11 flex-none !px-5 !text-sm">
+            <Button tone="secondary" busy={busy === "edit"} onClick={() => void edit()} className="!h-8 flex-none !rounded-lg !px-3 !text-xs">
               Edit
             </Button>
           ))}
@@ -297,7 +297,7 @@ export default function NoteScreen({
             ))}
           </div>
           <div className="mt-4">
-            <NoteReferences key={`${entry.id}:${entry.path}`} notePath={entry.path} onOpenTask={setTaskId} onOpenNote={onOpenNote} onOpenChat={onOpenChat} onNewChat={onNewChat} onChanged={onChanged} refreshKey={note.content.length} />
+            <NoteReferences key={`${entry.id}:${entry.path}`} notePath={entry.path} onOpenTask={setTaskId} onOpenNote={onOpenNote} onOpenChat={onOpenChat} refreshKey={note.content.length} />
           </div>
           <div className="mt-5">
             <NoteMarkdown content={note.content} handlers={{ onOpenTask: setTaskId, onOpenNote, onOpenImage: (src, alt) => setImage({ src, alt }) }} />
@@ -357,10 +357,10 @@ function SavePill({ state, onRetry }: { state: SaveState; onRetry: () => void })
   const color = failed ? "#EF6461" : state === "saved" ? "#97A5AE" : "#F2B544";
   return (
     <div className="flex min-w-0 flex-1 items-center" role="status" aria-live="polite" data-testid="save-state" data-state={state}>
-      <span className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 font-mono text-xs" style={{ color, borderColor: failed ? "rgba(239,100,97,0.5)" : "#2F3E48" }}>
+      <span className="inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-full border px-2 font-mono text-xs" style={{ color, borderColor: failed ? "rgba(239,100,97,0.5)" : "#2F3E48" }}>
         {SAVE_LABEL[state]}
         {state === "failed" && (
-          <button type="button" onClick={onRetry} className="-my-2 h-11 px-1 font-semibold text-accent underline">
+          <button type="button" onClick={onRetry} className="-my-1 h-8 px-1 font-semibold text-accent underline">
             Retry
           </button>
         )}

@@ -100,7 +100,12 @@ test.describe("quick note", () => {
     await expect(state(page)).toContainText("Draft · not saved");
     const pill = page.getByTestId("quick-folder");
     await expect(pill).toContainText("Inbox");
-    expect((await pill.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+    const pb = (await pill.boundingBox())!;
+    expect(pb.height).toBeGreaterThanOrEqual(34);
+    expect(pb.height).toBeLessThanOrEqual(38);
+    // Slim header (44px) with compact Publish (32px).
+    expect((await page.getByTestId("note-editor").locator("header").boundingBox())!.height).toBeCloseTo(44, 0);
+    expect((await page.getByRole("button", { name: "Publish", exact: true }).boundingBox())!.height).toBeCloseTo(32, 0);
     await shot(page, "fab-02-quick-note-empty");
     // Whitespace alone is still nothing.
     await page.keyboard.type("   ");
@@ -227,9 +232,9 @@ test.describe("meeting minutes", () => {
     await startDefaults(page);
 
     const create1 = noteCreates(mock)[0].body as any;
-    expect(create1.path).toMatch(/^Meetings\/Meeting \d{4}-\d\d-\d\d \d\d-\d\d$/);
+    expect(create1.path).toMatch(/^Meetings\/Untitled Meeting on \d{1,2} [A-Z][a-z]+ \d{4}, \d\d-\d\d$/);
     expect(create1.unique).toBe(true);
-    expect("title" in create1).toBe(false);
+    expect(create1.title).toMatch(/^Untitled Meeting on \d{1,2} [A-Z][a-z]+ \d{4}, \d\d:\d\d$/);
     expect(create1.content).toMatch(/^```listen\n\{"id":"lw_[0-9a-f]{12}","status":"idle","source":"mic"\}\n```\n\n$/);
 
     // Recording starts collapsed to a thin horizontal line with a glowing brass dot; the logo glows in the note header.
@@ -238,6 +243,7 @@ test.describe("meeting minutes", () => {
     await expect(bar).toBeVisible();
     await expect(bar).toHaveAttribute("aria-expanded", "false");
     expect((await bar.boundingBox())!.height).toBeCloseTo(36, 0);
+    await expect(bar).toContainText("Meeting in progress, taking notes");
     await expect(widget.getByTestId("waveform")).toHaveCount(0);
     await expect(page.getByTestId("listen-pill")).toHaveCount(0);
     await expect(page.getByTestId("note-meeting-indicator")).toBeVisible();
@@ -276,6 +282,9 @@ test.describe("meeting minutes", () => {
     await expect(widget.getByRole("timer")).not.toHaveText("00:00");
     await widget.getByRole("button", { name: "Pause recording" }).click();
     await expect(widget).toHaveAttribute("data-state", "paused");
+    await widget.getByRole("button", { name: "Collapse the Listen bar" }).click();
+    await expect(widget.getByTestId("listen-collapsed")).toContainText("Meeting paused");
+    await widget.getByTestId("listen-collapsed").click();
     await widget.getByRole("button", { name: "Resume recording" }).click();
     await expect(widget).toHaveAttribute("data-state", "recording");
     await shot(page, "fab-05-meeting-recording-widget");
@@ -296,13 +305,32 @@ test.describe("meeting minutes", () => {
     // The screen followed the rename without ever asking for the old path.
     await expect(page.getByText("This note isn't here any more")).toHaveCount(0);
     // Only the one GET made when the note first opened: nothing re-read the old path after the rename.
-    expect(calls(mock, "GET", /^\/api\/notes\/file\?.*Meeting%202026/)).toHaveLength(1);
+    expect(calls(mock, "GET", /^\/api\/notes\/file\?.*Untitled%20Meeting%20on/)).toHaveLength(1);
     await expect(widget.locator("audio")).toHaveAttribute("src", "/api/voice/audio/rec_1.webm");
     await widget.getByRole("button", { name: /Transcript/ }).click();
     await expect(widget.getByTestId("transcript")).toContainText("Agreed, stability first.");
     await expect(page.locator(".ProseMirror")).toContainText("Hull framing spacing agreed");
     expect(Object.keys(mock.notes)).toContain("Meetings/Hull framing and stability review.md");
     await widget.scrollIntoViewIfNeeded();
+    // Playback bar: full duration up front, progress grows while playing, seeking works.
+    const player = widget.getByTestId("audio-player");
+    await expect(player).toBeVisible();
+    await expect(widget.getByTestId("audio-time")).toHaveText("00:00 / 00:15");
+    await player.getByRole("button", { name: "Play audio" }).click();
+    await expect(widget.getByTestId("audio-time")).not.toHaveText(/^00:00 \//, { timeout: 5000 });
+    await expect.poll(async () => parseFloat((await widget.getByTestId("audio-progress").evaluate((el) => (el as HTMLElement).style.width)) || "0")).toBeGreaterThan(0);
+    await player.getByRole("button", { name: "Pause audio" }).click();
+    await player.getByLabel("Playback position").evaluate((el: HTMLInputElement) => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(el, "10");
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await expect(widget.getByTestId("audio-time")).toHaveText("00:10 / 00:15");
+    // Rendered fill is about two thirds of the track (not forced to 100% by note-body CSS).
+    const fill = (await widget.getByTestId("audio-progress").boundingBox())!;
+    const track = (await widget.getByLabel("Playback position").boundingBox())!;
+    expect(fill.width / track.width).toBeGreaterThan(0.6);
+    expect(fill.width / track.width).toBeLessThan(0.73);
     await shot(page, "fab-07-listen-completed");
 
     // Speaker tagging: snippet play, a name, one Save.
@@ -416,7 +444,7 @@ test.describe("meeting minutes", () => {
     await startDefaults(page);
     await stopFromWidget(page);
     await expect(page.getByTestId("listen-widget")).toHaveAttribute("data-state", "completed", { timeout: 10_000 });
-    expect(Object.keys(mock.notes).some((k) => k.startsWith("Meetings/Meeting "))).toBe(true);
+    expect(Object.keys(mock.notes).some((k) => k.startsWith("Meetings/Untitled Meeting on ") && !k.includes("```"))).toBe(true);
   });
 
   test("the Published view shows the finished meeting read-only; an unrecorded one says so", async ({ page }) => {
@@ -431,7 +459,7 @@ test.describe("meeting minutes", () => {
     await page.getByRole("treeitem").filter({ hasText: "Minutes" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Done" }).first().getByRole("button").first().click();
     const w = page.getByTestId("listen-widget");
-    await expect(w.locator("audio")).toBeVisible();
+    await expect(w.getByTestId("audio-player")).toBeVisible();
     await expect(w.getByRole("button", { name: "Start listening" })).toHaveCount(0);
     await expect(w.getByRole("button", { name: /Tag speakers/ })).toBeVisible();
     await page.getByRole("button", { name: "Back", exact: true }).click();
@@ -508,7 +536,7 @@ test.describe("meeting minutes", () => {
     expect(rows.size).toBe(1);
     const strip = widget.getByLabel("Ask Co-Pilot");
     expect(await strip.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-    expect((await widget.locator("audio").boundingBox())!.height).toBeCloseTo(36, 0);
+    expect((await widget.getByTestId("audio-player").boundingBox())!.height).toBeCloseTo(36, 0);
     await widget.getByRole("button", { name: "Summarize" }).click();
     await expect(page.getByTestId("copilot-tab")).toBeVisible();
     await waitStream(page);
