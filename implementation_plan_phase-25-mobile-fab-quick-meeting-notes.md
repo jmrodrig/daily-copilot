@@ -1,0 +1,210 @@
+# Implementation Plan — `phase-25-mobile-fab-quick-meeting-notes`
+
+**Task:** Google Keep–style brass FAB speed dial on the Mobile Companion PWA (`Quick note`, `New note`, `Meeting minutes`), per-space configurable default note folders (`Space.default_folders` + Desktop `SpacePreferences.tsx`), lazy-creating zero-menu Quick Notes, interactive Mobile `Listen` widgets (replacing the locked `"Edit on desktop"` card for `listen` blocks only) with a Wispr Flow–style floating recording pill, and topic-based automatic meeting titling on `POST /api/voice/transcribe`.
+
+**Branch:** `phase-25-mobile-fab-quick-meeting-notes`
+
+---
+
+## Decisions Locked with Jose & Iris
+
+1. **Speed dial on Mobile `NotesBrowser` brass FAB**:
+   - Replaces single-action `+` FAB (`mobile/src/notes/NotesBrowser.tsx`) with a 3-option speed dial stacked vertically above the brass FAB, bottom-to-top (nearest thumb first):
+     1. **Quick note** (bottom — nearest thumb)
+     2. **New note** (middle — opens existing `NewNoteSheet`)
+     3. **Meeting minutes** (top — opens new `MeetingSetupSheet`)
+   - Styled as right-aligned `h-12` (`48px`) rounded-full dark pills (`bg-surface-raised border border-border-light shadow-2xl`) with a `40×40px` `bg-accent/15 text-accent` icon circle and `text-[15px] font-medium text-text-primary` label (`12px` gap, right-aligned at `right-4`). Solid brass fill stays reserved for the main `56×56px` FAB (`Plus` rotates `45°` over `150ms` respecting `prefers-reduced-motion`).
+   - Scrim `bg-background/70` at `z-20`, pills & FAB at `z-30` (sticky search bar is `z-10`).
+   - Accessibility & Back: FAB uses `aria-label={dialOpen ? "Close create menu" : "Create"}`, `aria-haspopup="menu"`, `aria-expanded={dialOpen}`; pill container `role="menu"`, pills `role="menuitem"`; focus moves to first menuitem on open and returns to FAB on close; Escape, scrim tap, and Android Back (`useLayerHistory`) close the dial first; close dial before opening any sheet or quick note; hide FAB/dial while search input is focused on short viewports so it never rides over the virtual keyboard.
+
+2. **Default folders (per-space, strictly `space_id`-scoped)**:
+   - Built-in defaults: `quick_notes: "Inbox"`, `meeting_notes: "Meetings"`.
+   - Configurable per space in `Space.default_folders` JSON column and editable on Desktop in `SpacePreferences.tsx` (**Default Note Folders** section placed directly after **General**).
+   - Folders are created lazily on disk on first note write (`file_layer.write_note` calls `path.parent.mkdir(parents=True, exist_ok=True)` inside `_recorded` for full `history` tracking).
+   - `spaces.relocate()` keeps `Space.default_folders` in sync when a configured folder (or ancestor) is renamed or moved.
+
+3. **Quick note (zero-menu instant draft canvas)**:
+   - Tapping **Quick note** pushes a lazy draft `NoteScreen` immediately with zero API call yet: blank title (`placeholder="Untitled"`), cursor focused in body (`focusBody: true`).
+   - Header shows a compact tappable mono folder pill (`<Folder /> Inbox` / `Top level`, `44px` tap height) before first save opening `FolderList` so the user can redirect before typing; `SavePill` shows muted `"Draft · not saved"` while empty (never `"Saved"`).
+   - Lazy creation on first real edit (`transaction.docChanged`, title input, tag add, or attachment): serialized via a single create promise ref so rapid keystrokes never double-POST.
+   - Whitespace-only body + blank title + no tags = empty → tapping Back discards silently with zero `POST /api/notes` request.
+   - If non-empty and untitled on save: creates via `POST /api/notes` with `path: folder ? "${folder}/Quick note YYYY-MM-DD HH-mm" : "Quick note YYYY-MM-DD HH-mm"`, `content`, `tags` (if any), `unique: true`, and NO `frontmatter.title` (so `spaces.note_summary` automatically displays the first non-blank line in Tree & Recent, and typing a title later renames the file via `PUT /api/notes/file`).
+   - Flush immediately on `visibilitychange: hidden`, `pagehide`, Back/unmount, Publish, or Co-Pilot launch if non-empty.
+
+4. **Meeting minutes setup sheet + Mobile Listen widget + Wispr-style floating recording pill**:
+   - **Scope**: Mobile PWA + shared backend + Desktop `SpacePreferences.tsx` Default Note Folders (Desktop note creation/sidebar unchanged; ```` ```listen ```` markdown format stays 100% Desktop-compatible).
+   - **Layout**: Clean draft canvas with an idle/recording ```` ```listen ```` block at the top (no Meeting note boilerplate template).
+   - **`MeetingSetupSheet.tsx`** (fits `390×520` keyboard-up via `Sheet` `visualViewport` anchoring):
+     - Header: `Meeting minutes` / kind `LISTEN`.
+     - Title input (`h-12`, `data-autofocus`, `aria-label="Meeting title"`, `placeholder="Meeting title (optional)"`, Enter submits).
+     - Destination folder row (`h-12`, folder icon + mono path defaulting to `space.default_folders?.meeting_notes ?? "Meetings"` + chevron opening existing `FolderList`).
+     - Sticky footer: inline error banner (`text-danger`), primary full-width brass CTA (`h-12`, mic icon) **Start Meeting & Listen**, and secondary text-style **Use defaults** button (`h-11`, `text-text-secondary`) with `text-xs font-mono text-text-muted` hint (`Saves to <defaultFolder> · auto-title from topic`) — enabled whenever title is empty, disabled (`opacity-45`) when a custom title has been typed.
+     - **Mic-first creation safety**: On tap, check no active recording exists; acquire mic via `startClientAudioRecording("mic")` directly inside the tap gesture; if permission denied/unavailable, stay on sheet with inline error and create NO note; only once mic stream is live, call `POST /api/notes` with ```` ```listen\n{"id":"lw_<hex>","status":"idle","source":"mic"}\n```\n\n ```` and bind live recorder to `(widgetId, spaceId, note.path, autoTitle: !hasCustomTitle)`; if `POST /api/notes` fails (e.g. 409 custom title collision), immediately release mic stream (`cleanup()`) and show error.
+   - **App-level `MobileVoiceContext` + `FloatingListenPill`**:
+     - Mounted at `App.tsx` shell level so recording survives tab switches and browsing other notes.
+     - Requests `navigator.wakeLock?.request("screen")` while recording (re-acquiring on `visibilitychange`, releasing on stop/cancel); handles track interruption gracefully; guards `beforeunload`.
+     - `AnalyserNode` audio level read inside `requestAnimationFrame` DOM refs (NEVER React state per frame, never marks TipTap doc dirty).
+     - `FloatingListenPill`: `h-12 rounded-full bg-surface-raised border border-border-strong shadow-2xl`, pulsing `#EF6461` (`bg-danger`) dot (static when paused, spinner when processing), live waveform bars, mono `MM:SS` timer (`role="timer"`, state transitions announced via `aria-live="polite"`), 44×44px Pause/Resume & Stop buttons, tap body jumps back to meeting note. Docked via CSS var `--dock-bottom` above `EditorToolbar` (editing) or `BottomNav` (browsing), left-aligned `max-w-[calc(100%-88px)]` on Notes browser so it never overlaps the `right-4` FAB; hidden when the meeting note's own inline `MobileListenWidget` is currently visible in the viewport (via `IntersectionObserver`).
+   - **Interactive `MobileListenWidget` (Draft + Published)**:
+     - Replaces locked `"Edit on desktop"` card for `listen` blocks only (the other 4 blocks `whiteboard`, `spreadsheet`, `pdf`, `illustration` stay locked in `DESKTOP_BLOCKS`).
+     - Draft: supports Idle (`Start listening`), Recording/Paused (waveform, timer, Pause/Resume, Stop), Processing (spinner + stage), Completed (audio player via `apiUrl(audio_url)`, collapsible speaker-diarized transcript, tagged/untagged participant chips + **`SpeakerTagSheet`** bottom sheet with snippet playback + Space People picker + batched Save via `POST /api/voice/tag-participant` / `untag-participant`, and Co-Pilot chips **`Summarize`**, **`Action items`**, **`Decisions`** launching a fresh note-linked Co-Pilot conversation with prompt).
+     - Published: read-only completed view (audio player, collapsible transcript, participant tagging, Co-Pilot action chips); if idle in Published view, shows muted `"No recording yet · tap Edit to record"`.
+     - `DesktopBlockGuard` continues to prevent accidental Backspace/Delete removal of `listen` blocks while permitting programmatic updates marked with `tr.getMeta("listenUpdate") === true`.
+   - **Auto-title on Stop (`auto_title=true`)**:
+     - If user manually edited the meeting title before Stop, `MobileNoteEditor` calls `voice.markTitleEdited(widgetId)` so `auto_title=false` is sent and user edits are NEVER overwritten.
+     - Right before uploading audio on Stop, `MobileVoiceContext` calls the registered `flushNote` callback so any notes typed during the meeting are saved on disk BEFORE `POST /api/voice/transcribe` reads the note.
+     - On `POST /api/voice/transcribe` with `auto_title=True`: after transcribing and updating the ```` ```listen ```` block, if `full_text` has ≥ 3 words (≥ 15 chars), call best-effort `voice.generate_meeting_title(transcript)` (15s fast Gemini API via `litellm` if `COPILOT_GEMINI_API_KEY` set, else 20s `claude -p --model haiku --output-format text --no-session-persistence --tools ""` with prompt on **stdin** and `agent._claude_env()`, else `None`), atomically rename note via `_move_entry` (collision-safe suffix ` (YYYY-MM-DD)` / ` (YYYY-MM-DD 2)`), set `frontmatter["title"]`, and return updated `note_path` + `note_title` in `VoiceResult`.
+     - Mobile receives `VoiceResult`, updates the live TipTap `listen` node in-place (`listenUpdate` + `skipAutoSave` so no redundant PUT clobbers the block), updates open `NoteScreen` path & title input seamlessly without losing concurrent body edits, and bumps NotesBrowser `version`.
+
+---
+
+## Backend Specification (Jibby — strictly `backend/` and `backend/tests/`)
+
+1. **`backend/models.py`**:
+   - Add `default_folders: Mapped[dict | None] = mapped_column(JSON, default=None)` on `Space` (auto-migrated via `database._add_missing_columns`).
+2. **`backend/schemas.py`**:
+   - Add `DEFAULT_QUICK_NOTE_FOLDER = "Inbox"`, `DEFAULT_MEETING_NOTES_FOLDER = "Meetings"`.
+   - Add `SpaceDefaultFolders(BaseModel)` with `quick_notes: str = Field(default=DEFAULT_QUICK_NOTE_FOLDER, max_length=200)` and `meeting_notes: str = Field(default=DEFAULT_MEETING_NOTES_FOLDER, max_length=200)`.
+     - Validator normalizes `\` → `/`, strips leading/trailing `/`, rejects `..`, `.`, any `.`-prefixed hidden segment, and illegal chars `[<>:"|?*\x00-\x1f]`; allows `""` for Top level (`content/`), maps `None` to the field's default.
+   - Add `clean_default_folders(value: Any) -> SpaceDefaultFolders` (gracefully falls back to defaults if stored value is invalid/None).
+   - Add `default_folders: SpaceDefaultFolders | None = None` to `SpaceUpdate` and `default_folders: SpaceDefaultFolders = Field(default_factory=SpaceDefaultFolders)` to `Space` (with `mode="before"` validator calling `clean_default_folders`).
+   - Extend `NoteCreate`: add optional `content: str | None = Field(default=None, max_length=200_000)`, `tags: list[str] | None = None` (validated with `clean_tags`), `unique: bool = False`.
+   - Extend `VoiceResult`: add optional `note_title: str | None = None`.
+3. **`backend/spaces.py`**:
+   - Add `"default_folders"` to the updatable keys in `update_space()`.
+   - Add `_relocate_default_folders(db, space_id, old, new)` called inside `relocate()` right beside `_relocate_rules_note`, keeping `quick_notes` and `meeting_notes` updated when their folder (or ancestor) is renamed or moved.
+4. **`backend/voice.py`**:
+   - Add `generate_meeting_title(transcript: str, settings: Settings | None = None) -> str | None`:
+     - Returns `None` if cleaned transcript has `< 15` chars or `< 3` words.
+     - Truncates transcript excerpt to first 4,000 chars.
+     - Prompt asks for a concise 3–7 word meeting title describing the main topic, plain text only, no quotes, no trailing punctuation, no markdown.
+     - Best-effort LLM call (NEVER raises out of function; catches exceptions and logs warning):
+       1. If `settings.gemini_api_key` is set: call `litellm.completion` with fastest active Gemini API model (prefer model id containing `hydrogen` or `flash` from `model_catalog.active_gemini_api_models(agent.GEMINI_API_MODELS, settings)`, else first active value), `api_key=settings.gemini_api_key.get_secret_value()`, `max_tokens=40`, `temperature=0.2`, `timeout=15`. Never log API key!
+       2. Else if `shutil.which("claude")`: run `subprocess.run([claude_bin, "-p", "--model", "haiku", "--output-format", "text", "--no-session-persistence", "--tools", ""], input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace", env=agent._claude_env(), timeout=20)` (prompt on stdin for Windows `.cmd` safety).
+       3. Else return `None`.
+     - Sanitize reply: first non-empty line, strip surrounding quotes/backticks/leading `#*:- `, collapse whitespace, strip trailing punctuation (`.` `,` `;` `:`), cap at 80 chars, return `None` if empty or `< 3` chars.
+5. **`backend/main.py`**:
+   - In `create_note` (`POST /api/notes`):
+     - If `request.unique` is `True` and `resolved.exists()`: find unique sibling stem `f"{stem}_{n}"` (`n = 2, 3, ...`) before computing `rel` (keeping 409 behavior unchanged when `unique=False`).
+     - When neither `request.type == "whiteboard"` nor `request.template` is set and `request.content is not None`: use `content = request.content`.
+     - If `request.tags`: merge cleaned tags into `frontmatter["tags"]` without duplicates (before/alongside project tag merge).
+     - **Critical invariant**: Do NOT add `"title"` to `frontmatter` on `POST /api/notes` when no template puts it there — `backend/tests/test_spaces.py::test_create_whiteboard_note` asserts exact `frontmatter == {"type": "whiteboard", "created": "2026-10-09", "state": "draft"}`.
+   - In `transcribe_upload` (`POST /api/voice/transcribe`):
+     - Add `auto_title: bool = Form(False)`.
+     - When `widget_id and note_path` and `written is not None`:
+       - `final_path = note_path`, `final_title: str | None = None`.
+       - If `auto_title`: call `generated = await anyio.to_thread.run_sync(voice.generate_meeting_title, result.get("dialogue") or result.get("full_text") or "")`.
+       - If `generated`:
+         - Compute safe filename stem via `sanitize_note_filename(generated)`.
+         - Find collision-free sibling path in `final_path`'s folder: try `f"{stem}.md"`, then `f"{stem} ({_today().isoformat()}).md"`, then `f"{stem} ({_today().isoformat()} {n}).md"`.
+         - If target differs case-insensitively from `final_path`: move via `_move_entry(db, space_id, root, ContentEntry(kind=ContentKind.NOTE, path=final_path), target)` so `history`, `Task.note_path`, and `chat_history.json` `linkedNotes` all follow. Set `final_path` to the moved path.
+         - Read the note at `final_path`, set `frontmatter["title"] = generated`, write via `file_layer.write_note(..., source=VOICE_SOURCE)`.
+         - Set `final_title = generated`.
+       - Return `VoiceResult` with `note_path=final_path`, `note_title=final_title`.
+6. **`backend/tests/`**:
+   - In `backend/tests/test_spaces.py`: default `default_folders` on spaces, `PUT /api/spaces/{id}` updating `default_folders` + history snapshot + validation errors (`..`, hidden `.foo`, illegal chars) + `""` Top level allowed, `spaces.relocate()` updating `default_folders` on folder rename/move, `POST /api/notes` with `content`, `tags`, `unique=True` suffixing vs `unique=False` 409, and lazy parent directory creation (`Meetings/foo.md`).
+   - In `backend/tests/test_voice.py`: `generate_meeting_title` (short/empty transcript returns `None`, sanitization, mocked Gemini API path, mocked Claude CLI fallback passing prompt on stdin, error resilience returning `None`), `POST /api/voice/transcribe` with `auto_title=True` renaming the note + updating `frontmatter["title"]` + updating task/chat links + handling filename collision + gracefully keeping original path when `generate_meeting_title` returns `None`, and `auto_title=False` leaving path/title untouched.
+
+---
+
+## Frontend UI Specification (Iris — strictly `desktop/`, `mobile/`, tests & screenshots)
+
+### A. Desktop (`desktop/`) — Space Preferences Default Note Folders
+- **`desktop/src/lib/space.tsx`**:
+  - Add `SpaceDefaultFolders = { quick_notes: string; meeting_notes: string }`.
+  - Add `default_folders?: SpaceDefaultFolders` to `Space` and `SpaceUpdate`.
+- **`desktop/src/pages/SpacePreferences.tsx`**:
+  - Add `DefaultFoldersEditor` section (`<section id="default-folders" className="panel flex flex-col gap-3" aria-label="Default note folders">`) placed directly after **General** (before `StatusFlowEditor`).
+  - Fetches `GET /api/tree?space_id=${space.id}` to list all folders in the space's content tree.
+  - Two rows: **Quick notes folder** (default `Inbox`) and **Meeting minutes folder** (default `Meetings`), each with:
+    - `<select>` offering `Top level (content/)`, default (`Inbox` / `Meetings`), every flattened existing folder in the space tree (`font-mono text-[13px]`), and `Custom folder…` (revealing a clean mono text input when chosen).
+    - Inline `"Reset"` button when value differs from default.
+    - Subtle inline notice when the chosen non-empty folder doesn't currently exist in the tree (`"Will be created automatically on first note."`).
+  - Uses existing `useSaver` + primary `Save` button calling `updateSpace(space.id, { default_folders: { quick_notes, meeting_notes } })`.
+- **`desktop/tests/space-preferences-default-folders.spec.ts`**:
+  - Verify **Default Note Folders** renders after General, persists selections via `PUT /api/spaces/{id}`, supports custom folder + Reset, and saves screenshot `desktop/screenshots/space-preferences-default-folders.png`.
+
+### B. Mobile PWA (`mobile/`)
+- **`mobile/src/lib/types.ts`**:
+  - Add `SpaceDefaultFolders = { quick_notes: string; meeting_notes: string }` and `default_folders?: SpaceDefaultFolders` to `Space`.
+- **`mobile/src/components/icons.tsx`**:
+  - Add crisp 24×24 stroke icons matching existing style: `Mic`, `Pause`, `Play`, `Bolt`, `Users`.
+- **`mobile/src/lib/clientAudio.ts`** (new, modeled on `desktop/src/lib/clientAudio.ts`, mic-only):
+  - `clientAudioUnavailable()`, `startClientAudioRecording({ onEnded, onMuteChange })` using `getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })`, `MediaRecorder` (`audio/webm;codecs=opus` → `audio/webm` → `audio/ogg` → `audio/mp4`), plus Web Audio `AudioContext` + `AnalyserNode` exposing `getLevel(): number` (`0..1`, zero React state) and safe cleanup.
+- **`mobile/src/lib/voiceContext.tsx`** (new, mounted at `App.tsx` shell level):
+  - Manages the single active recording session (`status`, `elapsed`, `busy`, `results`, `stopErrors`, `wakeLockActive`, `interrupted`, `inlineVisible` via `setInlineVisible(widgetId, visible)`, `getLevel()`).
+  - Supports **mic-first flow**: `acquireMic()` returns a `ClientRecorder` inside the user's click handler, then `attachSession({ recorder, widgetId, spaceId, notePath, autoTitle })` starts tracking it (or `start({ widgetId, spaceId, notePath, autoTitle })` for starting from an idle inline widget).
+  - Manages `navigator.wakeLock?.request("screen")` (re-acquiring on `visibilitychange`, releasing on stop/cancel).
+  - `registerNoteFlush(widgetId, fn)` so Stop flushes unsaved draft body edits BEFORE uploading audio to `POST /api/voice/transcribe` (sending `file`, `space_id`, `note_path`, `widget_id`, `source="mic"`, `auto_title="true"|"false"`).
+  - `markTitleEdited(widgetId)` flips `autoTitle = false` so user-typed titles are never overwritten.
+  - `onResult` listener / `results[widgetId]` delivery so `App.tsx` updates `NotesBrowser` version and open `NoteScreen` path & title when auto-titling renames the note.
+  - `beforeunload` warning while recording or uploading/transcribing.
+  - Strict invariant: zero `/api/local-files/*` calls, zero Google Fonts CDN URLs.
+- **`mobile/src/notes/NotesBrowser.tsx`** (Brass FAB Speed Dial):
+  - Replace the single-action brass `+` button with the Google Keep–style 3-option speed dial:
+    - Closed FAB: `56×56px` `rounded-2xl bg-accent text-text-onAccent`, `aria-label={dialOpen ? "Close create menu" : "Create"}`, `aria-haspopup="menu"`, `aria-expanded={dialOpen}`, `Plus` icon rotating `45°` over `150ms` when open.
+    - Scrim `bg-background/70` (`z-20`) closing dial on tap; Android Back (`useLayerHistory(dialOpen, closeDial)`) and Escape close dial first.
+    - Right-aligned `role="menu"` vertical stack (`z-30`, `gap-3`, right-aligned to `right-4`) above FAB, bottom-to-top:
+      1. **Quick note** (`Bolt` icon in 40px `bg-accent/15 text-accent` circle) → closes dial, calls `onQuickNote(space?.default_folders?.quick_notes ?? "Inbox")`
+      2. **New note** (`NotePlus` icon) → closes dial, opens existing `NewNoteSheet`
+      3. **Meeting minutes** (`Mic` icon) → closes dial, opens `MeetingSetupSheet`
+    - Staggered entrance animation (respecting `prefers-reduced-motion`). Hide FAB/dial when search box is focused on short viewports so it never rides over the virtual keyboard.
+    - Move focus to first menuitem on open and return focus to FAB on close.
+- **`mobile/src/notes/MeetingSetupSheet.tsx`** (new):
+  - Uses existing `Sheet` (keyboard-safe `visualViewport` anchoring at `390×520`).
+  - Header: `Meeting minutes` / kind `LISTEN`.
+  - Title input (`h-12`, `data-autofocus`, `aria-label="Meeting title"`, `placeholder="Meeting title (optional)"`, Enter starts).
+  - Folder row (`h-12`, defaults to `space?.default_folders?.meeting_notes ?? "Meetings"`, opens `FolderList` sub-picker).
+  - Sticky footer: inline error (`role="alert"` `text-danger`), full-width brass **`Start Meeting & Listen`** (`h-12`, mic icon), secondary text-style **`Use defaults`** (`h-11`, `text-text-secondary`, disabled `opacity-45` if a custom title has been typed) + mono hint `Saves to <defaultFolder || "Top level"> · auto-title from topic`.
+  - Mic-first flow: refuses if `voice.busy`, calls `voice.acquireMic()`, creates note via `POST /api/notes` with ```` ```listen\n{"id":"lw_<hex>","status":"idle","source":"mic"}\n```\n\n ```` (`unique: true` when untitled/defaults; `unique: false` when custom title so 409 shows collision error and cleans up mic), attaches session to `voice`, and opens the note in Draft mode (`focusBody: true`).
+- **`mobile/src/notes/NoteScreen.tsx` & `mobile/src/notes/MobileNoteEditor.tsx`** (Quick Note lazy-create + auto-title sync):
+  - Extend `NoteEntry`: optional `quickFolder?: string` (when `path === ""`, this is an unsaved lazy Quick Note).
+  - In `NoteScreen`: when `entry.path === ""` (`isQuickNew`), mount `MobileNoteEditor` immediately without fetching `GET /api/notes/file`, using a synthetic empty draft `NoteFile`.
+  - Header when `isQuickNew && !createdPath`: show compact tappable mono folder button (`<Folder size={13} /> {folder || "Top level"}`, `44px` tap target) opening `FolderList` sheet, plus `SavePill` showing `"Draft · not saved"` (`saveState === "empty"`).
+  - In `MobileNoteEditor`:
+    - Add `"empty"` to `SaveState` (`SAVE_LABEL.empty = "Draft · not saved"`).
+    - Serialize lazy creation in `ensureCreated()`: if `pathRef.current === ""`, check non-empty (`title.trim() || content.trim() || tags.length > 0`); if empty, do nothing (returns `null`); if non-empty, `POST /api/notes` with `path: folder ? "${folder}/${stem}" : stem` (where `stem = fileStem(title) || "Quick note YYYY-MM-DD HH-mm"`), `content`, `tags`, `unique: true`, and ONLY pass `title` if user actually typed one! Set `pathRef.current = res.path`, call `onPath(res.path)`, clear `isQuickNew`.
+    - Guard lazy-create strictly behind `transaction.docChanged` (or title/tag edit).
+    - On unmount / Back: if still empty, discard silently with zero `POST /api/notes`; if non-empty, flush creation immediately.
+    - On `Publish` or `Ask Co-Pilot` while `isQuickNew`: flush/ensureCreated first (if completely empty on Publish, toast `"Write something before publishing"` and stay).
+    - When `MobileVoiceContext` delivers an auto-titled `VoiceResult` (`note_path` changed / `note_title` set) for a widget inside this note: update `pathRef.current`, call `onPath(result.note_path)`, update `titleText` + `latest.current.title = result.note_title` (keeping `dirty.current.title = false`), and update the TipTap `listen` node cleanly with `tr.setMeta("listenUpdate", true).setMeta("skipAutoSave", true)`.
+    - When user types in the Title textarea while a recording is active in this note: call `voice.markTitleEdited(activeWidgetId)`.
+- **`mobile/src/lib/desktopBlocks.ts`, `mobile/src/notes/mobileNoteFormatting.ts`, `mobile/src/notes/NoteMarkdown.tsx`, `mobile/src/notes/MobileListenWidget.tsx`, `mobile/src/notes/SpeakerTagSheet.tsx`, `mobile/src/notes/FloatingListenPill.tsx`**:
+  - Remove `"listen"` from `DESKTOP_BLOCKS` (4 locked blocks remain: `whiteboard`, `spreadsheet`, `pdf`, `illustration`).
+  - Create `MobileListenBlock` TipTap Node (byte-identical ```` ```listen\n<json>\n``` ```` markdown tokenizer/renderer, `ReactNodeViewRenderer(MobileListenNodeView)`).
+  - Update `DesktopBlockGuard` to protect BOTH the 4 `DESKTOP_BLOCKS` (immutable payload + no deletion) AND `listen` nodes (no deletion, mutations allowed ONLY when `tr.getMeta("listenUpdate") === true`).
+  - Build `MobileListenWidget.tsx` (used in both TipTap Draft NodeView and `NoteMarkdown` Published viewer):
+    - Reports viewport visibility via `IntersectionObserver` to `MobileVoiceContext` so `FloatingListenPill` hides when this recording's inline widget is visible on screen.
+    - Idle (Draft: `Start listening` button; Published: muted `"No recording yet · tap Edit to record"`), Recording/Paused (`rAF` waveform + mono timer + Pause/Resume + Stop + wake lock caption if unsupported), Processing (spinner + stage), Completed (`<audio controls preload="metadata" src={apiUrl(data.audio_url)} />`, collapsible transcript turns, participant chips + **`Tag speakers`** opening `SpeakerTagSheet`, and horizontally scrollable Co-Pilot chips **`Summarize`**, **`Action items`**, **`Decisions`** calling `onPromptChat(notePath, prompt)`).
+  - Build `SpeakerTagSheet.tsx`: bottom `Sheet`, `52px` speaker rows, play button per speaker snippet (`apiUrl(snippet_url)`), name input with Space People quick-pick suggestions, untag toggle, batched **Save** calling `POST /api/voice/tag-participant` / `untag-participant` and updating the block in-place.
+  - Build `FloatingListenPill.tsx` mounted in `App.tsx`: docked cleanly above `EditorToolbar` or `BottomNav` via `--dock-bottom`, never overlaps FAB (`max-w-[calc(100%-88px)]` left-aligned on NotesBrowser), live `rAF` waveform, pulsing `#EF6461` dot, mono timer, 44px Pause/Resume & Stop buttons, tap body navigates back to the meeting note.
+- **`mobile/src/App.tsx` & `mobile/src/chat/CopilotTab.tsx`**:
+  - Wrap app in `<MobileVoiceProvider>`.
+  - Mount `<FloatingListenPill />` inside the `visualViewport`-sized shell.
+  - Extend `ChatCommand`: `{ kind: "new"; notePath: string; prompt?: string } & { n: number }` so tapping `Summarize` / `Action items` / `Decisions` from `MobileListenWidget` opens Co-Pilot, creates a note-linked thread, and immediately sends that prompt (respecting `access_mode`).
+  - When a voice recording finishes and auto-titles while its note is on `stack`, update that `stack` entry's `path` and bump `version`.
+- **Playwright tests & screenshots**:
+  - Update `mobile/tests/fixtures.ts` (`Space.default_folders`, `POST /api/notes` `content`/`tags`/`unique`, `POST /api/voice/transcribe` with `auto_title` rename, `POST /api/voice/tag-participant`, `POST /api/voice/untag-participant`).
+  - Update `mobile/tests/mobile-notes.spec.ts` (update the 2 New Note tests to open the FAB speed dial first; update locked desktop-card count from `5` to `4` + verify `listen` widget renders interactively and still round-trips byte-for-byte in `FENCES` and resists Backspace/Delete).
+  - Add `mobile/tests/mobile-fab-meeting.spec.ts` covering speed dial, Quick note lazy-create/empty-discard/redirect, MeetingSetupSheet at `390×844` and `390×520`, mic denial safety, Use defaults, FloatingListenPill + Pause/Resume/Stop + flush + auto-title + manual title override, SpeakerTagSheet, and Co-Pilot action chips.
+  - Capture screenshots in `mobile/screenshots/`:
+    - `fab-01-speed-dial.png`
+    - `fab-02-quick-note-empty.png`
+    - `fab-03-meeting-setup.png`
+    - `fab-04-meeting-setup-keyboard.png`
+    - `fab-05-meeting-recording-widget.png`
+    - `fab-06-floating-listen-pill.png`
+    - `fab-07-listen-completed.png`
+    - `fab-08-speaker-tag-sheet.png`
+  - Capture Desktop screenshot: `desktop/screenshots/space-preferences-default-folders.png`.
+
+---
+
+## Manual Verification Steps for Jose
+
+1. **Desktop — Configure Default Note Folders:** Open [https://designer.tailf76a98.ts.net/space-preferences](https://designer.tailf76a98.ts.net/space-preferences) (or [http://localhost:5173/space-preferences](http://localhost:5173/space-preferences)). Confirm **Default Note Folders** appears directly below **General** showing `Quick notes folder` (`Inbox`) and `Meeting minutes folder` (`Meetings`). Change one temporarily, click **Save**, reload to verify persistence, then click **Reset** and **Save** back to defaults (or pick your preferred folders).
+2. **Mobile — Brass FAB Speed Dial:** Open [https://designer.tailf76a98.ts.net/m/](https://designer.tailf76a98.ts.net/m/) (or [http://localhost:5173/m/](http://localhost:5173/m/)) on your phone. Tap the brass `+` button. Verify it rotates to `×` over a dark scrim and reveals 3 pill rows bottom-to-top: **Quick note**, **New note**, **Meeting minutes**. Verify Android Back / scrim tap closes the menu cleanly, and **New note** still opens the existing `NewNoteSheet`.
+3. **Mobile — Quick Note (Discard + Lazy Save):** Tap `+` → **Quick note**. Confirm it drops straight into a blank draft canvas with the cursor in the body, `"Draft · not saved"`, and the tappable folder pill (`Inbox`). Tap Back without typing — confirm no note is created. Tap `+` → **Quick note** again, type a sentence (and optionally tap the folder pill before typing to change destination), wait ~2s or tap Back — confirm the note saves automatically in your configured Quick notes folder using its first line as display title.
+4. **Mobile — Meeting Minutes ("Use defaults" + Real Mic + Wake Lock + Auto-Title):** Tap `+` → **Meeting minutes**. Check that `Start Meeting & Listen` and `Use defaults` are both visible even when the keyboard is up. Tap **Use defaults**, allow microphone permission, speak a 10–15 second test discussing a concrete topic (e.g., hull framing or stability review), and type a bullet note while recording. Verify the screen stays awake (Wake Lock) and the inline `Listen` card shows a live waveform and timer. Navigate to the Notes list or Tasks tab — verify the Wispr-style floating pill docks cleanly above the bottom bar without overlapping the `+` FAB, and tapping it returns to the meeting note.
+5. **Mobile — Stop, Auto-Title, Speaker Tagging, Co-Pilot Summary & Desktop Round-Trip:** Tap **Stop**. Wait for Whisper transcription and topic auto-titling to finish. Confirm the note renames cleanly to a topic title, the typed bullet note is preserved, the audio player plays back, the collapsible transcript renders, **Tag speakers** opens the speaker sheet with snippet playback, and tapping **Summarize** opens Co-Pilot with the note linked. Open that same meeting note on Desktop to confirm the ```` ```listen ```` block renders identically with playback, transcript, and speaker chips.
+6. **Manual Title Protection:** Start another meeting note, type a custom title (confirm **Use defaults** disables), speak briefly, and tap **Stop** — verify your custom title is NOT overwritten.
