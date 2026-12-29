@@ -255,13 +255,13 @@ const NotesBrowser = forwardRef<
                   type="button"
                   role="menuitem"
                   onClick={() => pick(run)}
-                  className="animate-dial-in flex h-12 items-center gap-3 rounded-full border border-border-light bg-surface-raised pl-1.5 pr-5 shadow-2xl active:bg-surface-active"
+                  className="animate-dial-in flex h-10 items-center gap-2.5 rounded-full border border-border-light bg-surface-raised pl-1.5 pr-4 shadow-2xl active:bg-surface-active"
                   style={{ animationDelay: `${(all.length - 1 - i) * 35}ms` }}
                 >
-                  <span className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-accent/15 text-accent">
-                    <Icon size={20} />
+                  <span className="flex h-7 w-7 flex-none items-center justify-center rounded-full bg-accent/15 text-accent">
+                    <Icon size={16} />
                   </span>
-                  <span className="text-[15px] font-medium text-text-primary">{label}</span>
+                  <span className="text-sm font-medium text-text-primary">{label}</span>
                 </button>
               ))}
             </div>
@@ -273,9 +273,9 @@ const NotesBrowser = forwardRef<
             aria-haspopup="menu"
             aria-expanded={dialOpen}
             onClick={() => (dialOpen ? dismissDial() : setDialOpen(true))}
-            className="flex h-14 w-14 items-center justify-center rounded-2xl bg-accent text-text-onAccent shadow-[0_6px_20px_rgba(0,0,0,0.5)] active:brightness-90"
+            className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent text-text-onAccent shadow-[0_6px_20px_rgba(0,0,0,0.5)] active:brightness-90"
           >
-            <Plus size={26} className={`transition-transform duration-150 ${dialOpen ? "rotate-45" : ""}`} />
+            <Plus size={22} className={`transition-transform duration-150 ${dialOpen ? "rotate-45" : ""}`} />
           </button>
         </div>
       )}

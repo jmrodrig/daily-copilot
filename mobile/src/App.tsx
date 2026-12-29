@@ -5,7 +5,6 @@ import { BottomNav, ConnectionBanner, TopBar, type Tab } from "./components/Shel
 import { useToast } from "./components/ui";
 import { useLayerHistory, useVisualViewportHeight } from "./lib/platform";
 import { useVoiceActions } from "./lib/voiceContext";
-import FloatingListenPill from "./notes/FloatingListenPill";
 import { parseShareUrlParams, payloadFromParams, takeSharedPayload, withoutShareParams, type SharedPayload } from "./lib/shareInbox";
 import NoteScreen, { type NoteEntry, type NoteReturn } from "./notes/NoteScreen";
 import NotesBrowser, { type NotesBrowserHandle } from "./notes/NotesBrowser";
@@ -52,7 +51,7 @@ export default function App() {
     [onResult],
   );
 
-  /** The floating pill's tap: back to the meeting note, whether it's under other notes or not open at all. */
+  /** The glowing logo's tap: back to the meeting note, whether it's under other notes or not open at all. */
   const showNote = (path: string) => {
     setTab("notes");
     const at = stackRef.current.findIndex((e) => e.path === path);
@@ -156,7 +155,7 @@ export default function App() {
 
   return (
     <div className="flex flex-col overflow-hidden" style={{ height: vvh, background: "#0F171C", paddingTop: "var(--sat)", paddingLeft: "var(--sal)", paddingRight: "var(--sar)" }}>
-      {!(top && onNotes) && <TopBar />}
+      {!(top && onNotes) && <TopBar onOpenRecording={showNote} />}
       <ConnectionBanner />
       <main className="relative flex min-h-0 flex-1 flex-col bg-background">
         <NotesBrowser ref={browser} version={version} hidden={tab !== "notes"} inert={stack.length > 0} onOpenNote={openNote} onQuickNote={quickNote} />
@@ -180,11 +179,11 @@ export default function App() {
             onOpenNote={(path) => openNote(path, false)}
             onOpenChat={openChat}
             onNewChat={newChat}
+            onOpenRecording={showNote}
             onPath={(path) => setStack((s) => s.map((e) => (e.id === entry.id ? { ...e, path } : e)))}
             onChanged={() => setVersion((v) => v + 1)}
           />
         ))}
-        <FloatingListenPill onOpenNote={showNote} leaveRoomForFab={onNotes && !top} />
       </main>
       {!editing && !keyboard && <BottomNav tab={tab} onTab={onTab} />}
       {share && (

@@ -27,6 +27,21 @@ async function startDefaults(page: Page) {
   await expect(page.getByTestId("listen-widget")).toHaveAttribute("data-state", "recording");
 }
 
+/** Opens the collapsed Listen bar (the default while recording) into its compact controls row. */
+async function expandBar(page: Page) {
+  const w = page.getByTestId("listen-widget");
+  if (await w.getByTestId("listen-collapsed").count()) await w.getByTestId("listen-collapsed").click();
+  await expect(w.getByTestId("listen-expanded")).toBeVisible();
+  return w;
+}
+
+/** Stops the running recording from the widget, expanding it first when needed. */
+async function stopFromWidget(page: Page) {
+  const w = await expandBar(page);
+  await w.getByRole("button", { name: "Stop recording" }).click();
+  return w;
+}
+
 test.describe("create menu (speed dial)", () => {
   test("three pills above the brass button, bottom-to-top Quick note, New note, Meeting minutes; Escape, scrim and Back close it", async ({ page }) => {
     const { errors } = await bootNotes(page);
@@ -39,15 +54,16 @@ test.describe("create menu (speed dial)", () => {
     await expect(menu.getByRole("menuitem")).toHaveCount(3);
     await page.waitForTimeout(350);
     const boxes = await Promise.all(["Meeting minutes", "New note", "Quick note"].map(async (n) => (await item(page, n).boundingBox())!));
-    // Top to bottom on screen, the nearest to the thumb last, each 48px tall, right-aligned.
+    // Top to bottom on screen, the nearest to the thumb last, each a compact 40px tall, right-aligned.
     expect(boxes[0].y).toBeLessThan(boxes[1].y);
     expect(boxes[1].y).toBeLessThan(boxes[2].y);
     for (const b of boxes) {
-      expect(b.height).toBeGreaterThanOrEqual(47.5);
+      expect(b.height).toBeGreaterThanOrEqual(39.5);
+      expect(b.height).toBeLessThanOrEqual(41);
       expect(b.x + b.width).toBeCloseTo(390 - 16, 0);
     }
     const fabBox = (await page.getByRole("button", { name: "Close create menu" }).boundingBox())!;
-    expect(fabBox.width).toBe(56);
+    expect(fabBox.width).toBe(48);
     expect(boxes[2].y + boxes[2].height).toBeLessThan(fabBox.y);
     await expect(item(page, "Quick note")).toBeFocused();
     await shot(page, "fab-01-speed-dial");
@@ -158,8 +174,8 @@ test.describe("meeting minutes", () => {
     await expect(sheet).toContainText("Saves to Meetings · auto-title from topic");
     const start = sheet.getByRole("button", { name: /Start Meeting & Listen/ });
     const defaults = sheet.getByRole("button", { name: "Use defaults" });
-    expect((await start.boundingBox())!.height).toBeGreaterThanOrEqual(47.5);
-    expect((await defaults.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+    expect((await start.boundingBox())!.height).toBeCloseTo(40, 0);
+    expect((await defaults.boundingBox())!.height).toBeCloseTo(36, 0);
     await shot(page, "fab-03-meeting-setup");
 
     await page.setViewportSize({ width: 390, height: 520 });
@@ -216,11 +232,35 @@ test.describe("meeting minutes", () => {
     expect("title" in create1).toBe(false);
     expect(create1.content).toMatch(/^```listen\n\{"id":"lw_[0-9a-f]{12}","status":"idle","source":"mic"\}\n```\n\n$/);
 
-    // The inline card: waveform, timer, Pause/Resume, Stop; no floating pill while it's on screen.
+    // Recording starts collapsed to a thin horizontal line with a glowing brass dot; the logo glows in the note header.
     const widget = page.getByTestId("listen-widget");
+    const bar = widget.getByTestId("listen-collapsed");
+    await expect(bar).toBeVisible();
+    await expect(bar).toHaveAttribute("aria-expanded", "false");
+    expect((await bar.boundingBox())!.height).toBeCloseTo(36, 0);
+    await expect(widget.getByTestId("waveform")).toHaveCount(0);
+    await expect(page.getByTestId("listen-pill")).toHaveCount(0);
+    await expect(page.getByTestId("note-recording-logo")).toBeVisible();
+    await expect(page.getByTestId("recording-logo")).toHaveCount(0);
+    await shot(page, "fab-05a-meeting-recording-collapsed");
+
+    // Expanded: one compact row of controls.
+    await bar.click();
+    await expect(widget.getByTestId("listen-expanded")).toBeVisible();
     await expect(widget.getByTestId("waveform")).toBeVisible();
     await expect(widget.getByRole("timer")).toBeVisible();
-    await expect(page.getByTestId("listen-pill")).toHaveCount(0);
+    for (const name of ["Pause recording", "Stop recording", "Collapse the Listen bar"]) {
+      const b = (await widget.getByRole("button", { name }).boundingBox())!;
+      expect(b.width).toBeCloseTo(32, 0);
+      expect(b.height).toBeCloseTo(32, 0);
+    }
+    const wave = (await widget.getByTestId("waveform").boundingBox())!;
+    expect(wave.height).toBeCloseTo(24, 0);
+    // Collapse and expand again.
+    await widget.getByRole("button", { name: "Collapse the Listen bar" }).click();
+    await expect(widget.getByTestId("listen-collapsed")).toBeVisible();
+    await widget.getByTestId("listen-collapsed").click();
+    await expect(widget.getByTestId("listen-expanded")).toBeVisible();
     await page.waitForTimeout(1300);
     await expect(widget.getByRole("timer")).not.toHaveText("00:00");
     await widget.getByRole("button", { name: "Pause recording" }).click();
@@ -234,6 +274,7 @@ test.describe("meeting minutes", () => {
     await page.keyboard.type("Hull framing spacing agreed");
     await widget.getByRole("button", { name: "Stop recording" }).click();
     await expect(widget).toHaveAttribute("data-state", "completed", { timeout: 10_000 });
+    await expect(page.getByTestId("note-recording-logo")).toHaveCount(0);
     const up = mock.transcribed[0];
     expect(up.autoTitle).toBe("true");
     expect(up.noteContentAtUpload).toContain("Hull framing spacing agreed");
@@ -270,30 +311,28 @@ test.describe("meeting minutes", () => {
     expect(errors).toEqual([]);
   });
 
-  test("the floating pill follows the recording around the app, keeps clear of the create button, and returns to the note", async ({ page }) => {
+  test("the glowing top-left logo follows the recording around the app and returns to the note; no floating pill exists", async ({ page }) => {
     const { mock } = await bootNotes(page);
+    // Idle: the plain mark, no recording logo.
+    await expect(page.getByTestId("recording-logo")).toHaveCount(0);
     await startDefaults(page);
     await page.getByRole("button", { name: "Back", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Notes", level: 1 })).toBeVisible();
-    const pill = page.getByTestId("listen-pill");
-    await expect(pill).toBeVisible();
-    await expect(pill.getByRole("timer")).toBeVisible();
-    // Left of the create button; the bottom bar is below it.
-    const p = (await pill.boundingBox())!;
-    const f = (await create(page).boundingBox())!;
-    expect(p.x + p.width).toBeLessThanOrEqual(f.x);
-    expect(p.height).toBeGreaterThanOrEqual(47.5);
-    for (const name of ["Pause recording", "Stop recording"]) expect((await pill.getByRole("button", { name }).boundingBox())!.width).toBeGreaterThanOrEqual(43.5);
-    const nav = (await page.getByRole("navigation", { name: "Primary" }).boundingBox())!;
-    expect(p.y + p.height).toBeLessThanOrEqual(nav.y);
-    await shot(page, "fab-06-floating-listen-pill");
+    const logo = page.getByTestId("recording-logo");
+    await expect(logo).toBeVisible();
+    await expect(logo).toHaveAttribute("data-state", "recording");
+    await expect(logo).toHaveAttribute("aria-label", /Recording in progress/);
+    await expect(page.getByTestId("listen-pill")).toHaveCount(0);
+    const l = (await logo.boundingBox())!;
+    expect(l.width).toBeCloseTo(36, 0);
+    expect(l.x).toBeLessThan(40);
+    expect(l.y).toBeLessThan(60);
+    await expect(logo.getByRole("status")).toHaveText("Recording in progress");
+    await shot(page, "fab-06-recording-top-logo");
 
     // Across tabs.
     await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Tasks" }).click();
-    await expect(page.getByTestId("listen-pill")).toBeVisible();
-    await pill.getByRole("button", { name: "Pause recording" }).click();
-    await expect(pill.getByRole("button", { name: "Resume recording" })).toBeVisible();
-    await pill.getByRole("button", { name: "Resume recording" }).click();
+    await expect(page.getByTestId("recording-logo")).toBeVisible();
 
     // A second meeting can't start while this one runs.
     await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Notes" }).click();
@@ -304,14 +343,26 @@ test.describe("meeting minutes", () => {
     expect(noteCreates(mock)).toHaveLength(1);
     await page.keyboard.press("Escape");
 
-    // Tapping the pill goes back to the meeting note, where the pill hides behind the inline card.
-    await pill.getByRole("button", { name: "Back to the meeting note" }).click();
+    // Tapping the logo goes back to the meeting note, whose own header shows the compact logo and the collapsed bar.
+    await page.getByTestId("recording-logo").click();
     await expect(page.getByTestId("note-editor")).toBeVisible();
     await expect(page.getByTestId("listen-widget")).toHaveAttribute("data-state", "recording");
-    await expect(page.getByTestId("listen-pill")).toHaveCount(0);
-    // Stop it from the card so nothing is left running.
-    await page.getByTestId("listen-widget").getByRole("button", { name: "Stop recording" }).click();
+    const nl = page.getByTestId("note-recording-logo");
+    await expect(nl).toBeVisible();
+    expect((await nl.boundingBox())!.width).toBeCloseTo(32, 0);
+    await expect(page.getByTestId("listen-collapsed")).toBeVisible();
+    // On the meeting note, the logo expands the bar.
+    await nl.click();
+    await expect(page.getByTestId("listen-expanded")).toBeVisible();
+    // Pause shows the steady state on the logo; Resume restores it.
+    await page.getByTestId("listen-widget").getByRole("button", { name: "Pause recording" }).click();
+    await expect(page.getByTestId("note-recording-logo")).toHaveAttribute("data-state", "paused");
+    await page.getByTestId("listen-widget").getByRole("button", { name: "Resume recording" }).click();
+    await expect(page.getByTestId("note-recording-logo")).toHaveAttribute("data-state", "recording");
+
+    await stopFromWidget(page);
     await expect(page.getByTestId("listen-widget")).toHaveAttribute("data-state", "completed", { timeout: 10_000 });
+    await expect(page.getByTestId("note-recording-logo")).toHaveCount(0);
   });
 
   test("a title typed during the meeting is never replaced by the generated one", async ({ page }) => {
@@ -319,7 +370,7 @@ test.describe("meeting minutes", () => {
     await startDefaults(page);
     await page.getByLabel("Title").fill("My own title");
     await expect.poll(() => mock.puts.some((p) => p.title === "My own title"), { timeout: 6000 }).toBe(true);
-    await page.getByTestId("listen-widget").getByRole("button", { name: "Stop recording" }).click();
+    await stopFromWidget(page);
     await expect(page.getByTestId("listen-widget")).toHaveAttribute("data-state", "completed", { timeout: 10_000 });
     expect(mock.transcribed[0].autoTitle).toBe("false");
     // The upload named the note where it then was (after the user's rename).
@@ -335,7 +386,7 @@ test.describe("meeting minutes", () => {
     await sheet.getByLabel("Meeting title").press("Enter");
     await expect(page.getByTestId("listen-widget")).toHaveAttribute("data-state", "recording");
     expect(noteCreates(mock)[0].body).toMatchObject({ path: "Meetings/Board review", title: "Board review", unique: false });
-    await page.getByTestId("listen-widget").getByRole("button", { name: "Stop recording" }).click();
+    await stopFromWidget(page);
     await expect(page.getByTestId("listen-widget")).toHaveAttribute("data-state", "completed", { timeout: 10_000 });
     expect(mock.transcribed[0].autoTitle).toBe("false");
     expect(Object.keys(mock.notes)).toContain("Meetings/Board review.md");
@@ -346,7 +397,7 @@ test.describe("meeting minutes", () => {
     mock.voiceTitle = null;
     await bootNotes(page, mock);
     await startDefaults(page);
-    await page.getByTestId("listen-widget").getByRole("button", { name: "Stop recording" }).click();
+    await stopFromWidget(page);
     await expect(page.getByTestId("listen-widget")).toHaveAttribute("data-state", "completed", { timeout: 10_000 });
     expect(Object.keys(mock.notes).some((k) => k.startsWith("Meetings/Meeting "))).toBe(true);
   });
@@ -382,7 +433,22 @@ test.describe("meeting minutes", () => {
     await page.getByRole("treeitem").filter({ hasText: "Minutes" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Done" }).first().getByRole("button").first().click();
     const widget = page.getByTestId("listen-widget");
-    for (const label of ["Summarize", "Action items", "Decisions"]) await expect(widget.getByRole("button", { name: label })).toBeVisible();
+    // All three Co-Pilot chips sit on one row at 390px, compact, with Decisions fully inside the card.
+    const card = (await widget.boundingBox())!;
+    const rows = new Set<number>();
+    for (const label of ["Summarize", "Action items", "Decisions"]) {
+      const chip = widget.getByRole("button", { name: label });
+      await expect(chip).toBeVisible();
+      await expect(chip).toBeInViewport({ ratio: 1 });
+      const b = (await chip.boundingBox())!;
+      expect(b.height).toBeCloseTo(32, 0);
+      expect(b.x + b.width).toBeLessThanOrEqual(card.x + card.width);
+      rows.add(Math.round(b.y));
+    }
+    expect(rows.size).toBe(1);
+    const strip = widget.getByLabel("Ask Co-Pilot");
+    expect(await strip.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect((await widget.locator("audio").boundingBox())!.height).toBeCloseTo(36, 0);
     await widget.getByRole("button", { name: "Summarize" }).click();
     await expect(page.getByTestId("copilot-tab")).toBeVisible();
     await waitStream(page);

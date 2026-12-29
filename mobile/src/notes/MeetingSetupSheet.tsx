@@ -110,15 +110,15 @@ export default function MeetingSetupSheet({
               {error}
             </p>
           )}
-          <Button className="w-full" busy={busy} onClick={() => void begin(false)}>
-            <Mic size={20} />
+          <Button className="w-full !h-10 !text-sm" busy={busy} onClick={() => void begin(false)}>
+            <Mic size={16} />
             Start Meeting &amp; Listen
           </Button>
           <button
             type="button"
             disabled={custom || busy}
             onClick={() => void begin(true)}
-            className="mt-1 flex h-11 w-full items-center justify-center text-[16px] font-medium text-text-secondary disabled:opacity-45"
+            className="mt-1 flex h-9 w-full items-center justify-center text-sm font-medium text-text-secondary disabled:opacity-45"
           >
             Use defaults
           </button>

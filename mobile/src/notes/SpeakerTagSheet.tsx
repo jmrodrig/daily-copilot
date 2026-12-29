@@ -97,7 +97,7 @@ export default function SpeakerTagSheet({
               {error}
             </p>
           )}
-          <Button className="w-full" busy={busy} disabled={!changes.length} onClick={() => void save()}>
+          <Button className="w-full !h-10 !text-sm" busy={busy} disabled={!changes.length} onClick={() => void save()}>
             {changes.length ? `Save ${changes.length} ${changes.length === 1 ? "change" : "changes"}` : "Save"}
           </Button>
         </>
@@ -116,9 +116,9 @@ export default function SpeakerTagSheet({
                   aria-label={`Play a snippet of ${p.display_name}`}
                   disabled={!p.snippet_url}
                   onClick={() => p.snippet_url && play(p.speaker_id, p.snippet_url)}
-                  className="flex h-11 w-11 flex-none items-center justify-center rounded-full border border-border-light text-text-primary disabled:opacity-40"
+                  className="flex h-8 w-8 flex-none items-center justify-center rounded-full border border-border-light text-text-primary disabled:opacity-40"
                 >
-                  {playing === p.speaker_id ? <Pause size={16} /> : <Play size={16} />}
+                  {playing === p.speaker_id ? <Pause size={14} /> : <Play size={14} />}
                 </button>
                 <div className="min-w-0 flex-1">
                   <div className="mb-1 truncate font-mono text-xs text-text-muted">{p.is_tagged ? "Tagged" : p.speaker_id}</div>
@@ -138,7 +138,7 @@ export default function SpeakerTagSheet({
                   <button
                     type="button"
                     onClick={() => setUntag((cur) => (cur.has(p.speaker_id) ? new Set([...cur].filter((x) => x !== p.speaker_id)) : new Set(cur).add(p.speaker_id)))}
-                    className="h-11 flex-none px-2 text-sm font-medium text-text-secondary"
+                    className="h-8 flex-none px-2 text-xs font-medium text-text-secondary"
                   >
                     {removing ? "Keep" : "Untag"}
                   </button>

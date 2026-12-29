@@ -59,7 +59,7 @@ const PROMPTS = [
 ] as const;
 const BARS = 28;
 
-/** A live waveform: bars set straight on the DOM from the recorder's level, never through React state. */
+/** A live waveform: thin bars set straight on the DOM from the recorder's level, never through React state. */
 export function Waveform({ active, bars: barCount = BARS }: { active: boolean; bars?: number }) {
   const voice = useVoice();
   const box = useRef<HTMLDivElement>(null);
@@ -77,43 +77,70 @@ export function Waveform({ active, bars: barCount = BARS }: { active: boolean; b
       history.shift();
       history.push(active ? getLevel.current() : 0);
       bars.forEach((bar, i) => {
-        bar.style.height = `${Math.round(4 + history[i] * 28)}px`;
+        bar.style.height = `${Math.round(3 + history[i] * 19)}px`;
       });
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
   }, [active]);
   return (
-    <div ref={box} aria-hidden="true" className="flex h-9 flex-1 items-center gap-[3px] overflow-hidden" data-testid="waveform">
+    <div ref={box} aria-hidden="true" className="flex h-6 min-w-0 flex-1 items-center justify-between overflow-hidden" data-testid="waveform">
       {Array.from({ length: barCount }, (_, i) => (
-        <span key={i} className="w-[3px] flex-none rounded-full bg-danger/80" style={{ height: 4 }} />
+        <span key={i} className="w-[2px] flex-none rounded-full bg-accent/80" style={{ height: 3 }} />
       ))}
     </div>
   );
 }
 
-/** The recording's controls: the live waveform, the timer, Pause/Resume and Stop. */
-export function RecordingControls({ compact = false }: { compact?: boolean }) {
+/** The glowing brass dot: pulsing while recording, steady and dimmer while paused. */
+function BrassDot({ live }: { live: boolean }) {
+  return (
+    <span className="relative flex h-2.5 w-2.5 flex-none items-center justify-center" aria-hidden="true">
+      {live && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent/60" />}
+      <span className={`relative h-2.5 w-2.5 rounded-full bg-accent ${live ? "animate-pulse2 shadow-[0_0_8px_2px_rgba(242,181,68,0.7)]" : "opacity-60 shadow-[0_0_5px_1px_rgba(242,181,68,0.35)]"}`} />
+    </span>
+  );
+}
+
+/** The collapsed Listen bar: a thin horizontal line with a glowing brass dot in the middle (a spinner while transcribing). Tap to expand. */
+function CollapsedBar({ status, onExpand }: { status: "recording" | "paused" | "processing"; onExpand: () => void }) {
+  const label = status === "recording" ? "Recording" : status === "paused" ? "Recording paused" : "Transcribing";
+  return (
+    <button type="button" data-testid="listen-collapsed" aria-expanded="false" aria-label={`${label}. Expand the Listen bar`} onClick={onExpand} className="flex h-9 w-full items-center gap-3 rounded-lg">
+      <span className="h-px flex-1 bg-border-light" aria-hidden="true" />
+      {status === "processing" ? <span className="text-accent"><Spinner size={14} /></span> : <BrassDot live={status === "recording"} />}
+      <span className="h-px flex-1 bg-border-light" aria-hidden="true" />
+    </button>
+  );
+}
+
+/** The expanded recording row: dot, timer, waveform, Pause/Resume, Stop and Collapse, all on one compact line. */
+export function RecordingControls({ onCollapse }: { onCollapse?: () => void }) {
   const voice = useVoice();
   const paused = voice.status === "paused";
   return (
-    <div className={`flex items-center gap-3 ${compact ? "" : "rounded-xl border border-border-light bg-surface-panel p-3"}`}>
-      <span className={`h-3 w-3 flex-none rounded-full bg-danger ${paused ? "" : "animate-pulse2"}`} aria-hidden="true" />
-      <span role="timer" aria-label="Recording time" className="w-[52px] flex-none font-mono text-[15px] font-medium text-text-primary" data-testid="record-timer">
+    <div className="flex items-center gap-2 px-2.5 py-2" data-testid="listen-expanded" aria-expanded="true">
+      <BrassDot live={!paused} />
+      <span role="timer" aria-label="Recording time" className="w-[40px] flex-none font-mono text-xs font-medium text-text-primary" data-testid="record-timer">
         {mmss(voice.elapsed)}
       </span>
-      <Waveform active={voice.status === "recording"} />
+      <Waveform active={voice.status === "recording"} bars={16} />
       <button
         type="button"
         aria-label={paused ? "Resume recording" : "Pause recording"}
         onClick={() => (paused ? voice.resume() : voice.pause())}
-        className="flex h-11 w-11 flex-none items-center justify-center rounded-full border border-border-light text-text-primary active:bg-surface-active"
+        className="flex h-8 w-8 flex-none items-center justify-center rounded-full border border-border-light text-text-primary active:bg-surface-active"
       >
-        {paused ? <Play size={18} /> : <Pause size={18} />}
+        {paused ? <Play size={14} /> : <Pause size={14} />}
       </button>
-      <button type="button" aria-label="Stop recording" onClick={() => void voice.stop()} className="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-danger text-text-onAccent active:brightness-90">
-        <Stop size={18} />
+      <button type="button" aria-label="Stop recording" onClick={() => void voice.stop()} className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-danger text-text-onAccent active:brightness-90">
+        <Stop size={14} />
       </button>
+      {onCollapse && (
+        <button type="button" aria-label="Collapse the Listen bar" onClick={onCollapse} className="flex h-8 w-8 flex-none items-center justify-center rounded-full text-text-muted active:bg-surface-active">
+          <ChevronDown size={16} className="rotate-180" />
+        </button>
+      )}
     </div>
   );
 }
@@ -131,25 +158,26 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
   const [error, setError] = useState<string | null>(null);
   const [tagging, setTagging] = useState(false);
   const [open, setOpen] = useState(false);
+  // Collapsed to a hairline while recording by default; a failure, or a tap on the glowing logo, opens it.
+  const [expanded, setExpanded] = useState(false);
+  const lastReveal = useRef(voice.revealNonce);
   const root = useRef<HTMLDivElement>(null);
   const raw = JSON.stringify(data);
   useEffect(() => setLocal(null), [raw]);
   const view = local ?? data;
   const mine = !!view.id && voice.session?.widgetId === view.id;
   const notePath = ctx?.notePath ?? "";
-
-  // Reports whether this card is on screen, so the floating pill hides while it is.
-  const { setInlineVisible } = voice;
   useEffect(() => {
-    const el = root.current;
-    if (!el || !view.id || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(([entry]) => setInlineVisible(view.id, entry.isIntersecting), { threshold: 0.4 });
-    io.observe(el);
-    return () => {
-      io.disconnect();
-      setInlineVisible(view.id, false);
-    };
-  }, [view.id, setInlineVisible]);
+    if (voice.revealNonce === lastReveal.current) return;
+    lastReveal.current = voice.revealNonce;
+    if (!mine) return;
+    setExpanded(true);
+    root.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [voice.revealNonce, mine]);
+  const failedHere = mine && voice.status === "failed";
+  useEffect(() => {
+    if (failedHere) setExpanded(true);
+  }, [failedHere]);
 
   // Stop saves the note before sending the audio.
   const { registerNoteFlush } = voice;
@@ -178,32 +206,36 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
   const untagged = participants.filter((p) => !p.is_tagged).length;
 
   let body;
-  if (mine && (voice.status === "recording" || voice.status === "paused")) {
-    body = (
-      <>
-        <RecordingControls compact />
-        <p className="mt-2 text-xs text-text-muted">
-          {voice.interrupted ? "The microphone was interrupted: what was captured is kept. Tap Stop to transcribe it." : voice.wakeLockActive ? "Screen stays on while recording." : "Keep this screen open while recording: this browser can't hold the screen awake."}
-        </p>
-      </>
-    );
-  } else if (mine && voice.status === "processing") {
-    body = (
-      <div className="flex items-center gap-3 rounded-xl border border-border-light bg-surface-panel p-3 text-text-primary" role="status" aria-live="polite">
-        <Spinner size={18} />
-        <span className="text-sm">Transcribing and working out who spoke…</span>
-      </div>
-    );
+  if (mine && (voice.status === "recording" || voice.status === "paused" || voice.status === "processing")) {
+    const active = voice.status;
+    body =
+      expanded && active !== "processing" ? (
+        <>
+          <RecordingControls onCollapse={() => setExpanded(false)} />
+          <p className="px-2.5 pb-2 text-xs text-text-muted">
+            {voice.interrupted ? "The microphone was interrupted: what was captured is kept. Tap Stop to transcribe it." : voice.wakeLockActive ? "Screen stays on while recording." : "Keep this screen open while recording: this browser can't hold the screen awake."}
+          </p>
+        </>
+      ) : (
+        <>
+          <CollapsedBar status={active} onExpand={() => setExpanded(true)} />
+          {active === "processing" && (
+            <p role="status" aria-live="polite" className="sr-only">
+              Transcribing and working out who spoke…
+            </p>
+          )}
+        </>
+      );
   } else if (mine && voice.status === "failed") {
     body = (
       <div role="alert" className="rounded-xl border border-danger/50 bg-danger/10 p-3">
         <p className="text-sm text-text-primary">The recording couldn't be transcribed.</p>
         <p className="mt-1 break-words font-mono text-xs text-text-muted">{voice.stopError}</p>
         <div className="mt-2 flex gap-2">
-          <button type="button" onClick={() => void voice.retry()} className="h-11 rounded-xl bg-accent px-4 text-sm font-semibold text-text-onAccent">
+          <button type="button" onClick={() => void voice.retry()} className="h-8 rounded-lg bg-accent px-3 text-xs font-semibold text-text-onAccent">
             Try again
           </button>
-          <button type="button" onClick={() => voice.cancel()} className="h-11 rounded-xl border border-border-light px-4 text-sm text-text-secondary">
+          <button type="button" onClick={() => voice.cancel()} className="h-8 rounded-lg border border-border-light px-3 text-xs text-text-secondary">
             Discard
           </button>
         </div>
@@ -212,7 +244,7 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
   } else if (completed) {
     body = (
       <div className="space-y-3">
-        {view.audio_url && <audio controls preload="metadata" src={apiUrl(view.audio_url)} className="h-10 w-full" />}
+        {view.audio_url && <audio controls preload="metadata" src={apiUrl(view.audio_url)} className="h-9 w-full" />}
         {participants.length > 0 && (
           <div className="flex flex-wrap items-center gap-2" aria-label="Participants">
             {participants.map((p) => (
@@ -223,15 +255,15 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
                 {p.is_tagged ? p.display_name : `${p.display_name} · untagged`}
               </span>
             ))}
-            <button type="button" onClick={() => setTagging(true)} className="flex h-11 items-center gap-1.5 px-2 text-sm font-medium text-accent">
-              <Users size={16} />
+            <button type="button" onClick={() => setTagging(true)} className="flex h-8 items-center gap-1 px-2 text-xs font-medium text-accent">
+              <Users size={14} />
               Tag speakers{untagged ? ` (${untagged})` : ""}
             </button>
           </div>
         )}
         {turns.length > 0 && (
           <div>
-            <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex h-11 w-full items-center gap-2 text-left text-sm font-medium text-text-primary">
+            <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex h-9 w-full items-center gap-2 text-left text-sm font-medium text-text-primary">
               {open ? <ChevronDown size={16} className="text-text-muted" /> : <ChevronRight size={16} className="text-text-muted" />}
               Transcript
               <span className="font-mono text-xs text-text-muted">{turns.length} {turns.length === 1 ? "turn" : "turns"}</span>
@@ -258,15 +290,15 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
           </div>
         )}
         {ctx?.onPromptChat && notePath && (
-          <div className="no-scrollbar -mx-3 flex gap-2 overflow-x-auto px-3" aria-label="Ask Co-Pilot">
+          <div className="no-scrollbar -mx-3 flex gap-1.5 overflow-x-auto px-3" aria-label="Ask Co-Pilot">
             {PROMPTS.map((p) => (
               <button
                 key={p.label}
                 type="button"
                 onClick={() => ctx.onPromptChat!(notePath, p.prompt)}
-                className="flex h-11 flex-none items-center gap-1.5 rounded-full border border-border-light bg-surface-panel px-4 text-sm font-medium text-text-primary active:bg-surface-active"
+                className="flex h-8 flex-none items-center gap-1 rounded-full border border-border-light bg-surface-panel px-2.5 text-xs font-medium text-text-primary active:bg-surface-active"
               >
-                <Bolt size={15} className="text-accent" />
+                <Bolt size={13} className="text-accent" />
                 {p.label}
               </button>
             ))}
@@ -283,9 +315,9 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
           type="button"
           onClick={() => void begin()}
           disabled={!notePath}
-          className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-accent text-[16px] font-semibold text-text-onAccent active:brightness-90 disabled:opacity-45"
+          className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-accent px-3.5 text-sm font-semibold text-text-onAccent active:brightness-90 disabled:opacity-45"
         >
-          <Mic size={20} />
+          <Mic size={16} />
           Start listening
         </button>
         {error && (

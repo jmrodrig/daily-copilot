@@ -31,8 +31,8 @@ type VoiceContextValue = {
   wakeLockActive: boolean;
   /** The microphone was lost mid-recording (taken by a call, unplugged); what was captured is kept. */
   interrupted: boolean;
-  /** Whether a widget's own card is on screen (the floating pill then hides). */
-  inlineVisible: boolean;
+  /** Bumps when the glowing logo is tapped on the meeting note itself: its Listen bar then expands and scrolls into view. */
+  revealNonce: number;
   /** Asks for the microphone: call inside the tap. Throws a readable message when refused. */
   acquireMic: () => Promise<ClientRecorder>;
   /** Tracks a recorder `acquireMic` returned. */
@@ -52,7 +52,7 @@ type VoiceContextValue = {
   markTitleEdited: (widgetId: string) => void;
   /** The note holding the recording moved (renamed by the user or by auto-titling). */
   retargetNote: (from: string, to: string) => void;
-  setInlineVisible: (widgetId: string, visible: boolean) => void;
+  requestReveal: () => void;
   /** Called with each finished transcription. Returns its unsubscribe. */
   onResult: (fn: Listener) => () => void;
 };
@@ -70,7 +70,7 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
   const [stopError, setStopError] = useState<string | null>(null);
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [interrupted, setInterrupted] = useState(false);
-  const [visible, setVisible] = useState<Record<string, boolean>>({});
+  const [revealNonce, setRevealNonce] = useState(0);
 
   const recorder = useRef<ClientRecorder | null>(null);
   const sessionRef = useRef<VoiceSession | null>(null);
@@ -291,7 +291,7 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
     const s = sessionRef.current;
     if (s && s.notePath === from) setSessionBoth({ ...s, notePath: to });
   }, []);
-  const setInlineVisible = useCallback((widgetId: string, v: boolean) => setVisible((cur) => (cur[widgetId] === v ? cur : { ...cur, [widgetId]: v })), []);
+  const requestReveal = useCallback(() => setRevealNonce((n) => n + 1), []);
   const onResult = useCallback((fn: Listener) => {
     listeners.current.add(fn);
     return () => void listeners.current.delete(fn);
@@ -306,7 +306,7 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
       stopError,
       wakeLockActive,
       interrupted,
-      inlineVisible: !!session && !!visible[session.widgetId],
+      revealNonce,
       acquireMic,
       attachSession,
       start,
@@ -319,10 +319,10 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
       registerNoteFlush,
       markTitleEdited,
       retargetNote,
-      setInlineVisible,
+      requestReveal,
       onResult,
     }),
-    [status, session, elapsed, stopError, wakeLockActive, interrupted, visible, acquireMic, attachSession, start, pause, resume, stop, retry, cancel, getLevel, registerNoteFlush, markTitleEdited, retargetNote, setInlineVisible, onResult],
+    [status, session, elapsed, stopError, wakeLockActive, interrupted, revealNonce, acquireMic, attachSession, start, pause, resume, stop, retry, cancel, getLevel, registerNoteFlush, markTitleEdited, retargetNote, requestReveal, onResult],
   );
   const getSession = useCallback(() => sessionRef.current, []);
   const actions = useMemo<VoiceActions>(() => ({ onResult, markTitleEdited, retargetNote, getSession }), [onResult, markTitleEdited, retargetNote, getSession]);

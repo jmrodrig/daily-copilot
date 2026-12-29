@@ -7,7 +7,8 @@ import { ApiError, getJson, isNetworkError, message, sendJson } from "../lib/api
 import { dismissTopLayer, useLayerHistory } from "../lib/platform";
 import { useSpace } from "../lib/space";
 import type { NoteFile, TreeResponse } from "../lib/types";
-import { useVoiceActions } from "../lib/voiceContext";
+import { RecordingLogo } from "../components/Shell";
+import { useVoice, useVoiceActions } from "../lib/voiceContext";
 import { FolderList } from "./ContentSheets";
 import Lightbox from "./Lightbox";
 import MobileNoteEditor, { type EditorHandle, type SaveState } from "./MobileNoteEditor";
@@ -45,6 +46,7 @@ export default function NoteScreen({
   onOpenNote,
   onOpenChat,
   onNewChat,
+  onOpenRecording,
   onPath,
   onChanged,
 }: {
@@ -55,6 +57,7 @@ export default function NoteScreen({
   onOpenNote: (path: string) => void;
   onOpenChat: (threadId: string) => void;
   onNewChat: (notePath: string, prompt?: string) => void;
+  onOpenRecording: (path: string) => void;
   onPath: (path: string) => void;
   onChanged: () => void;
 }) {
@@ -188,6 +191,7 @@ export default function NoteScreen({
         <button type="button" aria-label="Back" onClick={closeScreen} className="flex h-11 w-11 flex-none items-center justify-center text-text-primary">
           <ChevronLeft size={24} />
         </button>
+        <NoteRecordingLogo notePath={entry.path} onOpenRecording={onOpenRecording} />
         {editing ? (
           <>
             {quick && (
@@ -337,6 +341,15 @@ export default function NoteScreen({
       {image && <Lightbox src={image.src} alt={image.alt} onClose={() => setImage(null)} />}
     </div>
   );
+}
+
+/** The glowing logo beside Back while a meeting is recorded: on another note it jumps to the meeting note, on the meeting note it opens its Listen bar. */
+function NoteRecordingLogo({ notePath, onOpenRecording }: { notePath: string; onOpenRecording: (path: string) => void }) {
+  const voice = useVoice();
+  if (voice.status === "idle" || !voice.session) return null;
+  const here = voice.session.notePath === notePath;
+  const target = voice.session.notePath;
+  return <RecordingLogo status={voice.status} size={22} className="h-8 w-8" testId="note-recording-logo" onClick={() => (here ? voice.requestReveal() : onOpenRecording(target))} />;
 }
 
 function SavePill({ state, onRetry }: { state: SaveState; onRetry: () => void }) {
