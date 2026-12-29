@@ -457,3 +457,13 @@ Per Jose's request on 2026-12-29 (with Google Keep screenshot showing a small sp
      2. **Meeting note:** Opening a completed meeting note titled `"Untitled Meeting on 29 December 2026, 18:26"` shows `suggest-title`; tapping it sends the note content (including the ```` ```listen ```` transcript) to `POST /api/notes/suggest-title` and replaces the title with the suggestion.
      3. **Manual-edit race guard:** With `suggestTitleDelay = 250`, tapping `suggest-title` and immediately typing `"My manual title"` keeps `"My manual title"` even after the delayed response returns.
    - Restore any unrelated regenerated screenshots to `HEAD`, run `npm run typecheck`, `npm run build`, and full `npx playwright test`.
+
+### Round 4b — Show Suggest-Title Button Only on Placeholder Titles (`mobile/` only)
+- Export `isPlaceholderTitle(title: string): boolean` in `mobile/src/notes/MobileNoteEditor.tsx`:
+  - Matches blank/whitespace (`""`), `"Untitled"`, `"Untitled Meeting on ..."`, reopened `"Quick note YYYY-MM-DD HH-mm"`, and legacy `"Meeting YYYY-MM-DD HH-mm"` (`_N` suffix allowed, case-insensitive).
+- Gate the `suggest-title` button render on `{canSuggest && isPlaceholderTitle(titleText) && (...)}` so it stays hidden whenever the note already has a custom or generated real title (disappears once suggested or manually typed; reappears on Undo or clearing the title).
+- Update `mobile/tests/mobile-fab-meeting.spec.ts` to assert:
+  - `suggest-title` disappears after suggestion fills a real title and reappears on **Undo** (quick note).
+  - `suggest-title` disappears after replacing `"Untitled Meeting on 29 December 2026, 18:26"` (meeting note).
+  - `suggest-title` disappears once `"My manual title"` is typed (manual-edit race test).
+  - A note with a real title (`"Rudder stock scantlings"` in Edit mode) hides `suggest-title`, clearing its title reveals `suggest-title`, and a reopened untitled quick note (`Inbox/Quick note 2026-12-29 18-26.md` with no `frontmatter.title` and prose content) shows `suggest-title`.

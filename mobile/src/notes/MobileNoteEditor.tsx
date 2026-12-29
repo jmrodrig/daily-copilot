@@ -84,6 +84,11 @@ export function hasSuggestibleContent(markdown: string): boolean {
   return text.length >= 15 && text.split(" ").length >= 3;
 }
 
+/** Whether a title is still a placeholder (blank, "Untitled", a generated meeting title, or a stamped Quick note / Meeting file name). */
+export function isPlaceholderTitle(title: string): boolean {
+  return /^(untitled(\s+meeting on\s.*)?|(quick note|meeting) \d{4}-\d{2}-\d{2} \d{2}-\d{2}(_\d+)?)?$/i.test(title.trim());
+}
+
 const DEBOUNCE_MS = 2000;
 const RETRY_MS = 5000;
 const cleanTag = (raw: string) => raw.trim().replace(/^#+/, "").trim().toLowerCase().replace(/\s+/g, "-");
@@ -562,7 +567,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
             aria-invalid={!!conflict}
             className={`block min-w-0 flex-1 resize-none overflow-hidden bg-transparent text-[22px] font-semibold leading-7 text-text-primary placeholder:text-text-muted/60 focus:outline-none ${conflict ? "underline decoration-accent decoration-2 underline-offset-4" : ""}`}
           />
-          {canSuggest && (
+          {canSuggest && isPlaceholderTitle(titleText) && (
             <button
               type="button"
               data-testid="suggest-title"

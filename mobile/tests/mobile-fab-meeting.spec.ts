@@ -568,10 +568,12 @@ test.describe("suggest title", () => {
     await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("Shelf and rack dimensions");
     expect(mock.titleSuggestions[0].content).toContain("Measure the shelves");
     await expect(page.getByTestId("toast")).toContainText("Title suggested");
+    await expect(page.getByTestId("suggest-title")).toHaveCount(0);
     await expect(state(page)).toHaveAttribute("data-state", "saved", { timeout: 6000 });
     expect(mock.puts.some((p) => p.title === "Shelf and rack dimensions")).toBe(true);
     await page.getByTestId("toast").getByRole("button", { name: "Undo" }).click();
     await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("");
+    await expect(page.getByTestId("suggest-title")).toBeVisible();
     expect(errors).toEqual([]);
   });
 
@@ -587,6 +589,7 @@ test.describe("suggest title", () => {
     await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("Shelf and rack dimensions");
     expect(mock.titleSuggestions[0].content).toContain("```listen");
     expect(mock.titleSuggestions[0].content).toContain("Shelf and rack dimensions for the new store");
+    await expect(page.getByTestId("suggest-title")).toHaveCount(0);
   });
 
   test("a title typed while the suggestion is in flight is kept", async ({ page }) => {
@@ -601,6 +604,30 @@ test.describe("suggest title", () => {
     await expect.poll(() => mock.titleSuggestions.length).toBe(1);
     await page.waitForTimeout(500);
     await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("My manual title");
-    await expect(page.getByTestId("suggest-title")).toHaveAttribute("aria-busy", "false");
+    await expect(page.getByTestId("suggest-title")).toHaveCount(0);
+  });
+
+  test("only placeholder titles show the button: a real title hides it, clearing it brings it back, a reopened untitled quick note shows it", async ({ page }) => {
+    const PROSE = "Measure the shelves and racks in the store room\n";
+    const mock = new Mock();
+    mock.notes["Minutes/Real.md"] = { frontmatter: { title: "Rudder stock scantlings", state: "published" }, content: PROSE, modified: new Date().toISOString() };
+    await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "Minutes" }).first().getByRole("button").first().click();
+    await page.getByRole("treeitem").filter({ hasText: "Rudder stock" }).first().getByRole("button").first().click();
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("Rudder stock scantlings");
+    await expect(page.getByTestId("suggest-title")).toHaveCount(0);
+    await page.getByRole("textbox", { name: "Title" }).fill("");
+    await expect(page.getByTestId("suggest-title")).toBeVisible();
+  });
+
+  test("a reopened untitled quick note shows the button", async ({ page }) => {
+    const mock = new Mock();
+    mock.notes["Inbox/Quick note 2026-12-29 18-26.md"] = { frontmatter: {}, content: "Measure the shelves and racks in the store room\n", modified: new Date().toISOString() };
+    await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "Inbox" }).first().getByRole("button").first().click();
+    await page.getByRole("treeitem").filter({ hasText: "Measure the shelves" }).first().getByRole("button").first().click();
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(page.getByTestId("suggest-title")).toBeVisible();
   });
 });
