@@ -332,9 +332,10 @@ test.describe("task detail sheet", () => {
     const { mock } = await bootTasks(page);
     const sheet = await openTask(page, "Order the steel", "Task 12");
     const box = sheet.getByLabel("Add a comment");
-    const post = sheet.getByRole("button", { name: "Post", exact: true });
-    await expect(post).toBeDisabled();
+    const post = sheet.getByRole("button", { name: "Post comment" });
+    await expect(post).toHaveCount(0);
     await box.click();
+    await expect(post).toBeDisabled();
     await box.pressSequentially("Plates ordered, **ETA** Friday.");
     mock.state.failComment = true;
     await post.click();

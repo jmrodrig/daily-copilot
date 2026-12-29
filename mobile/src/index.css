@@ -604,3 +604,23 @@ textarea {
   border-top: 1px solid #25323b;
   border-radius: 0 0 12px 12px;
 }
+
+/* Long-press on a task pill (opens the task in place): no Android callout, a brass "pressing" cue while the hold builds. */
+.reference-pill.task[data-longpress] {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+  transition: transform 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+.reference-pill.task[data-pressing="true"] {
+  transform: scale(0.97);
+  background: rgba(242, 181, 68, 0.14);
+  border-color: rgba(242, 181, 68, 0.9);
+}
+
+/* The "/" menu */
+.slash-menu {
+  position: fixed;
+  z-index: 90;
+}

@@ -225,3 +225,65 @@ Branch: `phase-23-mobile-pwa-tasks` (`mobile/`-only UI work, delegated to Iris).
 - Add/update Playwright tests in `mobile/tests/` covering A–F (including `Move` bounding box inside card border, `CreateTaskSheet` pre-fill + space fields + collapsible `More fields`, `Assignees` inside `FiltersSheet`, any-order keyword search in `TaskRefPicker` & `TaskPickerSheet`, Desktop-style `ref:task` pills with icon + `[STATUS]` in viewer and draft editor, and `CompactRichEditor` in description, new comment, edit comment, and status-change comment).
 - Capture updated screenshots in `mobile/screenshots/` and visually inspect them.
 - Verify `npm run typecheck`, `npm run build`, and `npx playwright test` in `mobile/`.
+
+---
+
+## 6. Jose M2 Phone-Testing Feedback — Round 2 (Items A–D)
+
+Branch: `phase-23-mobile-pwa-tasks` (`mobile/`-only UI work, delegated to Iris). Do **NOT** merge to `main` and do **NOT** push. Keep zero `/api/local-files/*` calls, zero Gantt UI/filters, zero `<form>` wrapping `CompactRichEditor`, and inert selectable `<span>` rendering for all server paths (`Y:\…`, `\\server\…`, `file:…`, `smb:…`).
+
+### A) Create task from a note — Desktop-style `/` slash menu AND explicit Create task buttons
+- **Extend `mobile/src/tasks/CreateTaskSheet.tsx`:**
+  - Support optional `initialTitle?: string`, `initialNotePath?: string | null`, and make `onCreate` return `Promise<unknown>` (or keep `onCreate: (body: Omit<TaskCreate, "space_id">) => Promise<void>` where the caller creates via `createTask` and handles the returned `TaskItem`). Pre-fill `title` from `initialTitle` and `notePath` from `initialNotePath` (and include `Note linked` in `summary`).
+- **Add mobile `/` slash command in `mobile/src/notes/mobileSlashCommand.tsx` (zero new npm packages — use TipTap `Extension` / ProseMirror state inspection, IME/virtual-keyboard friendly):**
+  - Triggers in `MobileNoteEditor` when the caret is in a non-code textblock (and not inside an inline code mark) and the text before the caret ends with `(?:^|\s)\/([a-z0-9-]*)$` (so `https://example.com/a` and `R5301/file` NEVER trigger it).
+  - Offers mobile-relevant items only (NO desktop-only whiteboard/spreadsheet/pdf/listen):
+    1. **Task** (`keywords: ["task", "todo", "action", "create", "new"]`) — *"Create a new task and insert it here"*
+    2. **Link task** (`keywords: ["reference", "ref", "link", "task"]`) — *"Reference an existing task"*
+    3. **Link note** (`keywords: ["note", "page", "link", "reference"]`) — *"Reference another note"*
+    4. **Web link** (`keywords: ["url", "web", "link", "http"]`) — *"Insert a web link pill"*
+  - Render via `createPortal` anchored near the caret / above the editor toolbar, clamped cleanly inside `window.visualViewport` so Android's keyboard never hides it. Each row is `min-h-11` (`44px`), tappable without losing editor focus (`onPointerDown={(e) => e.preventDefault()}`), and supports `ArrowUp`/`ArrowDown`/`Enter`/`Tab`/`Escape` as well.
+  - Picking **Task** deletes the `/query` range and opens `CreateTaskSheet` pre-linked to `notePath` (and pre-filling the matching project if `projects.find(p => p.folder_path && notePath.startsWith(p.folder_path + "/"))`). On submit, creates the task via `createTask(...)`, inserts `[created.title](/tasks/backlog?taskId=${created.id} "ref:task")` + trailing space at the saved caret range, and refreshes `LinkedTasks`.
+  - Picking **Link task** / **Link note** / **Web link** deletes the `/query` range and opens the corresponding `EditorToolbar` picker (`task`, `note`, `link`) cleanly (e.g. via an imperative handle `openPopover(kind)` on `EditorToolbar`).
+- **Explicit Create task buttons in Notes:**
+  1. **`mobile/src/notes/EditorToolbar.tsx`:** Add optional `onCreateTask?: () => void` prop. When provided (in `MobileNoteEditor`), add **`Create task`** right above **`Reference task`** in the `Attach` menu. If the user has text selected in the editor when tapping **Attach → Create task**, pass that selected text as `initialTitle` to `CreateTaskSheet` and replace the selection with the newly created task pill on submit.
+  2. **`mobile/src/notes/Tasks.tsx` (`LinkedTasks`):** Keep the existing `+ Link task` button and add a **`+ New task`** button alongside it (e.g. side-by-side footer actions in the `LinkedTasks` card) that opens `CreateTaskSheet` pre-linked to `notePath` (and the note's folder project if matched), so tasks can also be created cleanly from published notes.
+
+### B) Long press to open a task in place from a note
+- **Add `RefPillActionsContext` in `mobile/src/notes/RefPill.tsx`:**
+  - Provides `{ onOpenTask?: (id: number) => void }` (optional; default `{}`).
+  - Wrap `MobileNoteEditor` (wiring `onOpenTask` from `NoteScreen.tsx`) and `TaskDetailSheet`'s `CompactRichEditor` (wiring `openTaskHere`) with `<RefPillActionsContext.Provider>`.
+- **Long-press handler in `MobilePillNodeView` (`mobile/src/notes/RefPill.tsx`) when `kind === "task"` and `taskId !== null` and `onOpenTask` exists:**
+  - `onPointerDown`: record start `(clientX, clientY)` and start a `450ms` timer; set subtle pressing state (`data-pressing="true"`, e.g. slight brass highlight/scale via CSS) so the hold feels tactile.
+  - `onPointerMove`: cancel timer if pointer moves `> 10px`.
+  - `onPointerUp` / `onPointerCancel`: cancel timer & pressing state.
+  - When timer fires: set `fired` ref, clear pressing state, trigger `navigator.vibrate?.(15)`, and call `onOpenTask(taskId)` to open `TaskDetailSheet` **in place** over the draft note (without leaving or unmounting the editor).
+  - Suppress Android's native context menu (`onContextMenu={(e) => e.preventDefault()}`) and text-selection callout (`user-select: none; -webkit-touch-callout: none;`) on interactive task pills (NEVER on `.inert-path` server paths, which stay selectable text with zero open handler).
+  - Swallow the trailing click after a long-press so it doesn't interfere; keep short tap selecting the pill atom in ProseMirror (to delete/edit around it), and also support `onDoubleClick={() => onOpenTask(taskId)}` on desktop browsers.
+  - Also subscribe to `TASK_CHANGED` inside `MobilePillNodeView` to keep `label` synced via `updateAttributes({ label: change.task.title })` when the task's title is edited in `TaskDetailSheet` (matching Desktop's `referencePill.tsx`).
+- **Published Viewer (`mobile/src/notes/NoteMarkdown.tsx`):**
+  - Keep existing single-tap `onClick` opening `TaskDetailSheet` in place, AND add the same `450ms` long-press + `onContextMenu={(e) => e.preventDefault()}` + `select-none` behavior (suppressing the trailing `onClick` when long-press already fired) so both tap and long-press open task pills cleanly in place in published notes too.
+
+### C) Integrate Post icon into the comment formatting bar, unpin Attach into the Headings slot
+- **Add crisp `Send` icon** (paper-plane / send arrow SVG) to `mobile/src/components/icons.tsx`.
+- **Extend `mobile/src/notes/EditorToolbar.tsx` and `mobile/src/notes/CompactRichEditor.tsx`:**
+  - Add props:
+    - `hideHeading?: boolean` (omit the `H` / Text style button — not needed for comments; when `true` and `submitAction` is provided, **unpin** `Attach (📎)` and place it directly inside the scrollable formatting strip in the exact slot where `H` used to sit, right after `Undo | Redo |`, with `anchors.current.attach` wired so its popover still positions accurately via `fixedBox()`).
+    - `submitAction?: { label: string; disabled: boolean; busy: boolean; onSubmit: () => void }` — when provided, render a **pinned right** Send icon button in the `border-l border-border` right slot of the formatting bar (`aria-label={submitAction.label}`, e.g. `"Post comment"`, showing `Spinner` when `busy`, brass/accent styling when enabled and muted when disabled, keeping `onPointerDown={(e) => e.preventDefault()}` so tapping Post doesn't cause an `onBlur` race before `onClick` fires).
+- **Wire into `mobile/src/tasks/TaskDetailSheet.tsx` new-comment footer:**
+  - Remove the separate `<Button>Post</Button>` beside `<CompactRichEditor>` so the comment composer spans **100% of the footer width**.
+  - Pass `hideHeading` and `submitAction={{ label: "Post comment", disabled: !comment.trim() || offline, busy: commentBusy, onSubmit: () => void post() }}` to the footer `<CompactRichEditor>`.
+  - When the new comment composer is empty & unfocused (1-line resting state), show a clean full-width 1-line box with a subtle disabled Send icon tucked on the right edge; when focused or non-empty, expand seamlessly with the integrated formatting bar (no `H`, unpinned `Attach` in the `H` slot, pinned Send icon at bottom-right).
+  - Also pass `hideHeading` to the **Edit comment** (`TaskDetailSheet.tsx`) and **Status-change comment** (`Pickers.tsx`) `<CompactRichEditor>` instances since headings aren't needed in comments (keeping their Attach button accessible).
+
+### D) Subtle, compact Save & Cancel buttons for comment editing and task description
+- In **`mobile/src/tasks/TaskDetailSheet.tsx`** (both Task Description edit AND Edit Comment):
+  - Replace the two giant full-width `flex-1` `<Button>` elements with a calm, compact, **right-aligned** inline action row directly below `<CompactRichEditor>` (`mt-1.5 flex items-center justify-end gap-2`):
+    - **`Cancel`**: understated ghost/text button (`-my-1 flex h-11 items-center rounded-lg px-3 text-sm font-medium text-text-secondary active:bg-surface-active`) — visually compact & calm while keeping a 44px vertical tap target.
+    - **`Save`**: compact subtle brass-tinted pill button inside a 44px tap target (`-my-1 flex h-11 items-center` wrapping a `flex h-8 items-center rounded-lg border border-accent/50 bg-accent/15 px-3.5 text-sm font-medium text-accent` pill, disabled at `opacity-40`, active press feedback) — matching the calm dark UI instead of giant bright yellow blocks.
+  - Preserve existing dirty-discard confirmation on Description Cancel and disabled state when edited comment is empty.
+
+### Verification (Iris)
+- Add/update Playwright tests in `mobile/tests/` covering Round-2 Items A–D (including `/` slash menu + `CreateTaskSheet` pre-linked + pill insertion, `https://` & folder paths NOT triggering slash menu, Attach → `Create task` with selected text, `LinkedTasks` `+ New task`, long-press on task pill in draft note opening `TaskDetailSheet` in place without losing editor state, live title sync via `TASK_CHANGED`, full-width composer with Send icon pinned right / `Attach` unpinned in `H`'s slot / no `H` button, and subtle right-aligned `Cancel`/`Save` buttons).
+- Capture updated screenshots in `mobile/screenshots/` with prefix `m2f2-` and visually inspect them.
+- Verify `npm run typecheck`, `npm run build`, and `npx playwright test` in `mobile/`.

@@ -1,5 +1,5 @@
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 
 import { isServerPath } from "../lib/localPaths";
 import { apiUrl } from "../lib/platform";
@@ -7,6 +7,7 @@ import { taskIdFromHref, type RefKind } from "../lib/refs";
 import { useSpace } from "../lib/space";
 import { TASK_CHANGED, normTask, type TaskChange } from "../lib/tasksApi";
 import { STATUS_LABELS, statusColor, type TaskItem, type TaskStatus } from "../lib/types";
+import { useLongPress } from "./useLongPress";
 
 /** The desktop's pill glyphs: a checked box for a task, a page for a note, a globe for a web link. */
 export function PillIcon({ kind, size = 13, color }: { kind: RefKind; size?: number; color?: string }) {
@@ -114,12 +115,43 @@ export function PillContent({ kind, href, label }: { kind: RefKind; href: string
 
 const NAMES: Record<RefKind, string> = { task: "Task", note: "Note", url: "Link" };
 
+/** What a pill inside an editor may do besides sit there: a long-press on a task pill opens that task in place. */
+export type RefPillActions = { onOpenTask?: (id: number) => void };
+export const RefPillActionsContext = createContext<RefPillActions>({});
+
 /** A pill inside a TipTap editor. A server path shows as the same inert text as everywhere else. */
-export function MobilePillNodeView({ node }: NodeViewProps) {
+export function MobilePillNodeView({ node, updateAttributes }: NodeViewProps) {
   const { kind, href, label } = node.attrs as { kind: RefKind; href: string; label: string };
   const inert = kind === "url" && isServerPath(href);
+  const { onOpenTask } = useContext(RefPillActionsContext);
+  const taskId = kind === "task" ? taskIdFromHref(href) : null;
+  const open = !inert && taskId !== null && onOpenTask ? () => onOpenTask(taskId) : undefined;
+  const press = useLongPress(open);
+
+  // A title edited in a task's sheet follows into every pill for it (as on the desktop).
+  useEffect(() => {
+    if (taskId === null) return;
+    const onChange = (e: Event) => {
+      const c = (e as CustomEvent<TaskChange>).detail;
+      if (c.id === taskId && c.source === "sheet" && c.task?.title && c.task.title !== label) updateAttributes({ label: c.task.title });
+    };
+    window.addEventListener(TASK_CHANGED, onChange);
+    return () => window.removeEventListener(TASK_CHANGED, onChange);
+  }, [taskId, label, updateAttributes]);
+
   return (
-    <NodeViewWrapper as="span" className={inert ? "inert-path" : `reference-pill ${kind}`} contentEditable={false} data-reference-pill="" data-kind={kind} data-href={href} title={inert ? href : `${NAMES[kind] ?? "Link"}: ${label}`}>
+    <NodeViewWrapper
+      as="span"
+      className={inert ? "inert-path" : `reference-pill ${kind}`}
+      contentEditable={false}
+      data-reference-pill=""
+      data-kind={kind}
+      data-href={href}
+      data-longpress={open ? "" : undefined}
+      data-pressing={open ? String(press.pressing) : undefined}
+      title={inert ? href : `${NAMES[kind] ?? "Link"}: ${label}`}
+      {...(open ? { ...press.handlers, onDoubleClick: open, onClickCapture: (e: React.MouseEvent) => press.swallowClick() && e.stopPropagation() } : {})}
+    >
       {inert ? href : <PillContent kind={kind} href={href} label={label} />}
     </NodeViewWrapper>
   );

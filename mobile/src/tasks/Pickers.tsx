@@ -358,7 +358,7 @@ export function StatusMoveSheet({
           <p className="mb-2 text-sm text-text-secondary">
             This move asks for a comment{elig.length > 1 ? ` (one comment is added to each of the ${elig.length} tasks)` : ""}.
           </p>
-          <CompactRichEditor spaceId={spaceId} size="edit" label="Comment" placeholder="Why is it moving?" autoFocus onChange={setComment} />
+          <CompactRichEditor spaceId={spaceId} size="edit" label="Comment" placeholder="Why is it moving?" hideHeading autoFocus onChange={setComment} />
           {error && (
             <p role="alert" className="mt-2 text-sm text-danger">
               {error}

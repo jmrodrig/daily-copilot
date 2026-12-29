@@ -9,7 +9,8 @@ import StarterKit from "@tiptap/starter-kit";
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 
 import { isServerPath } from "../lib/localPaths";
-import EditorToolbar from "./EditorToolbar";
+import { Send } from "../components/icons";
+import EditorToolbar, { type SubmitAction } from "./EditorToolbar";
 import { pasteWebUrl, startImageUpload } from "./editorShared";
 import {
   AlignedBlocks,
@@ -45,6 +46,10 @@ type Props = {
   toolbar?: "always" | "focus";
   disabled?: boolean;
   autoFocus?: boolean;
+  /** Comments have no headings: no Text style button. */
+  hideHeading?: boolean;
+  /** A Post action folded into the formatting bar (and, at rest, a quiet Send icon at the box's right edge). */
+  submitAction?: SubmitAction;
 };
 
 /**
@@ -53,7 +58,7 @@ type Props = {
  * the formatting toolbar sits inside the card. It is never inside a `<form>` (the toolbar's web-link box is one).
  */
 const CompactRichEditor = forwardRef<CompactHandle, Props>(function CompactRichEditor(
-  { spaceId, value = "", onChange, label, placeholder, size, toolbar = "always", disabled = false, autoFocus = false },
+  { spaceId, value = "", onChange, label, placeholder, size, toolbar = "always", disabled = false, autoFocus = false, hideHeading = false, submitAction },
   ref,
 ) {
   const editorRef = useRef<Editor | null>(null);
@@ -158,7 +163,7 @@ const CompactRichEditor = forwardRef<CompactHandle, Props>(function CompactRichE
         leave.current = setTimeout(() => setWithin(false), 150);
       }}
     >
-      <div className="compact-scroll">
+      <div className={`compact-scroll ${!showToolbar && submitAction ? "pr-12" : ""}`}>
         {empty && placeholder && (
           <span className="compact-placeholder" aria-hidden="true">
             {placeholder}
@@ -166,7 +171,14 @@ const CompactRichEditor = forwardRef<CompactHandle, Props>(function CompactRichE
         )}
         <EditorContent editor={editor} />
       </div>
-      {showToolbar && editor && <EditorToolbar embedded editor={editor} spaceId={spaceId} onFiles={(files) => files.forEach((f) => startImageUpload(editor, spaceId, f))} />}
+      {!showToolbar && submitAction && (
+        <span className="pointer-events-none absolute bottom-0 right-0 flex h-11 w-11 items-center justify-center text-text-muted opacity-50" aria-hidden="true" data-testid="resting-send">
+          <Send size={20} />
+        </span>
+      )}
+      {showToolbar && editor && (
+        <EditorToolbar embedded editor={editor} spaceId={spaceId} onFiles={(files) => files.forEach((f) => startImageUpload(editor, spaceId, f))} hideHeading={hideHeading} submitAction={submitAction} />
+      )}
     </div>
   );
 });

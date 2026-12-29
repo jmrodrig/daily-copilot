@@ -13,7 +13,11 @@ import { getJson, isNetworkError, sendJson, ApiError } from "../lib/api";
 import { useConnection } from "../lib/connection";
 import { isServerPath } from "../lib/localPaths";
 import type { NoteFile } from "../lib/types";
-import EditorToolbar from "./EditorToolbar";
+import type { TaskItem as TaskRecord } from "../lib/types";
+import EditorToolbar, { type ToolbarHandle } from "./EditorToolbar";
+import NoteTaskCreate from "./NoteTaskCreate";
+import { RefPillActionsContext } from "./RefPill";
+import { createSlashExtension, SlashMenu, type SlashControl, type SlashItem, type SlashState } from "./mobileSlashCommand";
 import { pasteWebUrl, startImageUpload } from "./editorShared";
 import {
   AlignedBlocks,
@@ -72,6 +76,12 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
   const [allTags, setAllTags] = useState<string[]>([]);
   const [taskKey, setTaskKey] = useState(0);
   const connection = useConnection();
+  // The "/" menu and the task sheets a note can open (from "/", Attach → Create task).
+  const [slash, setSlash] = useState<SlashState | null>(null);
+  const [creating, setCreating] = useState<{ title: string; from: number; to: number } | null>(null);
+  const slashKey = useRef<(e: KeyboardEvent) => boolean>(() => false);
+  const slashControl = useRef<SlashControl>({ dismissedFrom: null });
+  const toolbar = useRef<ToolbarHandle | null>(null);
 
   const latest = useRef({ content: note.content, title: initialTitle, tags });
   const dirty = useRef({ body: false, title: false, tags: false });
@@ -189,6 +199,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
       Markdown,
       ReferencePill,
       UploadChip,
+      createSlashExtension({ onState: setSlash, onKey: (e) => slashKey.current(e), control: slashControl.current }),
     ],
     [],
   );
@@ -310,7 +321,42 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
     if (editorRef.current) files.forEach((f) => startImageUpload(editorRef.current!, spaceId, f));
   };
 
+  const pickSlash = (item: SlashItem) => {
+    const ed = editorRef.current;
+    if (!ed || !slash) return;
+    const { from, to } = slash;
+    ed.chain().focus().deleteRange({ from, to }).run();
+    setSlash(null);
+    if (item.kind === "task") setCreating({ title: "", from, to: from });
+    else toolbar.current?.openPopover(item.kind === "link-task" ? "task" : item.kind === "link-note" ? "note" : "link");
+  };
+
+  /** Attach → Create task: the selected words (if any) become the title and are replaced by the new task's pill. */
+  const startCreateFromSelection = () => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const { from, to } = ed.state.selection;
+    setCreating({ title: from === to ? "" : ed.state.doc.textBetween(from, to, " ").trim(), from, to });
+  };
+
+  const taskCreated = (task: TaskRecord) => {
+    const ed = editorRef.current;
+    const at = creating;
+    setCreating(null);
+    setTaskKey((k) => k + 1);
+    if (!ed || !at) return;
+    const size = ed.state.doc.content.size;
+    ed.chain()
+      .focus()
+      .insertContentAt({ from: Math.min(at.from, size), to: Math.min(at.to, size) }, [
+        { type: "referencePill", attrs: { kind: "task", href: `/tasks/backlog?taskId=${task.id}`, label: task.title } },
+        { type: "text", text: " " },
+      ])
+      .run();
+  };
+
   return (
+    <RefPillActionsContext.Provider value={{ onOpenTask }}>
     <div className="flex min-h-0 flex-1 flex-col">
       <div ref={scroller} className="scroll-y min-h-0 flex-1 px-4 pb-6 pt-3" data-testid="editor-scroll">
         <textarea
@@ -407,8 +453,11 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
           <EditorContent editor={editor} />
         </div>
       </div>
-      {editor && <EditorToolbar editor={editor} spaceId={spaceId} onFiles={onFiles} notePath={pathRef.current} />}
+      {editor && <EditorToolbar editor={editor} spaceId={spaceId} onFiles={onFiles} notePath={pathRef.current} onCreateTask={startCreateFromSelection} handleRef={toolbar} />}
+      {slash && <SlashMenu state={slash} onPick={pickSlash} onDismiss={() => { slashControl.current.dismissedFrom = slash.from; setSlash(null); }} keyRef={slashKey} />}
+      {creating && <NoteTaskCreate notePath={pathRef.current} initialTitle={creating.title} onCreated={taskCreated} onClose={() => setCreating(null)} />}
     </div>
+    </RefPillActionsContext.Provider>
   );
 });
 

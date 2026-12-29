@@ -30,6 +30,9 @@ export default function CreateTaskSheet({
   me,
   onCreate,
   onClose,
+  initialTitle = "",
+  initialNotePath = null,
+  initialProjectId = null,
 }: {
   filters: ViewFilters;
   /** The board column the card is being added to. */
@@ -37,21 +40,25 @@ export default function CreateTaskSheet({
   columnLabel?: string;
   people: Person[];
   me: Person | null;
-  onCreate: (body: Omit<TaskCreate, "space_id">) => Promise<void>;
+  onCreate: (body: Omit<TaskCreate, "space_id">) => Promise<unknown>;
   onClose: () => void;
+  /** Pre-filled from a note: the selected text, the note itself, and the project whose folder holds it. */
+  initialTitle?: string;
+  initialNotePath?: string | null;
+  initialProjectId?: number | null;
 }) {
   const { space, spaceId, projects } = useSpace();
   const initial = useMemo(() => prefillTaskFromFilters(filters, { space, me, lockedStatus }), []); // eslint-disable-line react-hooks/exhaustive-deps
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(initialTitle);
   const [assignees, setAssignees] = useState<string[]>(initial.assignees);
   const [fields, setFields] = useState<Record<string, CustomFieldValue>>(initial.custom_fields);
-  const [projectId, setProjectId] = useState<number | null>(initial.project_id);
+  const [projectId, setProjectId] = useState<number | null>(initialProjectId ?? initial.project_id);
   const [status, setStatus] = useState<TaskStatus>(initial.status);
   const [priority, setPriority] = useState<TaskPriority>(initial.priority);
   const [dates, setDates] = useState({ start: initial.start_date ?? "", due: initial.deadline ?? "" });
   const [tags, setTags] = useState<string[]>(initial.tags);
   const [milestone, setMilestone] = useState(initial.is_milestone);
-  const [notePath, setNotePath] = useState<string | null>(null);
+  const [notePath, setNotePath] = useState<string | null>(initialNotePath);
   const [more, setMore] = useState(false);
   const [tagInput, setTagInput] = useState<string | null>(null);
   const [allTags, setAllTags] = useState<string[]>([]);

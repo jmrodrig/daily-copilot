@@ -8,6 +8,7 @@ import { createTask, fetchTasks, patchTask, useTaskChanges } from "../lib/tasksA
 import type { TaskItem } from "../lib/types";
 import { DueDate, StatusChip } from "../tasks/bits";
 import { TaskPickerSheet } from "../tasks/TaskPicker";
+import NoteTaskCreate from "./NoteTaskCreate";
 
 /**
  * Tasks linked to a note (`GET /api/tasks?note_path=`), as 44px rows, then a `+ Link task` row that links an existing task
@@ -19,6 +20,7 @@ export function LinkedTasks({ notePath, onOpen, compact = false, refreshKey = 0,
   const [tasks, setTasks] = useState<TaskItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [nonce, setNonce] = useState(0);
   const load = useCallback(() => {
     setError(null);
@@ -74,10 +76,27 @@ export function LinkedTasks({ notePath, onOpen, compact = false, refreshKey = 0,
           </li>
         ))}
       </ul>
-      <button type="button" onClick={() => setPicking(true)} className="flex h-11 w-full items-center gap-2 border-t border-border px-3 text-left text-sm font-medium text-accent active:bg-surface-active">
-        <Plus size={16} />
-        Link task
-      </button>
+      <div className="flex border-t border-border">
+        <button type="button" onClick={() => setPicking(true)} className="flex h-11 min-w-0 flex-1 items-center gap-2 px-3 text-left text-sm font-medium text-accent active:bg-surface-active">
+          <Plus size={16} />
+          Link task
+        </button>
+        <button type="button" onClick={() => setCreating(true)} className="flex h-11 min-w-0 flex-1 items-center gap-2 border-l border-border px-3 text-left text-sm font-medium text-accent active:bg-surface-active">
+          <Plus size={16} />
+          New task
+        </button>
+      </div>
+      {creating && (
+        <NoteTaskCreate
+          notePath={notePath}
+          onCreated={() => {
+            setCreating(false);
+            setNonce((n) => n + 1);
+            onChanged?.();
+          }}
+          onClose={() => setCreating(false)}
+        />
+      )}
       {picking && (
         <TaskPickerSheet
           title="Link a task"

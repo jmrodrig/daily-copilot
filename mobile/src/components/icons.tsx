@@ -221,3 +221,9 @@ export function AshlarMark({ size = 30 }: { size?: number }) {
     </svg>
   );
 }
+export const Send = (p: P) => (
+  <Icon {...p}>
+    <path d="M21 3L10.5 13.5" />
+    <path d="M21 3l-6.5 18-4-7.5L3 9.5z" />
+  </Icon>
+);

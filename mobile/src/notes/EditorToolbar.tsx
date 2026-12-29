@@ -1,9 +1,9 @@
 import type { Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-import { BulletList, Camera, Checklist, NumberedList, Image as ImageIcon, Link as LinkIcon, Notes, Paperclip, Redo, Tasks as TasksIcon, Undo } from "../components/icons";
+import { BulletList, Camera, Checklist, NumberedList, Image as ImageIcon, Link as LinkIcon, Notes, Paperclip, Plus, Redo, Send, Tasks as TasksIcon, Undo } from "../components/icons";
 import { Button, Spinner } from "../components/ui";
 import { fetchUrlMetadata, getJson } from "../lib/api";
 import { isServerPath } from "../lib/localPaths";
@@ -25,6 +25,12 @@ export const SWATCHES: { name: string; value: string }[] = [
 ];
 
 type PopoverKind = "heading" | "color" | "attach" | "link" | "note" | "task";
+
+/** What the "/" menu can ask of the toolbar: open one of the reference pickers. */
+export type ToolbarHandle = { openPopover: (kind: "task" | "note" | "link") => void };
+
+/** The right-hand Post / Send action a comment box folds into its formatting bar. */
+export type SubmitAction = { label: string; disabled: boolean; busy: boolean; onSubmit: () => void };
 
 function TbButton({
   label,
@@ -75,6 +81,10 @@ export default function EditorToolbar({
   onFiles,
   notePath = "",
   embedded = false,
+  hideHeading = false,
+  submitAction,
+  onCreateTask,
+  handleRef,
 }: {
   editor: Editor;
   spaceId: number;
@@ -82,6 +92,12 @@ export default function EditorToolbar({
   notePath?: string;
   /** Inside a card (a comment box): no safe-area padding, and no top border of its own. */
   embedded?: boolean;
+  /** No Text style button (comments have no headings). With `submitAction`, Attach moves into the strip, into the slot it left. */
+  hideHeading?: boolean;
+  submitAction?: SubmitAction;
+  /** Adds `Create task` to the Attach menu. */
+  onCreateTask?: () => void;
+  handleRef?: MutableRefObject<ToolbarHandle | null>;
 }) {
   const [open, setOpen] = useState<{ kind: PopoverKind; left: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -131,6 +147,17 @@ export default function EditorToolbar({
     setOpen({ kind, left: rect && box ? rect.left - box.left + rect.width / 2 : 16 });
   };
   const close = () => setOpen(null);
+  if (handleRef) {
+    handleRef.current = {
+      openPopover: (kind) => {
+        const btn = anchors.current.attach;
+        const box = root.current?.getBoundingClientRect();
+        const rect = btn?.getBoundingClientRect();
+        setOpen({ kind, left: rect && box ? rect.left - box.left + rect.width / 2 : 16 });
+      },
+    };
+  }
+  const attachInStrip = hideHeading && !!submitAction;
   const chain = () => editor.chain().focus();
 
   // Dismiss on a tap anywhere outside the popover and the toolbar.
@@ -146,6 +173,11 @@ export default function EditorToolbar({
 
   // Inside a sheet's scrolling body a popover would be clipped by it: an embedded toolbar floats it over everything.
   const popover = (node: ReactNode) => (embedded ? createPortal(node, document.body) : node);
+  const attachButton = (
+    <TbButton label="Attach" expanded={open?.kind === "attach" || open?.kind === "link" || open?.kind === "note" || open?.kind === "task"} buttonRef={(el) => (anchors.current.attach = el)} onClick={() => toggle("attach")}>
+      <Paperclip size={20} />
+    </TbButton>
+  );
   const heading = state.h1 ? "H1" : state.h2 ? "H2" : state.h3 ? "H3" : "H";
 
   return (
@@ -233,6 +265,7 @@ export default function EditorToolbar({
                 { label: "Choose from gallery", icon: <ImageIcon size={20} />, run: () => gallery.current?.click() },
                 { label: "Web link", icon: <LinkIcon size={20} />, run: () => setOpen({ kind: "link", left: 16 }) },
                 { label: "Reference note", icon: <Notes size={20} />, run: () => setOpen({ kind: "note", left: 16 }) },
+                ...(onCreateTask ? [{ label: "Create task", icon: <Plus size={20} />, run: () => (close(), onCreateTask()) }] : []),
                 { label: "Reference task", icon: <TasksIcon size={20} />, run: () => setOpen({ kind: "task", left: 16 }) },
               ].map((o) => (
                 <button
@@ -269,9 +302,15 @@ export default function EditorToolbar({
               <Redo size={20} />
             </TbButton>
             <span className="mx-1 h-6 w-px flex-none bg-border-light" aria-hidden="true" />
-            <TbButton label="Text style" active={heading !== "H"} expanded={open?.kind === "heading"} buttonRef={(el) => (anchors.current.heading = el)} onClick={() => toggle("heading")}>
-              <span className="font-mono text-sm">{heading}</span>
-            </TbButton>
+            {attachInStrip ? (
+              attachButton
+            ) : (
+              !hideHeading && (
+                <TbButton label="Text style" active={heading !== "H"} expanded={open?.kind === "heading"} buttonRef={(el) => (anchors.current.heading = el)} onClick={() => toggle("heading")}>
+                  <span className="font-mono text-sm">{heading}</span>
+                </TbButton>
+              )
+            )}
             <TbButton label="Bold" active={state.bold} onClick={() => chain().toggleBold().run()}>
               <span className="font-bold">B</span>
             </TbButton>
@@ -300,11 +339,27 @@ export default function EditorToolbar({
           {fade.left && <span className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-surface-panel to-transparent" aria-hidden="true" />}
           {fade.right && <span className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-surface-panel to-transparent" aria-hidden="true" data-testid="toolbar-fade" />}
         </div>
-        <div className="flex flex-none items-center border-l border-border px-1.5 py-1">
-          <TbButton label="Attach" expanded={open?.kind === "attach" || open?.kind === "link" || open?.kind === "note" || open?.kind === "task"} buttonRef={(el) => (anchors.current.attach = el)} onClick={() => toggle("attach")}>
-            <Paperclip size={20} />
-          </TbButton>
-        </div>
+        {(!attachInStrip || submitAction) && (
+          <div className="flex flex-none items-center border-l border-border px-1.5 py-1">
+            {attachInStrip && submitAction ? (
+              <button
+                type="button"
+                aria-label={submitAction.label}
+                disabled={submitAction.disabled || submitAction.busy}
+                // Tapping Post must not blur the editor first (the blur would hide the bar before the click lands).
+                onPointerDown={(e) => e.preventDefault()}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={submitAction.onSubmit}
+                data-testid="submit-action"
+                className={`flex h-11 min-w-11 flex-none items-center justify-center rounded-lg px-1 ${submitAction.disabled ? "text-text-muted opacity-50" : "bg-accent/15 text-accent"}`}
+              >
+                {submitAction.busy ? <Spinner /> : <Send size={20} />}
+              </button>
+            ) : (
+              attachButton
+            )}
+          </div>
+        )}
       </div>
 
       <input ref={camera} type="file" accept="image/*" capture="environment" className="hidden" data-testid="camera-input" onChange={(e) => takeFiles(e.target, onFiles)} />

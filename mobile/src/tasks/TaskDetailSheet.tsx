@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import Sheet, { SheetRow } from "../components/Sheet";
 import { ChevronDown, ChevronLeft, ChevronRight, Close, Doc, Dots, Plus, Trash, Warning, Edit as EditIcon } from "../components/icons";
 import { Avatar, AvatarCluster, cell, CustomField, DueDate, Field, StatusChip } from "./bits";
-import { Button, Spinner, useToast } from "../components/ui";
+import { Spinner, useToast } from "../components/ui";
 import { isNetworkError, message } from "../lib/api";
 import { useConnection } from "../lib/connection";
 import { usePeople } from "../lib/people";
@@ -30,6 +30,7 @@ import {
 } from "../lib/tasksApi";
 import { PRIORITY_LABELS, STATUS_LABELS, type CustomFieldDef, type CustomFieldValue, type TaskDependencies, type TaskItem, type TaskLinkItem, type TaskPatch, type TaskStatus } from "../lib/types";
 import CompactRichEditor, { type CompactHandle } from "../notes/CompactRichEditor";
+import { RefPillActionsContext } from "../notes/RefPill";
 import Lightbox from "../notes/Lightbox";
 import NoteMarkdown from "../notes/NoteMarkdown";
 import { ConfirmSheet, OptionSheet, StatusMoveSheet } from "./Pickers";
@@ -355,14 +356,18 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
           {commentError}
         </p>
       )}
-      <div className="flex items-end gap-2">
-        <div className="min-w-0 flex-1">
-          <CompactRichEditor ref={composer} spaceId={spaceId} size="comment" toolbar="focus" label="Add a comment" placeholder="Add a comment…" disabled={offline} onChange={setComment} />
-        </div>
-        <Button busy={commentBusy} disabled={!comment.trim() || offline} onClick={() => void post()} className="!h-12 flex-none !px-5">
-          Post
-        </Button>
-      </div>
+      <CompactRichEditor
+        ref={composer}
+        spaceId={spaceId}
+        size="comment"
+        toolbar="focus"
+        label="Add a comment"
+        placeholder="Add a comment…"
+        disabled={offline}
+        onChange={setComment}
+        hideHeading
+        submitAction={{ label: "Post comment", disabled: !comment.trim() || offline, busy: commentBusy, onSubmit: () => void post() }}
+      />
     </div>
   ) : undefined;
 
@@ -571,19 +576,14 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
             {descEdit !== null ? (
               <div>
                 <CompactRichEditor spaceId={spaceId} size="description" label="Description" placeholder="Describe the task…" value={task.description} autoFocus onChange={setDescEdit} />
-                <div className="mt-2 flex gap-3">
-                  <Button tone="secondary" className="flex-1" onClick={() => (descDirty ? setPicker({ kind: "discard", close: false }) : setDescEdit(null))}>
-                    Cancel
-                  </Button>
-                  <Button
-                    className="flex-1"
+                <div className="mt-1.5 flex items-center justify-end gap-2">
+                  <CancelButton onClick={() => (descDirty ? setPicker({ kind: "discard", close: false }) : setDescEdit(null))} />
+                  <SaveButton
                     onClick={() => {
                       queue({ description: descEdit }, true);
                       setDescEdit(null);
                     }}
-                  >
-                    Save
-                  </Button>
+                  />
                 </div>
               </div>
             ) : task.description.trim() ? (
@@ -612,13 +612,10 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
                     </div>
                     {editingComment?.id === c.id ? (
                       <div>
-                        <CompactRichEditor key={c.id} spaceId={spaceId} size="edit" label="Edit comment" value={c.text} autoFocus onChange={(text) => setEditingComment({ id: c.id, text })} />
-                        <div className="mt-2 flex gap-3">
-                          <Button tone="secondary" className="flex-1 !h-11" onClick={() => setEditingComment(null)}>
-                            Cancel
-                          </Button>
-                          <Button
-                            className="flex-1 !h-11"
+                        <CompactRichEditor key={c.id} spaceId={spaceId} size="edit" label="Edit comment" hideHeading value={c.text} autoFocus onChange={(text) => setEditingComment({ id: c.id, text })} />
+                        <div className="mt-1.5 flex items-center justify-end gap-2">
+                          <CancelButton onClick={() => setEditingComment(null)} />
+                          <SaveButton
                             disabled={!editingComment.text.trim()}
                             onClick={() =>
                               void withComments(() => editComment(id, c.id, editingComment.text.trim())).then(
@@ -626,9 +623,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
                                 (err) => toast(message(err), "error"),
                               )
                             }
-                          >
-                            Save
-                          </Button>
+                          />
                         </div>
                       </div>
                     ) : (
@@ -657,7 +652,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
   const commentTarget = picker && (picker.kind === "comment-menu" || picker.kind === "comment-delete") ? task?.comments.find((c) => c.id === picker.id) : undefined;
 
   return (
-    <>
+    <RefPillActionsContext.Provider value={{ onOpenTask: (n) => void openTaskHere(n) }}>
       {mainSheet}
       {image && <Lightbox src={image.src} alt={image.alt} onClose={() => setImage(null)} />}
       {task && picker?.kind === "status" && (
@@ -799,7 +794,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
           onClose={() => setPicker(null)}
         />
       )}
-    </>
+    </RefPillActionsContext.Provider>
   );
 }
 
@@ -838,5 +833,21 @@ function DepGroup({ title, items, onOpen, onUnlink, onAdd }: { title: string; it
         ))}
       </ul>
     </div>
+  );
+}
+
+/** Calm, compact edit actions: a text-only Cancel and a brass-tinted Save, each inside a 44px-tall tap target. */
+function CancelButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} className="-my-1 flex h-11 items-center rounded-lg px-3 text-sm font-medium text-text-secondary active:bg-surface-active">
+      Cancel
+    </button>
+  );
+}
+function SaveButton({ onClick, disabled = false }: { onClick: () => void; disabled?: boolean }) {
+  return (
+    <button type="button" disabled={disabled} onClick={onClick} className="group -my-1 flex h-11 items-center disabled:opacity-40">
+      <span className="flex h-8 items-center rounded-lg border border-accent/50 bg-accent/15 px-3.5 text-sm font-medium text-accent group-active:bg-accent/30">Save</span>
+    </button>
   );
 }

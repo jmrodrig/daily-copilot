@@ -14,6 +14,7 @@ import { apiUrl } from "../lib/platform";
 import { isHttpUrl, notePathFromHref, refKind, taskIdFromHref } from "../lib/refs";
 import { liftCellColors, NOTE_HTML_SCHEMA } from "./mobileNoteFormatting";
 import { PillContent } from "./RefPill";
+import { useLongPress } from "./useLongPress";
 
 /** A pill's label as plain text (react-markdown hands over React children). */
 const labelOf = (children: ReactNode): string => (typeof children === "string" ? children : Array.isArray(children) ? children.map(labelOf).join("") : "");
@@ -165,6 +166,26 @@ function DesktopCard({ kind, data }: { kind: string; data: string }) {
   );
 }
 
+/** A published task pill: a tap or a 450ms hold opens the task in place. */
+function TaskPillButton({ id, href, label, onOpen }: { id: number | null; href: string; label: string; onOpen: (id: number) => void }) {
+  const press = useLongPress(id ? () => onOpen(id) : undefined);
+  return (
+    <button
+      type="button"
+      {...press.handlers}
+      data-longpress=""
+      data-pressing={String(press.pressing)}
+      onClick={() => {
+        if (press.swallowClick()) return;
+        if (id) onOpen(id);
+      }}
+      className="reference-pill task"
+    >
+      <PillContent kind="task" href={href} label={label} />
+    </button>
+  );
+}
+
 function makeComponents(h: NoteMarkdownHandlers): Components {
   return {
     img: (props) => <NoteImage {...props} onOpen={h.onOpenImage} />,
@@ -202,11 +223,7 @@ function makeComponents(h: NoteMarkdownHandlers): Components {
       const kind = refKind(title, href);
       if (kind === "task") {
         const id = taskIdFromHref(href);
-        return (
-          <button type="button" onClick={() => id && h.onOpenTask(id)} className="reference-pill task">
-            <PillContent kind="task" href={href} label={labelOf(children)} />
-          </button>
-        );
+        return <TaskPillButton id={id} href={href} label={labelOf(children)} onOpen={h.onOpenTask} />;
       }
       if (kind === "note") {
         return (
