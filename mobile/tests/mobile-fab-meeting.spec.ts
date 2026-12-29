@@ -545,3 +545,62 @@ test.describe("meeting minutes", () => {
     expect(JSON.stringify(sent)).toContain("Minutes/Done.md");
   });
 });
+
+test.describe("suggest title", () => {
+  const MEETING = '```listen\n{"id":"lw_cccccccccccc","status":"completed","source":"mic","duration":15,"audio_url":"/api/voice/audio/rec_1.webm","participants":[],"dialogue":"[00:00 - 00:09] **Ana:** Shelf and rack dimensions for the new store"}\n```\n';
+
+  test("quick note: hidden while empty, a 32px button beside the title once there is content; suggests, saves, Undo restores", async ({ page }) => {
+    const { mock, errors } = await bootNotes(page);
+    await create(page).click();
+    await item(page, "Quick note").click();
+    await expect(page.getByTestId("note-editor")).toBeVisible();
+    await expect(page.getByTestId("suggest-title")).toHaveCount(0);
+    await page.keyboard.type("Measure the shelves and racks in the store room");
+    const btn = page.getByTestId("suggest-title");
+    await expect(btn).toBeVisible();
+    const bb = (await btn.boundingBox())!;
+    expect(bb.width).toBeCloseTo(32, 0);
+    expect(bb.height).toBeCloseTo(32, 0);
+    const tb = (await page.getByRole("textbox", { name: "Title" }).boundingBox())!;
+    expect(bb.x).toBeGreaterThan(tb.x + tb.width - 1);
+    await shot(page, "fab-10-quick-note-suggest-title");
+    await btn.click();
+    await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("Shelf and rack dimensions");
+    expect(mock.titleSuggestions[0].content).toContain("Measure the shelves");
+    await expect(page.getByTestId("toast")).toContainText("Title suggested");
+    await expect(state(page)).toHaveAttribute("data-state", "saved", { timeout: 6000 });
+    expect(mock.puts.some((p) => p.title === "Shelf and rack dimensions")).toBe(true);
+    await page.getByTestId("toast").getByRole("button", { name: "Undo" }).click();
+    await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("");
+    expect(errors).toEqual([]);
+  });
+
+  test("meeting note: the transcript is sent and the suggestion replaces the generated title", async ({ page }) => {
+    const mock = new Mock();
+    mock.notes["Minutes/Meet.md"] = { frontmatter: { title: "Untitled Meeting on 29 December 2026, 18:26", state: "published" }, content: MEETING, modified: new Date().toISOString() };
+    await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "Minutes" }).first().getByRole("button").first().click();
+    await page.getByRole("treeitem").filter({ hasText: "Untitled Meeting" }).first().getByRole("button").first().click();
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(page.getByTestId("suggest-title")).toBeVisible();
+    await page.getByTestId("suggest-title").click();
+    await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("Shelf and rack dimensions");
+    expect(mock.titleSuggestions[0].content).toContain("```listen");
+    expect(mock.titleSuggestions[0].content).toContain("Shelf and rack dimensions for the new store");
+  });
+
+  test("a title typed while the suggestion is in flight is kept", async ({ page }) => {
+    const mock = new Mock();
+    mock.suggestTitleDelay = 250;
+    await bootNotes(page, mock);
+    await create(page).click();
+    await item(page, "Quick note").click();
+    await page.keyboard.type("Measure the shelves and racks in the store room");
+    await page.getByTestId("suggest-title").click();
+    await page.getByRole("textbox", { name: "Title" }).fill("My manual title");
+    await expect.poll(() => mock.titleSuggestions.length).toBe(1);
+    await page.waitForTimeout(500);
+    await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("My manual title");
+    await expect(page.getByTestId("suggest-title")).toHaveAttribute("aria-busy", "false");
+  });
+});

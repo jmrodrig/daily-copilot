@@ -100,6 +100,10 @@ export class Mock {
   /** POST /api/voice/transcribe: the title the backend "generates" (null: too short to name), and what was uploaded. */
   voiceTitle: string | null = "Hull framing and stability review";
   transcribed: { noteField: string | null; widgetId: string | null; autoTitle: string | null; noteContentAtUpload: string | null }[] = [];
+  /** POST /api/notes/suggest-title: the title the backend "suggests" (null: nothing to name), the delay, and what it was sent. */
+  suggestedTitle: string | null = "Shelf and rack dimensions";
+  suggestTitleDelay = 0;
+  titleSuggestions: { content: string }[] = [];
   voiceTags: { kind: "tag" | "untag"; body: Record<string, unknown> }[] = [];
   recentDelay = 0;
   /** GET /api/notes/references, by note path. */
@@ -278,6 +282,13 @@ export async function mockApi(page: Page, mock = new Mock()): Promise<Mock> {
         modified: new Date().toISOString(),
       };
       return json(route, { path, frontmatter: mock.notes[path].frontmatter, content: mock.notes[path].content }, 201);
+    }
+    if (p === "/api/notes/suggest-title" && method === "POST") {
+      const content = String((body as { content?: string }).content ?? "");
+      mock.titleSuggestions.push({ content });
+      if (mock.suggestTitleDelay) await new Promise((r) => setTimeout(r, mock.suggestTitleDelay));
+      const prose = content.replace(/```(?!listen)[\s\S]*?```/g, " ").replace(/```listen[\s\S]*?```/g, "  transcript words from the recording ").replace(/\s+/g, " ").trim();
+      return json(route, { title: prose.length >= 15 && prose.split(" ").length >= 3 ? mock.suggestedTitle : null });
     }
     if (p === "/api/voice/transcribe" && method === "POST") {
       const raw = req.postData() ?? "";

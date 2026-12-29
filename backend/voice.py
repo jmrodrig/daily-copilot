@@ -1291,14 +1291,11 @@ def _fast_gemini_model(models: dict[str, str]) -> str | None:
     return values[0] if values else None
 
 
-def generate_meeting_title(transcript: str, settings: Any = None) -> str | None:
-    """A 3-7 word title for the meeting `transcript` is about, from the Gemini API (when its key is set) or else the
-    Claude CLI; None if the transcript is too short, neither is available, or the model fails. Never raises."""
-    if not transcript_long_enough(transcript):
-        return None
+def _complete_title(prompt: str, settings: Any = None) -> str | None:
+    """A title from `prompt`: the Gemini API (when its key is set) or else the Claude CLI's `haiku`, its reply passed
+    through `clean_meeting_title`; None if neither is available or the model fails. Never raises."""
     try:
         settings = settings or get_settings()
-        prompt = MEETING_TITLE_PROMPT.format(transcript=transcript.strip()[:MEETING_TITLE_EXCERPT_CHARS])
         if settings.gemini_api_key is not None:
             import agent  # noqa: PLC0415 - heavy, and imported lazily so voice stays light
             import litellm  # noqa: PLC0415
@@ -1336,9 +1333,95 @@ def generate_meeting_title(transcript: str, settings: Any = None) -> str | None:
             timeout=MEETING_TITLE_CLAUDE_TIMEOUT,
         )
         if completed.returncode != 0:
-            logger.warning("The Claude CLI could not title a meeting (exit code %s)", completed.returncode)
+            logger.warning("The Claude CLI could not suggest a title (exit code %s)", completed.returncode)
             return None
         return clean_meeting_title(completed.stdout)
     except Exception as exc:  # noqa: BLE001 - best effort: a provider error, a timeout, a missing CLI...
-        logger.warning("Could not title a meeting: %s", type(exc).__name__)
+        logger.warning("Could not suggest a title: %s", type(exc).__name__)
         return None
+
+
+def generate_meeting_title(transcript: str, settings: Any = None) -> str | None:
+    """A 3-7 word title for the meeting `transcript` is about, from the Gemini API (when its key is set) or else the
+    Claude CLI; None if the transcript is too short, neither is available, or the model fails. Never raises."""
+    if not transcript_long_enough(transcript):
+        return None
+    prompt = MEETING_TITLE_PROMPT.format(transcript=transcript.strip()[:MEETING_TITLE_EXCERPT_CHARS])
+    return _complete_title(prompt, settings=settings)
+
+
+# --- Suggested note titles (phase-25, feedback round 4) -------------------------------------------------------------
+# The "suggest title" button beside a note's title names the note after what it says: its prose, plus the transcript
+# of any recording in it. Widgets whose block is opaque JSON (a whiteboard, a spreadsheet...) say nothing to a model.
+
+NOTE_TITLE_PROMPT = (
+    "Below is the content of a note (which may include meeting notes or a transcript). "
+    "Reply with a concise title of 3 to 7 words describing its main subject. "
+    "Plain text only: no quotes, no trailing punctuation, no markdown, nothing else.\n\n"
+    "Note:\n{content}\n"
+)
+OPAQUE_WIDGET_FENCES = frozenset({"whiteboard", "spreadsheet", "pdf", "illustration"})
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)")
+_DIALOGUE_STAMP = re.compile(r"\[\d{1,2}(?::\d{2}){1,2}\s*-\s*\d{1,2}(?::\d{2}){1,2}\]\s*")
+
+
+def _listen_text(payload: str) -> str:
+    """The transcript in a listen block's JSON: its dialogue (without timestamps or bold), else its full text."""
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    dialogue = data.get("dialogue")
+    if isinstance(dialogue, str) and dialogue.strip():
+        return _DIALOGUE_STAMP.sub("", dialogue).replace("**", "")
+    full_text = data.get("full_text")
+    return full_text if isinstance(full_text, str) else ""
+
+
+def _normalized(text: str) -> str:
+    """`text` with each line's whitespace collapsed and blank lines dropped."""
+    lines = (re.sub(r"\s+", " ", line).strip() for line in text.splitlines())
+    return "\n".join(line for line in lines if line)
+
+
+def extract_title_source(content: str) -> str:
+    """What a note says, to title it after: its prose, then the transcript of each recording (```listen block) in it.
+    The JSON of whiteboard, spreadsheet, PDF and illustration blocks is left out; other fenced blocks (code) are kept."""
+    prose: list[str] = []
+    transcripts: list[str] = []
+    lines = (content or "").splitlines()
+    i = 0
+    while i < len(lines):
+        match = _FENCE_OPEN.match(lines[i])
+        if not match:
+            prose.append(lines[i])
+            i += 1
+            continue
+        fence, info = match.group(1), match.group(2).lower()
+        closing = re.compile(rf"^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
+        body: list[str] = []
+        i += 1
+        while i < len(lines) and not closing.match(lines[i]):
+            body.append(lines[i])
+            i += 1
+        i += 1  # past the closing fence (or the end of an unclosed block)
+        if info == "listen":
+            transcripts.append(_listen_text("\n".join(body)))
+        elif info not in OPAQUE_WIDGET_FENCES:
+            prose.extend(body)
+    return _normalized("\n".join([*prose, *transcripts]))
+
+
+def generate_note_title(content: str, settings: Any = None) -> str | None:
+    """A 3-7 word title for what the note `content` is about (see `extract_title_source`), from the Gemini API or the
+    Claude CLI like a meeting's; None if the note says too little, no model is available, or it fails. Never raises."""
+    try:
+        source = extract_title_source(content)
+    except Exception as exc:  # noqa: BLE001 - never raise to the caller
+        logger.warning("Could not read a note to title it: %s", type(exc).__name__)
+        return None
+    if not transcript_long_enough(source):
+        return None
+    return _complete_title(NOTE_TITLE_PROMPT.format(content=source[:MEETING_TITLE_EXCERPT_CHARS]), settings=settings)

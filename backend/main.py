@@ -1466,6 +1466,14 @@ def put_image_markup(markup: MediaMarkup, name: str, root: Path = Depends(space_
     return markup
 
 
+@app.post("/api/notes/suggest-title")
+async def suggest_note_title(request: schemas.NoteTitleSuggestRequest) -> schemas.NoteTitleSuggestResponse:
+    """A 3-7 word title for a note's content, saved or not; `title` is null when it says too little or no model can
+    answer. Read-only: nothing is written, so it works for a draft and under any access mode."""
+    title = await anyio.to_thread.run_sync(voice.generate_note_title, request.content)
+    return schemas.NoteTitleSuggestResponse(title=title)
+
+
 @app.post("/api/notes/apply-edit")
 def apply_edit(request: ApplyEditRequest, db: Session = Depends(get_db)) -> ApplyEditResponse:
     """Commit an `ask_first` edit the user approved, unless the note changed since it was proposed."""

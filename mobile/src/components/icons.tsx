@@ -295,3 +295,11 @@ export const Users = (p: P) => (
     <path d="M3 19.5c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 5.6a3.2 3.2 0 0 1 0 5.8M18 14.4c1.7.7 3 2.3 3 5.1" />
   </Icon>
 );
+
+/** A pencil with a small four-point sparkle at its top-left: "suggest a title" (as Google Keep's). */
+export const SparkleEdit = (p: P) => (
+  <Icon {...p}>
+    <path d="M20.2 8.3l-8.9 8.9-3.6.8.8-3.6 8.9-8.9a1.6 1.6 0 012.2 0l.6.6a1.6 1.6 0 010 2.2z" />
+    <path d="M10 3.5l.9 2.1 2.1.9-2.1.9L10 9.5l-.9-2.1L7 6.5l2.1-.9z" fill="currentColor" strokeWidth={1} />
+  </Icon>
+);

@@ -389,3 +389,71 @@ Per Jose's review on 2026-12-29 (Items **A–E** only; Item **F** is a feasibili
      - `mobile/tests/mobile-m2-feedback2.spec.ts` (update lines 165–189 to assert `References` has no `Link`/`New` buttons, keeping `/task` and `Attach → Create task` tests intact).
      - `mobile/tests/mobile-task-sheet.spec.ts` (update lines 423–449 to verify read-only `References` shows `TASKS` + `None` with no `Link`/`New` buttons, keeping opening linked tasks and `Attach → Reference task` tests intact).
    - Refresh screenshots: `fab-05a-meeting-recording-collapsed.png`, `fab-05-meeting-recording-widget.png`, `fab-07-listen-completed.png`, `m2f3-references-expanded.png`. Restore any unrelated regenerated screenshots to `HEAD`. Run `npm run typecheck`, `npm run build`, and full `npx playwright test`.
+
+---
+
+## Feedback Round 4 — Google Keep–Style Suggest-Title Button
+
+Per Jose's request on 2026-12-29 (with Google Keep screenshot showing a small sparkle-pen button next to the note title). Strictly `backend/` (Jibby) + `mobile/` (Iris) — zero `desktop/` changes.
+
+### Backend changes — Jibby (`backend/` only)
+1. **Schemas (`backend/schemas.py`):**
+   - `NoteTitleSuggestRequest(BaseModel)`: `content: str = Field(..., max_length=200_000)`.
+   - `NoteTitleSuggestResponse(BaseModel)`: `title: str | None = None`.
+2. **Content extraction & note title generation (`backend/voice.py`):**
+   - Keep `generate_meeting_title(transcript, settings=None)` signature and behavior intact.
+   - Extract the shared Gemini API (`hydrogen`/`flash`) → Claude CLI `haiku` (via stdin) → `None` completion logic into `_complete_title(prompt: str, settings: Any = None) -> str | None`, used by both `generate_meeting_title` and `generate_note_title`.
+   - Add `NOTE_TITLE_PROMPT`:
+     ```python
+     NOTE_TITLE_PROMPT = (
+         "Below is the content of a note (which may include meeting notes or a transcript). "
+         "Reply with a concise title of 3 to 7 words describing its main subject. "
+         "Plain text only: no quotes, no trailing punctuation, no markdown, nothing else.\n\n"
+         "Note:\n{content}\n"
+     )
+     ```
+   - Add `extract_title_source(content: str) -> str`:
+     - Scans `content` handling fenced blocks (```` ``` ```` / `~~~`):
+       - For ```` ```listen ```` blocks: parses the JSON payload; if `dialogue` or `full_text` is non-empty, appends it as readable text so meeting notes draw from both typed notes and the recording transcript.
+       - For other opaque widget fenced blocks (`whiteboard`, `spreadsheet`, `pdf`, `illustration`): skips their raw JSON entirely.
+       - Keeps all normal prose/headings/lists/text cleanly joined and whitespace-normalized.
+   - Add `generate_note_title(content: str, settings: Any = None) -> str | None`:
+     - Extracts `source = extract_title_source(content)`.
+     - Returns `None` if `not transcript_long_enough(source)` (reusing the 15-char / 3-word floor).
+     - Calls `_complete_title(NOTE_TITLE_PROMPT.format(content=source[:MEETING_TITLE_EXCERPT_CHARS]), settings=settings)`. Never raises.
+3. **Endpoint (`backend/main.py`):**
+   - Add `@app.post("/api/notes/suggest-title")`:
+     - Calls `await anyio.to_thread.run_sync(voice.generate_note_title, request.content)` and returns `schemas.NoteTitleSuggestResponse(title=title)`.
+     - Stateless / read-only (no disk writes, works before a Quick note is saved, respects `access_mode`).
+4. **Backend tests (`backend/tests/test_voice.py`):**
+   - Test `extract_title_source` (prose only, prose + completed `listen` block dialogue/full_text, strips `whiteboard`/`spreadsheet`/`pdf`/`illustration` JSON, empty/idle `listen` block yields empty string).
+   - Test `generate_note_title` (short content returns `None`; Gemini API path and Claude CLI path return cleaned title; failures return `None`).
+   - Test `POST /api/notes/suggest-title` (prose note, meeting note with completed `listen` block, too-short content returning `{"title": null}`).
+   - Run `cd backend && python -m pytest -q -p no:warnings` and confirm all pass.
+
+### Mobile UI changes — Iris (`mobile/` only)
+1. **Sparkle-pen icon (`mobile/src/components/icons.tsx`):**
+   - Add `SparkleEdit` icon matching the Google Keep screenshot: a crisp diagonal pencil/wand stroke with a small 4-point sparkle in the top-left (`24x24` viewBox, matching existing `Icon` style).
+2. **Suggest-title button in the draft editor (`mobile/src/notes/MobileNoteEditor.tsx`):**
+   - Add a small pure helper `hasSuggestibleContent(markdown: string): boolean` mirroring backend `extract_title_source` + 15-char / 3-word floor: extracts `dialogue` or `full_text` from any ```` ```listen ```` block; strips `whiteboard`/`spreadsheet`/`pdf`/`illustration` fenced blocks; checks remaining normalized text has `>= 15` chars and `>= 3` words.
+   - Track reactive `canSuggest` state updated on initial mount, on `editor.onUpdate`, and when a `voice.onResult` updates a `listen` block with a completed transcript.
+   - Wrap the Title `<textarea>` in a clean flex row (`flex items-start gap-2`):
+     - `<textarea ... className="block min-w-0 flex-1 resize-none ...">`
+     - When `canSuggest` is `true`, render the compact circular Google Keep–style button right beside the title:
+       - `data-testid="suggest-title"`, `type="button"`, `disabled={suggesting}`, `aria-busy={suggesting}`, `aria-label={suggesting ? "Suggesting title…" : "Suggest title from content"}`
+       - Compact `flex h-8 w-8 flex-none items-center justify-center rounded-full border border-border-light bg-surface-raised text-accent active:bg-surface-active disabled:opacity-60` (`32px × 32px`, subtle dark surface with brass sparkle-pen icon, swaps to `<Spinner size={14} />` while loading).
+   - **Click behavior (`suggestTitle`):**
+     - Guard against double clicks (`suggesting`) and stale/unmounted/manual-edit races (`suggestSeq` ref + tracking if `changeTitle` was called manually while in flight).
+     - Remember `prevTitle = latest.current.title`.
+     - Call `sendJson<{ title: string | null }>("POST", "/api/notes/suggest-title", { content: latest.current.content })`.
+     - If still mounted and request is latest and user did not manually edit the title in the meantime:
+       - If `res.title`: call `changeTitle(res.title)` and show `toast("Title suggested", "ok", { label: "Undo", onClick: () => changeTitle(prevTitle) })` via `useToast()`.
+       - Else (`res.title === null`): `toast("Couldn't suggest a title from this note yet")`.
+     - On error: `toast(isNetworkError(err) ? "Can't reach the server" : message(err), "error")`.
+3. **Playwright tests & screenshot (`mobile/tests/fixtures.ts`, `mobile/tests/mobile-fab-meeting.spec.ts`):**
+   - In `mobile/tests/fixtures.ts`: add `suggestedTitle: string | null = "Shelf and rack dimensions"`, `suggestTitleDelay = 0`, and `titleSuggestions: { content: string }[] = []` on `Mock`. Handle `POST /api/notes/suggest-title`: record `{ content }`, optionally wait `suggestTitleDelay`, return `{ title: mock.suggestedTitle }` (or `{ title: null }` if content stripped of widget JSON is under 15 chars / 3 words).
+   - In `mobile/tests/mobile-fab-meeting.spec.ts`:
+     1. **Quick note:** Empty quick note hides `suggest-title`; typing content reveals `suggest-title` (`32px × 32px`) beside the Title box; capture `fab-10-quick-note-suggest-title.png`; tapping it populates `"Shelf and rack dimensions"`, saves the quick note with that title, and tapping **Undo** in the toast restores the previous title.
+     2. **Meeting note:** Opening a completed meeting note titled `"Untitled Meeting on 29 December 2026, 18:26"` shows `suggest-title`; tapping it sends the note content (including the ```` ```listen ```` transcript) to `POST /api/notes/suggest-title` and replaces the title with the suggestion.
+     3. **Manual-edit race guard:** With `suggestTitleDelay = 250`, tapping `suggest-title` and immediately typing `"My manual title"` keeps `"My manual title"` even after the delayed response returns.
+   - Restore any unrelated regenerated screenshots to `HEAD`, run `npm run typecheck`, `npm run build`, and full `npx playwright test`.

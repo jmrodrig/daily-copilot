@@ -1349,3 +1349,161 @@ def test_transcribe_auto_title_short_transcript_falls_back_too(client, session, 
     assert titled == []  # too short to ask a model
     assert result["note_title"].startswith("Untitled Meeting on ")
     assert result["note_path"].startswith("Meetings/Untitled Meeting on ")
+
+
+# --- Suggested note titles (phase 25, feedback round 4) -----------------------------------------------------------
+
+
+def listen_block(**data):
+    return voice.listen_block_markdown({"id": "lw_abc", "status": "done", "source": "mic", **data})
+
+
+WIDGET_JSON = (
+    '```whiteboard\n{"elements":[{"type":"rect","label":"WHITEBOARDSECRET"}]}\n```\n\n'
+    '```spreadsheet\n{"sheet":"SPREADSHEETSECRET"}\n```\n\n'
+    '```pdf\n{"file":"PDFSECRET.pdf"}\n```\n\n'
+    '~~~illustration\n{"svg":"ILLUSTRATIONSECRET"}\n~~~\n'
+)
+
+
+def test_extract_title_source_keeps_prose():
+    content = "# Shelf plan\n\n- Measure   the rack\n-  Order brackets\n\n\nSome  closing words.\n"
+    assert voice.extract_title_source(content) == "# Shelf plan\n- Measure the rack\n- Order brackets\nSome closing words."
+
+
+def test_extract_title_source_adds_the_recording_transcript():
+    content = f"{listen_block(dialogue=FAKE_RESULT['dialogue'])}\n\nTyped during the meeting.\n"
+    source = voice.extract_title_source(content)
+    assert source.startswith("Typed during the meeting.")  # typed notes first, then the transcript
+    assert "Alice: Hello." in source and "Let's review `frame 12`." in source
+    assert "[00:00" not in source and "**" not in source and '"status"' not in source
+
+    content = f"Notes.\n\n{listen_block(full_text='We discussed the keel design at length.')}\n"
+    assert voice.extract_title_source(content) == "Notes.\nWe discussed the keel design at length."
+
+
+def test_extract_title_source_skips_opaque_widgets():
+    source = voice.extract_title_source(f"Rack layout\n\n{WIDGET_JSON}\nAfter the widgets.\n```python\nprint('x')\n```\n")
+    assert source == "Rack layout\nAfter the widgets.\nprint('x')"
+    assert "SECRET" not in source
+
+
+def test_extract_title_source_idle_recording_says_nothing():
+    assert voice.extract_title_source(IDLE_BLOCK) == ""
+    assert voice.extract_title_source(f"{IDLE_BLOCK}\n\n{WIDGET_JSON}") == ""
+    assert voice.extract_title_source("```listen\nnot json\n```") == ""
+    assert voice.extract_title_source("") == ""
+
+
+@pytest.mark.parametrize("content", ["", "Hi there", IDLE_BLOCK, WIDGET_JSON, f"{IDLE_BLOCK}\nOk."])
+def test_note_title_needs_enough_content(content, monkeypatch):
+    import shutil
+    import subprocess
+
+    monkeypatch.setattr(shutil, "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no model call for a short note"))
+    assert voice.generate_note_title(content, SimpleNamespace(gemini_api_key=None)) is None
+
+
+def test_note_title_from_the_gemini_api(monkeypatch):
+    import litellm
+
+    import model_catalog
+
+    calls = []
+
+    def completion(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="**Shelf and rack dimensions.**"))])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(
+        model_catalog, "active_gemini_api_models", lambda defaults, settings=None: {"fast": "gemini/gemini-4-flash"}
+    )
+
+    content = f"Measure the shelf and the rack before ordering.\n\n{WIDGET_JSON}" + "More words here. " * 500
+    assert voice.generate_note_title(content, gemini_settings()) == "Shelf and rack dimensions"
+    (call,) = calls
+    assert call["model"] == "gemini/gemini-4-flash"
+    prompt = call["messages"][0]["content"]
+    assert prompt.startswith("Below is the content of a note")
+    assert "Measure the shelf and the rack" in prompt and "SECRET" not in prompt
+    assert len(prompt) < 4000 + 400
+
+
+def test_note_title_falls_back_to_the_claude_cli(monkeypatch):
+    import shutil
+    import subprocess
+
+    runs = []
+
+    def run(args, **kwargs):
+        runs.append((args, kwargs))
+        return SimpleNamespace(returncode=0, stdout="'Frame 12 Review'\n", stderr="")
+
+    monkeypatch.setattr(shutil, "which", lambda name: "claude" if name == "claude" else None)
+    monkeypatch.setattr(subprocess, "run", run)
+
+    content = f"{listen_block(dialogue=FAKE_RESULT['dialogue'])}\n\nTyped during the meeting.\n"
+    assert voice.generate_note_title(content, SimpleNamespace(gemini_api_key=None)) == "Frame 12 Review"
+    ((args, kwargs),) = runs
+    assert args[:4] == ["claude", "-p", "--model", "haiku"]
+    assert "Typed during the meeting." in kwargs["input"] and "review `frame 12`" in kwargs["input"]
+
+
+def test_note_title_failures_are_none(monkeypatch):
+    import shutil
+    import subprocess
+
+    import litellm
+
+    monkeypatch.setattr(litellm, "completion", lambda **k: (_ for _ in ()).throw(RuntimeError("down")))
+    assert voice.generate_note_title(TRANSCRIPT, gemini_settings()) is None
+
+    monkeypatch.setattr(shutil, "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout="X Y Z", stderr=""))
+    assert voice.generate_note_title(TRANSCRIPT, SimpleNamespace(gemini_api_key=None)) is None
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert voice.generate_note_title(TRANSCRIPT, SimpleNamespace(gemini_api_key=None)) is None
+
+
+@pytest.fixture
+def suggested(monkeypatch):
+    """`voice._complete_title` answering "Suggested Title", with the prompts it was asked."""
+    prompts = []
+
+    def complete(prompt, settings=None):
+        prompts.append(prompt)
+        return "Suggested Title"
+
+    monkeypatch.setattr(voice, "_complete_title", complete)
+    return prompts
+
+
+def test_suggest_title_endpoint_for_a_prose_note(client, notes_dir, suggested):
+    response = client.post("/api/notes/suggest-title", json={"content": "Measure the shelf and the rack today."})
+    assert response.status_code == 200
+    assert response.json() == {"title": "Suggested Title"}
+    assert "Measure the shelf and the rack today." in suggested[0]
+    assert list(notes_dir.rglob("*.md")) == []  # read-only: nothing written
+
+
+def test_suggest_title_endpoint_for_a_meeting_note(client, suggested):
+    content = f"{listen_block(dialogue=FAKE_RESULT['dialogue'])}\n\n{WIDGET_JSON}\nOk.\n"
+    response = client.post("/api/notes/suggest-title", json={"content": content})
+    assert response.json() == {"title": "Suggested Title"}
+    assert "Alice: Hello." in suggested[0] and "SECRET" not in suggested[0]
+
+
+def test_suggest_title_endpoint_for_too_little_content(client, suggested):
+    for content in ["", "Hi there", IDLE_BLOCK]:
+        response = client.post("/api/notes/suggest-title", json={"content": content})
+        assert response.status_code == 200
+        assert response.json() == {"title": None}
+    assert suggested == []
+
+
+def test_suggest_title_endpoint_validates_its_body(client, suggested):
+    assert client.post("/api/notes/suggest-title", json={}).status_code == 422
+    assert client.post("/api/notes/suggest-title", json={"content": "x" * 200_001}).status_code == 422

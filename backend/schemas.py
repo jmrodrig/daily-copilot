@@ -1843,3 +1843,12 @@ class VoiceTagResponse(BaseModel):
     note_updated: bool = False
     has_untagged: bool = False
     contact: dict[str, Any]
+
+
+class NoteTitleSuggestRequest(BaseModel):
+    # The note's markdown body as the editor holds it, saved or not.
+    content: str = Field(..., max_length=200_000)
+
+
+class NoteTitleSuggestResponse(BaseModel):
+    title: str | None = None

@@ -8,7 +8,8 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from "react";
 
-import { Close } from "../components/icons";
+import { Close, SparkleEdit } from "../components/icons";
+import { Spinner, useToast } from "../components/ui";
 import { getJson, isNetworkError, sendJson, ApiError } from "../lib/api";
 import { useConnection } from "../lib/connection";
 import { useVoiceActions } from "../lib/voiceContext";
@@ -49,6 +50,39 @@ export type EditorHandle = {
   /** The note as last edited: for the viewer when the editor closes. */
   snapshot: () => { path: string; title: string; tags: string[]; content: string };
 };
+
+/**
+ * Whether a note has enough to name (mirrors the backend's `extract_title_source` and its 15-character / 3-word floor):
+ * prose plus a finished recording's dialogue or text; the JSON of other desktop widgets doesn't count.
+ */
+export function hasSuggestibleContent(markdown: string): boolean {
+  const parts: string[] = [];
+  let fence: { marker: string; lang: string; body: string[] } | null = null;
+  for (const raw of markdown.split("\n")) {
+    const m = /^ {0,3}(`{3,}|~{3,})\s*([\w-]*)/.exec(raw);
+    if (fence) {
+      if (m && m[1][0] === fence.marker[0] && m[1].length >= fence.marker.length && !m[2]) {
+        if (fence.lang === "listen") {
+          try {
+            const d = JSON.parse(fence.body.join("\n")) as { dialogue?: unknown; full_text?: unknown };
+            const text = Array.isArray(d.dialogue)
+              ? d.dialogue.map((l) => (l && typeof l === "object" ? String((l as { text?: unknown }).text ?? "") : String(l))).join(" ")
+              : String(d.dialogue ?? "");
+            parts.push(text.trim() ? text : String(d.full_text ?? ""));
+          } catch {
+            // not a readable payload
+          }
+        }
+        fence = null;
+      } else fence.body.push(raw);
+      continue;
+    }
+    if (m) fence = { marker: m[1], lang: m[2].toLowerCase(), body: [] };
+    else parts.push(raw);
+  }
+  const text = parts.join(" ").replace(/\s+/g, " ").trim();
+  return text.length >= 15 && text.split(" ").length >= 3;
+}
 
 const DEBOUNCE_MS = 2000;
 const RETRY_MS = 5000;
@@ -96,6 +130,10 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
   const [taskKey, setTaskKey] = useState(0);
   const [savedCount, setSavedCount] = useState(0);
   const connection = useConnection();
+  const toast = useToast();
+  const [canSuggest, setCanSuggest] = useState(() => hasSuggestibleContent(note.content));
+  const [suggesting, setSuggesting] = useState(false);
+  const suggestSeq = useRef(0);
   // The "/" menu and the task sheets a note can open (from "/", Attach → Create task).
   const [slash, setSlash] = useState<SlashState | null>(null);
   const [creating, setCreating] = useState<{ title: string; from: number; to: number } | null>(null);
@@ -302,6 +340,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
       editor.view.dom.setAttribute("data-empty", String(editor.isEmpty));
       if (!transaction.docChanged && !appendedTransactions.some((tr) => tr.docChanged)) return;
       latest.current.content = editor.getMarkdown();
+      setCanSuggest(hasSuggestibleContent(latest.current.content));
       // A recording's own update of its widget is already on disk (the backend wrote it): not an edit to save.
       if (transaction.getMeta("skipAutoSave")) return;
       dirty.current.body = true;
@@ -364,6 +403,10 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
             return false;
           });
         }
+        if (ed && !ed.isDestroyed) {
+          latest.current.content = ed.getMarkdown();
+          setCanSuggest(hasSuggestibleContent(latest.current.content));
+        }
         if (note_path && note_path !== pathRef.current) {
           pathRef.current = note_path;
           setNotePath(note_path);
@@ -395,11 +438,33 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
     setTitleText(value);
     latest.current.title = value;
     dirty.current.title = true;
+    // A manual edit while a suggestion is in flight wins over it.
+    suggestSeq.current++;
+    setSuggesting(false);
     // A title the user typed is never replaced by the meeting's topic.
     const s = voiceRef.current.getSession();
     if (s && s.notePath === pathRef.current) voiceRef.current.markTitleEdited(s.widgetId);
     if (conflictRef.current && value.trim() !== conflictRef.current) setConflict(null);
     schedule();
+  };
+
+  const suggestTitle = async () => {
+    if (suggesting) return;
+    const seq = ++suggestSeq.current;
+    const prevTitle = latest.current.title;
+    setSuggesting(true);
+    try {
+      const res = await sendJson<{ title: string | null }>("POST", "/api/notes/suggest-title", { content: latest.current.content });
+      if (!mounted.current || seq !== suggestSeq.current) return;
+      if (res.title) {
+        changeTitle(res.title);
+        toast("Title suggested", "ok", { label: "Undo", onClick: () => changeTitle(prevTitle) });
+      } else toast("Couldn't suggest a title from this note yet");
+    } catch (err) {
+      if (mounted.current && seq === suggestSeq.current) toast(isNetworkError(err) ? "Can't reach the server" : err instanceof Error ? err.message : "Couldn't suggest a title", "error");
+    } finally {
+      if (mounted.current && seq === suggestSeq.current) setSuggesting(false);
+    }
   };
 
   const commitTags = (next: string[]) => {
@@ -478,24 +543,39 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
     <RefPillActionsContext.Provider value={{ onOpenTask }}>
     <div className="flex min-h-0 flex-1 flex-col">
       <div ref={scroller} className="scroll-y min-h-0 flex-1 px-4 pb-6 pt-3" data-testid="editor-scroll">
-        <textarea
-          ref={titleBox}
-          rows={1}
-          value={titleText}
-          onChange={(e) => changeTitle(e.target.value.replace(/\n/g, " "))}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              editorRef.current?.commands.focus("start");
-            }
-          }}
-          onBlur={() => void flush()}
-          placeholder="Untitled"
-          aria-label="Title"
-          enterKeyHint="next"
-          aria-invalid={!!conflict}
-          className={`block w-full resize-none overflow-hidden bg-transparent text-[22px] font-semibold leading-7 text-text-primary placeholder:text-text-muted/60 focus:outline-none ${conflict ? "underline decoration-accent decoration-2 underline-offset-4" : ""}`}
-        />
+        <div className="flex items-start gap-2">
+          <textarea
+            ref={titleBox}
+            rows={1}
+            value={titleText}
+            onChange={(e) => changeTitle(e.target.value.replace(/\n/g, " "))}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                editorRef.current?.commands.focus("start");
+              }
+            }}
+            onBlur={() => void flush()}
+            placeholder="Untitled"
+            aria-label="Title"
+            enterKeyHint="next"
+            aria-invalid={!!conflict}
+            className={`block min-w-0 flex-1 resize-none overflow-hidden bg-transparent text-[22px] font-semibold leading-7 text-text-primary placeholder:text-text-muted/60 focus:outline-none ${conflict ? "underline decoration-accent decoration-2 underline-offset-4" : ""}`}
+          />
+          {canSuggest && (
+            <button
+              type="button"
+              data-testid="suggest-title"
+              disabled={suggesting}
+              aria-busy={suggesting}
+              aria-label={suggesting ? "Suggesting a name…" : "Suggest a name from the note"}
+              onClick={() => void suggestTitle()}
+              className="mt-[2px] flex h-8 w-8 flex-none items-center justify-center rounded-full border border-border-light bg-surface-raised text-accent active:bg-surface-active disabled:opacity-60"
+            >
+              {suggesting ? <Spinner size={14} /> : <SparkleEdit size={18} />}
+            </button>
+          )}
+        </div>
 
         {conflict && (
           <div role="alert" data-testid="title-conflict" className="mt-2 flex items-start gap-2 rounded-xl border border-accent/50 bg-accent/10 p-3 text-sm text-text-primary">
