@@ -17,7 +17,7 @@ const noteTitle = (note: NoteFile) => (typeof note.frontmatter.title === "string
 const noteTags = (note: NoteFile) => (Array.isArray(note.frontmatter.tags) ? (note.frontmatter.tags as unknown[]).map(String) : []);
 
 /** Where Back goes when the note was opened from a task sheet: the Tasks tab, with that task open again. */
-export type NoteReturn = { tab: "tasks"; taskId: number };
+export type NoteReturn = { tab: "tasks"; taskId: number } | { tab: "copilot" };
 export type NoteEntry = { id: number; path: string; edit: boolean; focusBody?: boolean; returnTo?: NoteReturn };
 
 const SAVE_LABEL: Record<SaveState, string> = {
@@ -38,6 +38,8 @@ export default function NoteScreen({
   onClose,
   onSetEdit,
   onOpenNote,
+  onOpenChat,
+  onNewChat,
   onPath,
   onChanged,
 }: {
@@ -46,6 +48,8 @@ export default function NoteScreen({
   onClose: () => void;
   onSetEdit: (edit: boolean, focusBody?: boolean) => void;
   onOpenNote: (path: string) => void;
+  onOpenChat: (threadId: string) => void;
+  onNewChat: (notePath: string) => void;
   onPath: (path: string) => void;
   onChanged: () => void;
 }) {
@@ -203,6 +207,8 @@ export default function NoteScreen({
           onSaveState={setSaveState}
           onOpenTask={setTaskId}
           onOpenNote={onOpenNote}
+          onOpenChat={onOpenChat}
+          onNewChat={onNewChat}
         />
       )}
 
@@ -220,7 +226,7 @@ export default function NoteScreen({
             ))}
           </div>
           <div className="mt-4">
-            <NoteReferences key={`${entry.id}:${entry.path}`} notePath={entry.path} onOpenTask={setTaskId} onOpenNote={onOpenNote} onChanged={onChanged} refreshKey={note.content.length} />
+            <NoteReferences key={`${entry.id}:${entry.path}`} notePath={entry.path} onOpenTask={setTaskId} onOpenNote={onOpenNote} onOpenChat={onOpenChat} onNewChat={onNewChat} onChanged={onChanged} refreshKey={note.content.length} />
           </div>
           <div className="mt-5">
             <NoteMarkdown content={note.content} handlers={{ onOpenTask: setTaskId, onOpenNote, onOpenImage: (src, alt) => setImage({ src, alt }) }} />

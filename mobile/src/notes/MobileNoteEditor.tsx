@@ -60,6 +60,8 @@ type Props = {
   onSaveState: (s: SaveState) => void;
   onOpenTask: (id: number) => void;
   onOpenNote: (path: string) => void;
+  onOpenChat: (threadId: string) => void;
+  onNewChat: (notePath: string) => void;
 };
 
 /**
@@ -68,7 +70,7 @@ type Props = {
  * Desktop widgets show as locked cards that can't be removed or changed; tables keep their shape; nothing else is
  * rewritten, so a note edited here reads the same on the desktop.
  */
-const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEditor({ spaceId, note, title: initialTitle, focusBody, onPath, onSaveState, onOpenTask, onOpenNote }, ref) {
+const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEditor({ spaceId, note, title: initialTitle, focusBody, onPath, onSaveState, onOpenTask, onOpenNote, onOpenChat, onNewChat }, ref) {
   const pathRef = useRef(note.path);
   const [titleText, setTitleText] = useState(initialTitle);
   const [tags, setTags] = useState<string[]>(() => (Array.isArray(note.frontmatter.tags) ? (note.frontmatter.tags as unknown[]).map(String) : []));
@@ -451,7 +453,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
         )}
 
         <div className="mt-3">
-          <NoteReferences notePath={pathRef.current} onOpenTask={onOpenTask} onOpenNote={(p) => void flush().then(() => onOpenNote(p))} refreshKey={taskKey + savedCount} />
+          <NoteReferences notePath={pathRef.current} onOpenTask={onOpenTask} onOpenNote={(p) => void flush().then(() => onOpenNote(p))} onOpenChat={(id) => void flush().then(() => onOpenChat(id))} onNewChat={(p) => void flush().then(() => onNewChat(p))} refreshKey={taskKey + savedCount} />
         </div>
 
         <div className="relative mt-4">

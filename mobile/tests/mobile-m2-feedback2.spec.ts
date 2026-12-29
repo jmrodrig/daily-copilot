@@ -171,7 +171,8 @@ test.describe("round 2 · A) create a task from a note", () => {
     const linked = page.getByRole("region", { name: "References" });
     await expect(linked).toBeVisible();
     const link = linked.getByRole("button", { name: "Link", exact: true });
-    const add = linked.getByRole("button", { name: "New", exact: true });
+    // The first New is the Tasks section's (CONVERSATIONS has its own, for Co-Pilot).
+    const add = linked.getByRole("button", { name: "New", exact: true }).first();
     const lb = (await link.boundingBox())!;
     const ab = (await add.boundingBox())!;
     expect(Math.abs(lb.y - ab.y)).toBeLessThan(2);

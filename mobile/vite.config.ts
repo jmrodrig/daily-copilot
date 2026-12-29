@@ -11,14 +11,15 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
+      // A hand-written worker (src/sw.ts): the precached shell, plus the Web Share Target that receives OS shares.
+      strategies: "injectManifest",
+      srcDir: "src",
+      filename: "sw.ts",
       registerType: "autoUpdate",
-      devOptions: { enabled: true },
+      devOptions: { enabled: true, type: "module" },
       includeAssets: ["favicon.ico", "favicon.svg", "apple-touch-icon.png"],
-      workbox: {
-        skipWaiting: true,
-        clientsClaim: true,
+      injectManifest: {
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-        navigateFallbackDenylist: [/^\/api/, /^\/health/],
         // Fonts (IBM Plex, KaTeX) are bundled, so the shell works offline.
         globPatterns: ["**/*.{js,css,html,ico,png,svg,woff,woff2}"],
       },
@@ -31,6 +32,18 @@ export default defineConfig({
         display: "standalone",
         theme_color: "#0F171C",
         background_color: "#0C1216",
+        // Android lists the app in its share sheet; shares land on /m/share (the service worker), then the app.
+        share_target: {
+          action: "/m/share",
+          method: "POST",
+          enctype: "multipart/form-data",
+          params: {
+            title: "title",
+            text: "text",
+            url: "url",
+            files: [{ name: "files", accept: ["image/*", "application/pdf", "text/*"] }],
+          },
+        },
         icons: [
           { src: "icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
           { src: "icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },

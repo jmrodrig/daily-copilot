@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { Chat, ChevronRight, Doc, Plus } from "../components/icons";
 import { useToast } from "../components/ui";
 import { message } from "../lib/api";
+import { useChatHistoryUpdated } from "../lib/chatApi";
 import { apiUrl } from "../lib/platform";
 import { useSpace } from "../lib/space";
 import { createTask, fetchTasks, patchTask, useTaskChanges } from "../lib/tasksApi";
@@ -56,12 +57,18 @@ export default function NoteReferences({
   onOpenNote,
   refreshKey = 0,
   onChanged,
+  onOpenChat,
+  onNewChat,
 }: {
   notePath: string;
   onOpenTask: (id: number) => void;
   onOpenNote: (path: string) => void;
   refreshKey?: number;
   onChanged?: () => void;
+  /** Open a conversation in the Co-Pilot tab. */
+  onOpenChat: (threadId: string) => void;
+  /** Start a new Co-Pilot conversation linked to this note. */
+  onNewChat: (notePath: string) => void;
 }) {
   const { spaceId } = useSpace();
   const toast = useToast();
@@ -74,6 +81,9 @@ export default function NoteReferences({
   const [picking, setPicking] = useState(false);
   const [creating, setCreating] = useState(false);
   const [nonce, setNonce] = useState(0);
+  const [chatNonce, setChatNonce] = useState(0);
+  // A conversation linked, renamed or saved in Co-Pilot shows here without reopening the note.
+  useChatHistoryUpdated(() => setChatNonce((n) => n + 1));
 
   const load = useCallback(() => {
     setError(null);
@@ -102,7 +112,7 @@ export default function NoteReferences({
     return () => {
       live = false;
     };
-  }, [spaceId, notePath]);
+  }, [spaceId, notePath, chatNonce]);
 
   // A task edited in its sheet keeps its row here fresh (a note link changed there moves it out).
   useTaskChanges((c) => {
@@ -206,7 +216,12 @@ export default function NoteReferences({
             </ul>
           )}
 
-          <SubHeader label="CONVERSATIONS" />
+          <SubHeader label="CONVERSATIONS">
+            <button type="button" onClick={() => onNewChat(notePath)} className={linkBtn}>
+              <Plus size={14} />
+              New
+            </button>
+          </SubHeader>
           {threads.length === 0 ? (
             <None />
           ) : (
@@ -217,7 +232,7 @@ export default function NoteReferences({
                   <li key={t.id} className="border-t border-border/60 first:border-t-0">
                     <button
                       type="button"
-                      onClick={() => toast("Co-Pilot chat on mobile arrives in Milestone 3.")}
+                      onClick={() => onOpenChat(t.id)}
                       className="flex min-h-11 w-full items-center gap-2.5 px-3 py-2 text-left active:bg-surface-active"
                     >
                       <Chat size={16} className="flex-none text-text-muted" />

@@ -695,15 +695,15 @@ test.describe("shell", () => {
     expect(await page.evaluate(() => localStorage.getItem("copilot.mobile.space"))).toBe("2");
   });
 
-  test("Tasks is the real tab and Co-Pilot an honest placeholder; Back returns to Notes", async ({ page }) => {
+  test("Tasks and Co-Pilot are real tabs; Back returns to Notes", async ({ page }) => {
     await boot(page);
     await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Tasks" }).click();
     await expect(page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
     await expect(page.getByTestId("tasks-tab")).toBeVisible();
     await expect(page.getByText("Tasks aren't in the mobile app yet. Use the desktop for now.")).toHaveCount(0);
     await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Co-Pilot" }).click();
-    await expect(page.getByText("Co-Pilot chat isn't in the mobile app yet. Use the desktop for now.")).toBeVisible();
-    await shot(page, "19b-copilot-placeholder");
+    await expect(page.getByTestId("copilot-tab")).toBeVisible();
+    await expect(page.getByText("Co-Pilot chat isn't in the mobile app yet. Use the desktop for now.")).toHaveCount(0);
     await page.goBack();
     await expect(page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Notes" })).toHaveAttribute("aria-current", "page");
     await expect(page.getByRole("heading", { name: "Notes", level: 1 })).toBeVisible();
