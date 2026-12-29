@@ -85,7 +85,8 @@ test.describe("round 2 · A) create a task from a note", () => {
     expect(created.note_path).toBe(DRAFT);
     expect(created.project_id).toBe(1);
     await expect(ed.locator(".reference-pill.task", { hasText: "Chase the stability booklet reviewer" })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Linked tasks" })).toContainText("Chase the stability booklet reviewer");
+    await page.getByTestId("references-toggle").click();
+    await expect(page.getByRole("region", { name: "References" })).toContainText("Chase the stability booklet reviewer");
     await expect.poll(() => mock.puts.some((p) => /Chase the stability booklet reviewer\]\(\/tasks\/backlog\?taskId=\d+ "ref:task"\)/.test(String(p.content ?? ""))), { timeout: 6000 }).toBe(true);
     await shot(page, "m2f2-a3-created-pill");
     expect(localFileCalls(mock)).toHaveLength(0);
@@ -161,15 +162,16 @@ test.describe("round 2 · A) create a task from a note", () => {
     expect(sent.note_path).toBe(DRAFT);
   });
 
-  test("LinkedTasks: + New task sits beside Link task, in the viewer and in the editor, and creates a task linked to the note", async ({ page }) => {
+  test("References: + New sits beside + Link in the Tasks section, in the viewer and in the editor, and creates a task linked to the note", async ({ page }) => {
     const mock = new Mock();
     await bootNotes(page, mock);
     await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Rudder stock scantlings" }).first().getByRole("button").first().click();
-    const linked = page.getByRole("region", { name: "Linked tasks" });
+    await page.getByTestId("references-toggle").click();
+    const linked = page.getByRole("region", { name: "References" });
     await expect(linked).toBeVisible();
-    const link = linked.getByRole("button", { name: "Link task" });
-    const add = linked.getByRole("button", { name: "New task" });
+    const link = linked.getByRole("button", { name: "Link", exact: true });
+    const add = linked.getByRole("button", { name: "New", exact: true });
     const lb = (await link.boundingBox())!;
     const ab = (await add.boundingBox())!;
     expect(Math.abs(lb.y - ab.y)).toBeLessThan(2);

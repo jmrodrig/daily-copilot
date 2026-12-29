@@ -35,7 +35,7 @@ import {
   ReferencePill,
   SizedImage,
 } from "./mobileNoteFormatting";
-import { LinkedTasks } from "./Tasks";
+import NoteReferences from "./NoteReferences";
 import { UploadChip } from "./uploads";
 
 export type SaveState = "saved" | "dirty" | "saving" | "failed" | "offline";
@@ -59,6 +59,7 @@ type Props = {
   onPath: (path: string) => void;
   onSaveState: (s: SaveState) => void;
   onOpenTask: (id: number) => void;
+  onOpenNote: (path: string) => void;
 };
 
 /**
@@ -67,7 +68,7 @@ type Props = {
  * Desktop widgets show as locked cards that can't be removed or changed; tables keep their shape; nothing else is
  * rewritten, so a note edited here reads the same on the desktop.
  */
-const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEditor({ spaceId, note, title: initialTitle, focusBody, onPath, onSaveState, onOpenTask }, ref) {
+const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEditor({ spaceId, note, title: initialTitle, focusBody, onPath, onSaveState, onOpenTask, onOpenNote }, ref) {
   const pathRef = useRef(note.path);
   const [titleText, setTitleText] = useState(initialTitle);
   const [tags, setTags] = useState<string[]>(() => (Array.isArray(note.frontmatter.tags) ? (note.frontmatter.tags as unknown[]).map(String) : []));
@@ -75,6 +76,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
   const [tagInput, setTagInput] = useState<string | null>(null);
   const [allTags, setAllTags] = useState<string[]>([]);
   const [taskKey, setTaskKey] = useState(0);
+  const [savedCount, setSavedCount] = useState(0);
   const connection = useConnection();
   // The "/" menu and the task sheets a note can open (from "/", Attach → Create task).
   const [slash, setSlash] = useState<SlashState | null>(null);
@@ -95,7 +97,10 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
   const report = useCallback(
     (s: SaveState) => {
       saveStateRef.current = s;
-      if (mounted.current) onSaveState(s);
+      if (mounted.current) {
+        onSaveState(s);
+        if (s === "saved") setSavedCount((n) => n + 1);
+      }
     },
     [onSaveState],
   );
@@ -446,7 +451,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
         )}
 
         <div className="mt-3">
-          <LinkedTasks notePath={pathRef.current} onOpen={onOpenTask} compact refreshKey={taskKey} />
+          <NoteReferences notePath={pathRef.current} onOpenTask={onOpenTask} onOpenNote={(p) => void flush().then(() => onOpenNote(p))} refreshKey={taskKey + savedCount} />
         </div>
 
         <div className="relative mt-4">

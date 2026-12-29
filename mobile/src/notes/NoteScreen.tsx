@@ -10,7 +10,7 @@ import Lightbox from "./Lightbox";
 import MobileNoteEditor, { type EditorHandle, type SaveState } from "./MobileNoteEditor";
 import NoteMarkdown from "./NoteMarkdown";
 import TaskDetailSheet from "../tasks/TaskDetailSheet";
-import { LinkedTasks } from "./Tasks";
+import NoteReferences from "./NoteReferences";
 
 const stemOf = (path: string) => (path.split("/").pop() ?? path).replace(/\.md$/i, "");
 const noteTitle = (note: NoteFile) => (typeof note.frontmatter.title === "string" && note.frontmatter.title ? note.frontmatter.title : stemOf(note.path));
@@ -202,6 +202,7 @@ export default function NoteScreen({
           onPath={onPath}
           onSaveState={setSaveState}
           onOpenTask={setTaskId}
+          onOpenNote={onOpenNote}
         />
       )}
 
@@ -219,7 +220,7 @@ export default function NoteScreen({
             ))}
           </div>
           <div className="mt-4">
-            <LinkedTasks notePath={entry.path} onOpen={setTaskId} onChanged={onChanged} />
+            <NoteReferences key={`${entry.id}:${entry.path}`} notePath={entry.path} onOpenTask={setTaskId} onOpenNote={onOpenNote} onChanged={onChanged} refreshKey={note.content.length} />
           </div>
           <div className="mt-5">
             <NoteMarkdown content={note.content} handlers={{ onOpenTask: setTaskId, onOpenNote, onOpenImage: (src, alt) => setImage({ src, alt }) }} />

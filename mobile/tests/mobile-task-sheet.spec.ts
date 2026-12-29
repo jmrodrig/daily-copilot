@@ -420,11 +420,13 @@ test.describe("notes and tasks together", () => {
     return mock;
   }
 
-  test("an empty note still shows Linked tasks with + Link task; link an existing task, or create a new one", async ({ page }) => {
+  test("an empty note still shows References with + Link; link an existing task, or create a new one", async ({ page }) => {
     const mock = await openBrief(page);
-    const card = page.getByRole("region", { name: "Linked tasks" });
-    await expect(card).toContainText("LINKED TASKS · 0");
-    const add = card.getByRole("button", { name: "Link task" });
+    const card = page.getByRole("region", { name: "References" });
+    await page.getByTestId("references-toggle").click();
+    await expect(card).toContainText("TASKS");
+    await expect(card).not.toContainText("Hydrostatics report");
+    const add = card.getByRole("button", { name: "Link", exact: true });
     expect((await add.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await shot(page, "m2-17a-linked-tasks-empty");
     await add.click();
@@ -432,14 +434,14 @@ test.describe("notes and tasks together", () => {
     await picker.getByLabel("Find a task").fill("hydro");
     await shot(page, "m2-17b-task-picker");
     await picker.getByRole("option", { name: /Hydrostatics report/ }).click();
-    await expect(card).toContainText("LINKED TASKS · 1");
+    await expect(card.getByTestId("references-toggle")).toContainText("1 task");
     await expect(card).toContainText("Hydrostatics report");
     expect(patches(mock, 22).at(-1)).toEqual({ note_path: BRIEF });
 
-    await card.getByRole("button", { name: "Link task" }).click();
+    await card.getByRole("button", { name: "Link", exact: true }).click();
     await picker.getByLabel("Find a task").fill("Brand new brief task");
     await picker.getByRole("button", { name: /Create “Brand new brief task” as a new task/ }).click();
-    await expect(card).toContainText("LINKED TASKS · 2");
+    await expect(card.getByTestId("references-toggle")).toContainText("2 tasks");
     expect(calls(mock, "POST", /^\/api\/tasks$/).at(-1)!.body).toMatchObject({ title: "Brand new brief task", note_path: BRIEF, space_id: 1 });
     // Opening a linked task here gives the editable sheet.
     await card.getByRole("button", { name: /Hydrostatics report/ }).click();
@@ -450,7 +452,8 @@ test.describe("notes and tasks together", () => {
     await bootNotes(page);
     await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Rudder stock scantlings" }).first().getByRole("button").first().click();
-    await page.getByRole("region", { name: "Linked tasks" }).getByRole("button", { name: /Order the steel/ }).click();
+    await page.getByTestId("references-toggle").click();
+    await page.getByRole("region", { name: "References" }).getByRole("button", { name: /Order the steel/ }).click();
     const sheet = dialog(page, "Task 12");
     await sheet.getByRole("button", { name: /^Open note C7801\/Design\/Rudder stock scantlings.md/ }).click();
     // It is the note already open: the sheet just closes.

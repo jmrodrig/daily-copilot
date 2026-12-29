@@ -632,6 +632,21 @@ class NoteSummary(BaseModel):
     )
 
 
+class NoteReference(NoteSummary):
+    """A note linked to or from another note (`GET /api/notes/references`)."""
+
+    direction: Literal["incoming", "outgoing", "both"] = Field(
+        description="`outgoing`: the note links to it; `incoming`: it links to the note; `both`: each links the other"
+    )
+
+
+class NoteReferencesResponse(BaseModel):
+    """The notes a note links to and the notes linking to it, for the note's `References` container."""
+
+    path: str
+    linked_notes: list[NoteReference] = Field(default_factory=list)
+
+
 class NoteRecent(NoteSummary):
     """One note in the editor's link picker (`GET /api/notes/recent`): most recently modified first."""
 

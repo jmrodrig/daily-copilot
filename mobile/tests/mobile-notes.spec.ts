@@ -243,8 +243,9 @@ test.describe("viewer", () => {
     await openRudder(page);
     await shot(page, "08a-viewer-top");
 
-    // Linked tasks (44px rows) with status, title and due date.
-    const tasks = page.getByRole("region", { name: "Linked tasks" });
+    // Linked tasks (44px rows) with status, title and due date, inside the collapsed-by-default References.
+    await page.getByTestId("references-toggle").click();
+    const tasks = page.getByRole("region", { name: "References" });
     await expect(tasks).toContainText("Order the steel");
     await expect(tasks).toContainText("In progress");
     await expect(tasks).toContainText("overdue 2026-12-01");
@@ -315,13 +316,14 @@ test.describe("viewer", () => {
     mock.failTasks = true;
     await boot(page, mock);
     await openRudder(page);
+    await page.getByTestId("references-toggle").click();
     await expect(page.getByRole("alert").filter({ hasText: "Couldn't load linked tasks" })).toBeVisible();
     await shot(page, "09a-linked-tasks-error");
     // The note is still readable.
     await expect(page.getByTestId("note-body")).toContainText("Rudder stock scantlings follow");
     mock.failTasks = false;
     await page.getByRole("button", { name: "Retry" }).click();
-    await page.getByRole("region", { name: "Linked tasks" }).getByRole("button", { name: /Order the steel/ }).click();
+    await page.getByRole("region", { name: "References" }).getByRole("button", { name: /Order the steel/ }).click();
     const sheet = page.getByRole("dialog", { name: "Task 12" });
     await expect(sheet).toContainText("TASK #12");
     await expect(sheet.getByLabel("Title")).toHaveValue("Order the steel");

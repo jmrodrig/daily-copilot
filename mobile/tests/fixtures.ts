@@ -89,6 +89,17 @@ export class Mock {
   healthy = true;
   failTasks = false;
   recentDelay = 0;
+  /** GET /api/notes/references, by note path. */
+  references: Record<string, { path: string; title: string; state: string; direction: "incoming" | "outgoing" | "both" }[]> = {
+    "C7801/Design/Rudder stock scantlings.md": [
+      { path: "C7801/Meetings/Weekly sync.md", title: "Weekly sync", state: "published", direction: "incoming" },
+      { path: "R5301/Brief.md", title: "R5301 brief", state: "published", direction: "outgoing" },
+    ],
+  };
+  /** GET /api/chat/history?note_path=, by note path. */
+  chats: Record<string, { id: string; title: string; updatedAt: number; entries: unknown[] }[]> = {
+    "C7801/Design/Rudder stock scantlings.md": [{ id: "th1", title: "Check rudder scantlings vs class rules", updatedAt: Date.now() - 3 * 3_600_000, entries: [1, 2, 3, 4] }],
+  };
   /** Tasks, views, people and links (see taskRoutes.ts). */
   state = new TaskState();
   get spaces() {
@@ -167,6 +178,11 @@ export async function mockApi(page: Page, mock = new Mock()): Promise<Mock> {
     if (!mock.healthy) return route.abort("connectionrefused");
     if (p === "/api/tasks" && method === "GET" && mock.failTasks) return json(route, { detail: "boom" }, 500);
     if (await handleTaskApi(mock.state, route, p, method, q, body, json)) return;
+    if (p === "/api/notes/references") {
+      const path = q.get("path") ?? "";
+      return json(route, { path, linked_notes: mock.references[path] ?? [] });
+    }
+    if (p === "/api/chat/history" && method === "GET") return json(route, { space_id: 1, threads: mock.chats[q.get("note_path") ?? ""] ?? [], active_id: null });
     if (p === "/api/projects") return json(route, PROJECTS);
     if (p === "/api/tree") return json(route, { space_id: Number(q.get("space_id")), content: mock.tree(), templates: mock.templates });
     if (p === "/api/notes/recent") {

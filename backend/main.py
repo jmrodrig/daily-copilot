@@ -4,6 +4,7 @@ import html
 import io
 import json
 import os
+import posixpath
 import re
 import secrets
 import time
@@ -15,7 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 import anyio.to_thread
@@ -86,6 +87,8 @@ from schemas import (
     NoteRoot,
     NoteState,
     NoteRecent,
+    NoteReference,
+    NoteReferencesResponse,
     NoteSummary,
     NoteUpdate,
     NoteVersionDetail,
@@ -1070,6 +1073,95 @@ def recent_notes(root: Path = Depends(space_content)) -> list[NoteRecent]:
             continue
         notes.append(NoteRecent(**spaces.note_summary(path, root).model_dump(), tags=tags, modified=modified))
     return sorted(notes, key=lambda note: note.modified, reverse=True)
+
+
+# A markdown link `[text](target "title")` (not an image); the target may be wrapped in `<...>` to hold spaces.
+_MD_LINK_RE = re.compile(r'(?<!!)\[(?:\\.|[^\\\]\n])*\]\(\s*(?:<([^>\n]*)>|([^\s()]+))(?:\s+"[^"\n]*")?\s*\)')
+_FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+_INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+?\1")
+# Direct `.md` link targets that are never a note of the space.
+_NOT_NOTE_LINK_RE = re.compile(r"^(?:https?:|mailto:|file:|smb:|[A-Za-z]:|\\\\|/api/|/tasks/)", re.IGNORECASE)
+
+
+def _markdown_link_targets(text: str) -> list[str]:
+    """The targets of the markdown links in `text`, skipping fenced code blocks and inline code spans."""
+    lines, fence = [], None
+    for line in text.splitlines():
+        match = _FENCE_RE.match(line)
+        if fence is None:
+            if match:
+                fence = match.group(1)
+                continue
+            lines.append(_INLINE_CODE_RE.sub("", line))
+        elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+            fence = None
+    links = _MD_LINK_RE.finditer("\n".join(lines))
+    return [(m.group(1) if m.group(1) is not None else m.group(2)).strip() for m in links]
+
+
+def _linked_note(target: str, source: str, space_id: int, notes: set[str]) -> str | None:
+    """The note of the space (a path in `notes`) that a link `target` in note `source` points at, if any."""
+    if target.startswith(("/note?", "/notes?")):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(target).query)
+        space = (query.get("space") or [None])[0]
+        if space is not None and space.strip() != str(space_id):
+            return None
+        if (query.get("root") or ["content"])[0] == NoteRoot.TEMPLATES.value:
+            return None
+        path = (query.get("path") or [""])[0].strip().lstrip("/")
+        return path if path in notes else None
+    if _NOT_NOTE_LINK_RE.match(target):
+        return None
+    path = urllib.parse.unquote(urllib.parse.urlsplit(target).path).strip()
+    if not path.lower().endswith(file_layer.NOTE_SUFFIX):
+        return None
+    for candidate in (path.lstrip("/"), (PurePosixPath(source).parent / path).as_posix()):
+        normalized = posixpath.normpath(candidate)
+        if normalized in notes:
+            return normalized
+    return None
+
+
+@app.get("/api/notes/references")
+def note_references(
+    path: str, space_id: int = spaces.DEFAULT_SPACE_ID, db: Session = Depends(get_db)
+) -> NoteReferencesResponse:
+    """The notes of the space that a note links to (`outgoing`) and that link to it (`incoming`), or `both`."""
+    root = spaces.content_dir(_space_id_or_404(db, space_id))
+    try:
+        resolved = file_layer.resolve_note_path(path, root)
+    except file_layer.FileLayerError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    normalized = resolved.relative_to(root.resolve()).as_posix()
+    if _hidden(normalized):
+        raise HTTPException(status_code=400, detail=f"{normalized} is in a hidden folder")
+    if not resolved.is_file():
+        raise HTTPException(status_code=404, detail=f"No note at {path}")
+
+    notes = {p for p in file_layer.list_notes("**/*.md", notes_dir=root) if not _hidden(p)}
+    outgoing: set[str] = set()
+    incoming: set[str] = set()
+    for source in sorted(notes):
+        try:
+            text = (root / source).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for target in _markdown_link_targets(text):
+            linked = _linked_note(target, source, space_id, notes)
+            if linked is None or linked == source:
+                continue  # Not a note of the space, or a self-link.
+            if source == normalized:
+                outgoing.add(linked)
+            elif linked == normalized:
+                incoming.add(source)
+
+    order = {"both": 0, "incoming": 1, "outgoing": 2}
+    linked_notes = []
+    for note in outgoing | incoming:
+        direction = "both" if note in outgoing and note in incoming else "outgoing" if note in outgoing else "incoming"
+        linked_notes.append(NoteReference(**spaces.note_summary(note, root).model_dump(), direction=direction))
+    linked_notes.sort(key=lambda ref: (order[ref.direction], ref.title.lower(), ref.path))
+    return NoteReferencesResponse(path=normalized, linked_notes=linked_notes)
 
 
 @app.get("/api/notes/file")

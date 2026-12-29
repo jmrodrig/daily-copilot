@@ -287,3 +287,55 @@ Branch: `phase-23-mobile-pwa-tasks` (`mobile/`-only UI work, delegated to Iris).
 - Add/update Playwright tests in `mobile/tests/` covering Round-2 Items A–D (including `/` slash menu + `CreateTaskSheet` pre-linked + pill insertion, `https://` & folder paths NOT triggering slash menu, Attach → `Create task` with selected text, `LinkedTasks` `+ New task`, long-press on task pill in draft note opening `TaskDetailSheet` in place without losing editor state, live title sync via `TASK_CHANGED`, full-width composer with Send icon pinned right / `Attach` unpinned in `H`'s slot / no `H` button, and subtle right-aligned `Cancel`/`Save` buttons).
 - Capture updated screenshots in `mobile/screenshots/` with prefix `m2f2-` and visually inspect them.
 - Verify `npm run typecheck`, `npm run build`, and `npx playwright test` in `mobile/`.
+
+---
+
+## 7. Subtle Collapsible `References` Container (Backend + Desktop + Mobile)
+
+Branch: `phase-23-mobile-pwa-tasks`. Do **NOT** merge to `main` and do **NOT** push. Replace the bulky `Linked tasks` / `Linked conversations` banners on **both Mobile and Desktop** with a subtle, collapsed-by-default **`References`** collapsible container holding **Tasks**, **Linked notes** (incoming backlinks + outgoing note links), and **Conversations**.
+
+### 7.1 Backend (`backend/` only — Jibby)
+- **`backend/schemas.py`:**
+  - Add `NoteReference(NoteSummary)` with `direction: Literal["incoming", "outgoing", "both"]`.
+  - Add `NoteReferencesResponse(BaseModel)` with `path: str` and `linked_notes: list[NoteReference] = Field(default_factory=list)`.
+- **`backend/main.py`:**
+  - Add `GET /api/notes/references` taking `path: str` and `space_id: int = spaces.DEFAULT_SPACE_ID` (resolving space content root via `_space_id_or_404` / `spaces.content_dir`; validate `path` via `file_layer.resolve_note_path(path, root)` returning `400` on traversal/invalid path and `404` if the note file does not exist).
+  - Scan all non-hidden `.md` files in `root` (`file_layer.list_notes("**/*.md", notes_dir=root)` skipping `_hidden(p)`):
+    - Parse markdown link targets (skipping fenced code blocks and inline code spans) matching:
+      1. `/note?…` URLs whose `space` param matches `space_id` (or is omitted), `root` is not `"templates"`, and URL-decoded `path` matches an existing non-hidden `.md` note in `root`.
+      2. Direct `.md` markdown links (not `http://`, `https://`, `mailto:`, `file:`, `smb:`, drive-letter `^[A-Za-z]:`, UNC `\\`, `/api/`, or `/tasks/`), URL-decoded and checked both space-relative (`target.lstrip("/")`) and relative to the linking note's parent directory (`PurePosixPath(source).parent / target`).
+    - Exclude self-links (`target == normalized_path`).
+    - Compute `outgoing` (links inside `path`) and `incoming` (other notes linking to `path`).
+    - Return `linked_notes` with `direction` (`"both"`, `"incoming"`, or `"outgoing"`) using `spaces.note_summary(p, root)`, sorted deterministically (`both`, `incoming`, `outgoing`, then title case-insensitive).
+- **`backend/tests/test_note_references.py`:**
+  - Test outgoing `/note?space=1&path=... "ref:note"`, URL-encoded spaces (`C7801/Rig%20loads.md`), relative sibling link (`./other.md`), incoming backlinks, mutual (`direction="both"`), ignoring code blocks / self-links / external URLs / task links / server paths / hidden `.attachments` / other-space `/note?space=2&path=...` links, `404` on missing note, and `400` on path traversal.
+  - Run `pytest` in `backend/` and verify all tests pass (`0` failed).
+
+### 7.2 Desktop & Mobile UI (`desktop/` & `mobile/` — Iris)
+- **Remove the bulky banners** on both platforms:
+  - **Mobile:** replace the always-open `LINKED TASKS · N / + Link task | + New task` banner card in `NoteScreen.tsx` (published viewer) and `MobileNoteEditor.tsx` (draft editor).
+  - **Desktop:** replace the separate always-expanded `Linked tasks` card AND `Linked conversations` card / `"No linked conversations. + Link chat"` line in `desktop/src/pages/NotePage.tsx` (for both regular notes and whiteboard notes).
+- **Subtle collapsible `References` container (collapsed by default; resets to collapsed when switching to another note):**
+  - **Collapsed header:** a single calm, understated inline disclosure row directly below tags/properties — NO heavy raised box, NO bulky border or tall padding:
+    - Small rotating chevron (`▸` → `▾`) + `References` + quiet inline summary of non-zero counts (e.g. `References · 2 tasks · 1 note · 1 chat`; when all counts are 0, just `References` in quiet muted text).
+    - Desktop: compact ~`28–32px` inline trigger (`text-xs text-text-muted hover:text-text-primary`, `print:hidden`).
+    - Mobile: compact visual height (`~32–36px`) with a `44px` tap target via negative vertical margin (`-my-1 flex min-h-11 items-center gap-2`).
+  - **Expanded panel:** calm recessed subtle container (`rounded-lg border border-border-default/70 bg-surface-panel/60` on Desktop; `rounded-xl border border-border/80 bg-surface-panel/60` on Mobile) holding three compact sections:
+    1. **Tasks** (`GET /api/tasks?space_id=&note_path=`):
+       - Lists linked tasks (Desktop: opens `TaskPanel` on click, keeps project/status/assignee/due metadata + subtle `Backlog` link in section header; Mobile: opens `TaskDetailSheet` on tap, shows title + `StatusChip` + `DueDate`, with subtle compact right-aligned `+ Link` and `+ New` actions in the `TASKS` sub-header keeping 44px touch targets).
+       - Quiet `"None"` muted text when 0 tasks are linked.
+    2. **Notes** (`GET /api/notes/references?space_id=&path=`):
+       - Lists linked notes (each row clickable — Desktop `<Link to={notePath(spaceId, n.path)}>`, Mobile `onOpenNote(n.path)` — showing doc icon, title, subtle folder path, and subtle direction tag `mentions this` / `linked` / `mutual`).
+       - Quiet `"None"` muted text when 0 notes are linked.
+       - Refreshes automatically when the note changes or is saved.
+    3. **Conversations** (`GET /api/chat/history?space_id=&note_path=`):
+       - **Desktop:** preserves 100% of existing `LinkedChats` functionality (list of linked threads sorted by `updatedAt`, click opens via `openChatThread`, `×` unlinks via `setChatThreadLink`, plus subtle `New chat` and `+ Link` popover in the `CONVERSATIONS` sub-header; stays synced via `CHAT_HISTORY_UPDATED`).
+       - **Mobile:** fetches `GET /api/chat/history?space_id=&note_path=` silently (plain `fetch` catching errors without tripping offline state, same pattern as `GET /api/notes/references` & `RefPill.tsx`), lists linked threads (chat icon, title, message count & relative time; tapping shows a calm toast noting mobile Co-Pilot chat arrives in Milestone 3), or quiet `"None"` when 0.
+- **Mobile implementation files:**
+  - Create `mobile/src/notes/NoteReferences.tsx` (replacing `LinkedTasks` usage in `NoteScreen.tsx` and `MobileNoteEditor.tsx`; pass `onOpenTask`, `onOpenNote`, `refreshKey`, `onChanged`). Pass `onOpenNote` into `MobileNoteEditor` from `NoteScreen.tsx` so clicking a linked note inside `References` while editing flushes the draft and opens that note cleanly.
+  - Keep zero `/api/local-files/*` calls and keep inert server paths strictly untouched.
+- **Desktop implementation files:**
+  - Refactor `LinkedTasks` + `LinkedChats` in `desktop/src/pages/NotePage.tsx` (or extract `desktop/src/components/NoteReferences.tsx`) into the unified subtle collapsible `References` container, keeping `print:hidden`, `useTaskChanges`, `onTaskCreated`, `CHAT_HISTORY_UPDATED`, and refreshing `GET /api/notes/references` on note load and after save.
+- **Tests & Screenshots (Iris):**
+  - **Mobile (`mobile/tests/`):** mock `GET /api/notes/references` & `GET /api/chat/history`; update existing tests looking for `Linked tasks` / `+ Link task` / `+ New task` to expand `References` first; add tests verifying collapsed-by-default subtle height (`< 48px`), summary counts, expanding to reveal Tasks (`+ Link`, `+ New`, open task), Linked notes (tap navigates), and Conversations, plus re-collapsing; capture `m2f3-references-collapsed.png`, `m2f3-references-expanded.png`, `m2f3-references-empty.png` in `mobile/screenshots/`; run `npm run typecheck`, `npm run build`, and `npx playwright test` in `mobile/`.
+  - **Desktop (`desktop/tests/`):** add `desktop/tests/note-references.spec.ts` verifying collapsed-by-default `References` trigger on both published & draft notes, summary counts, expanding to show Tasks (opens `TaskPanel`), Linked notes (navigates), and Conversations (opens chat, `+ Link` popover, `New chat`, unlink `×`), capturing `desktop/screenshots/note-references-collapsed.png` and `desktop/screenshots/note-references-expanded.png`; run `npm run typecheck`, `npm run build`, and `npx playwright test tests/note-references.spec.ts tests/reference-pills.spec.ts tests/note-tags.spec.ts tests/chat-history-sync.spec.ts` in `desktop/`.
