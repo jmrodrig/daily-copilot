@@ -13,6 +13,10 @@ import { BARE_SERVER_PATH, decodeServerPath, isServerPath, trimPath } from "../l
 import { apiUrl } from "../lib/platform";
 import { isHttpUrl, notePathFromHref, refKind, taskIdFromHref } from "../lib/refs";
 import { liftCellColors, NOTE_HTML_SCHEMA } from "./mobileNoteFormatting";
+import { PillContent } from "./RefPill";
+
+/** A pill's label as plain text (react-markdown hands over React children). */
+const labelOf = (children: ReactNode): string => (typeof children === "string" ? children : Array.isArray(children) ? children.map(labelOf).join("") : "");
 
 export type NoteMarkdownHandlers = {
   onOpenTask: (id: number) => void;
@@ -200,21 +204,21 @@ function makeComponents(h: NoteMarkdownHandlers): Components {
         const id = taskIdFromHref(href);
         return (
           <button type="button" onClick={() => id && h.onOpenTask(id)} className="reference-pill task">
-            <span className="reference-pill-label">{children}</span>
+            <PillContent kind="task" href={href} label={labelOf(children)} />
           </button>
         );
       }
       if (kind === "note") {
         return (
           <button type="button" onClick={() => h.onOpenNote(notePathFromHref(href))} className="reference-pill note">
-            <span className="reference-pill-label">{children}</span>
+            <PillContent kind="note" href={href} label={labelOf(children)} />
           </button>
         );
       }
       if (isHttpUrl(href)) {
         return (
           <a href={href} target="_blank" rel="noopener noreferrer" className={kind === "url" ? "reference-pill url" : undefined}>
-            {kind === "url" ? <span className="reference-pill-label">{children}</span> : children}
+            {kind === "url" ? <PillContent kind="url" href={href} label={labelOf(children)} /> : children}
           </a>
         );
       }

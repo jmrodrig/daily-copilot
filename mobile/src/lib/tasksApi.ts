@@ -90,15 +90,32 @@ export function sortTasks(tasks: TaskItem[], sort: SortSpec): TaskItem[] {
 }
 
 export const taskAssignees = (t: Pick<TaskItem, "assignee" | "assignees">) => (t.assignees?.length ? t.assignees : t.assignee ? [t.assignee] : []);
+/** A status may start a card unless the space's status flow never mentions it. */
+export function canCreateIn(flow: StatusFlow | null | undefined, status: TaskStatus): boolean {
+  if (!flow || !Object.keys(flow).length) return true;
+  return status in flow || Object.values(flow).some((targets) => targets && status in targets);
+}
 export const assigneesPatch = (names: string[]): Pick<TaskPatch, "assignee" | "assignees"> => ({ assignees: names, assignee: names[0] ?? null });
 
 /** Client-side search over title, project, status, assignees, `#tag`s and custom-field values. */
 export function matchesSearch(t: TaskItem, q: string, schema: { id: string; name: string }[] | undefined): boolean {
-  const needle = q.trim().toLowerCase().replace(/^#/, "");
-  if (!needle) return true;
+  if (!q.trim()) return true;
   const fields = Object.entries(t.custom_fields).map(([id, v]) => `${schema?.find((f) => f.id === id)?.name ?? ""} ${fieldText(v)}`);
-  const hay = [t.title, t.project_code ?? "", STATUS_LABELS[t.status], ...taskAssignees(t), ...t.tags, ...fields].join("\n").toLowerCase();
-  return hay.includes(needle);
+  const hay = [t.title, t.project_code ?? "", STATUS_LABELS[t.status], ...taskAssignees(t), ...t.tags, ...fields].join("\n");
+  return matchesKeywords(hay, q, true);
+}
+
+/** Every whitespace-separated word of `query` appears somewhere in `haystack`, in any order (case-insensitive). `stripHash` lets `#tag` match `tag`. */
+export function matchesKeywords(haystack: string, query: string, stripHash = false): boolean {
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .map((tok) => (stripHash ? tok.replace(/^#+/, "") : tok))
+    .filter(Boolean);
+  if (!tokens.length) return true;
+  const text = haystack.toLowerCase();
+  return tokens.every((tok) => text.includes(tok));
 }
 
 /** A value of a custom field as readable text. */

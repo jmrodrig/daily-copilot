@@ -1,5 +1,6 @@
 import { getJson, sendJson } from "./api";
-import type { TaskPriority, TaskStatus } from "./types";
+import { canCreateIn, STATUSES, todayIso } from "./tasksApi";
+import type { CustomFieldValue, Person, Space, TaskPriority, TaskStatus } from "./types";
 
 // Saved task views (see TaskView and TaskViewFilters in backend/schemas.py). The companion shows list, backlog and kanban
 // views only: a `gantt` view is dropped the moment the list is fetched, so no picker or duplicate flow can ever reach one.
@@ -146,4 +147,62 @@ export async function updateView(original: TaskView, changes: { name?: string; f
 export async function deleteView(id: number): Promise<void> {
   await sendJson<void>("DELETE", `/api/views/${id}`);
   announceViewsChanged();
+}
+
+// ---- New tasks, pre-filled from the active view ---------------------------------------------------------------------------------
+
+export type TaskPrefill = {
+  project_id: number | null;
+  assignees: string[];
+  status: TaskStatus;
+  priority: TaskPriority;
+  tags: string[];
+  is_milestone: boolean;
+  custom_fields: Record<string, CustomFieldValue>;
+  start_date: string | null;
+  deadline: string | null;
+};
+
+/**
+ * The values a new task starts with so that it shows up in the view it was added from: the project, assignees, status,
+ * priority, tag, milestone flag, space fields and dates the filters pin down. With no assignee filter the task is yours.
+ * The Gantt settings (`is_gantt_task`, `gantt_color_by`) are never read: they are not the companion's to set.
+ */
+export function prefillTaskFromFilters(filters: ViewFilters, opts: { space?: Space | null; me?: Person | null; lockedStatus?: TaskStatus | null } = {}): TaskPrefill {
+  const { space, me, lockedStatus } = opts;
+  const named = filters.assignee.filter(Boolean);
+  const assignees = named.length ? named : filters.assignee.includes("") ? [] : me?.name ? [me.name] : [];
+
+  const flow = space?.status_flow;
+  const single = filters.status.length === 1 && filters.status[0] !== "archived" && canCreateIn(flow, filters.status[0]) ? filters.status[0] : null;
+  const fallback = canCreateIn(flow, "todo") ? "todo" : (STATUSES.find((s) => s !== "archived" && canCreateIn(flow, s)) ?? "todo");
+  const status: TaskStatus = lockedStatus ?? single ?? fallback;
+
+  const custom_fields: Record<string, CustomFieldValue> = {};
+  for (const [id, raw] of Object.entries(filters.custom_fields)) {
+    const def = space?.custom_fields_schema?.find((f) => f.id === id);
+    if (!def || raw === "" || raw === "*") continue;
+    if (def.type === "checkbox") {
+      if (raw === "true") custom_fields[id] = true;
+    } else if (def.type === "number") {
+      const n = Number(raw);
+      if (Number.isFinite(n)) custom_fields[id] = n;
+    } else custom_fields[id] = raw;
+  }
+
+  let deadline = filters.due_before ?? filters.due_after ?? (filters.has_deadline === true ? todayIso() : null);
+  let start_date = filters.start_before ?? filters.start_after ?? (filters.has_start_date === true ? todayIso() : null);
+  if (start_date && deadline && start_date > deadline) start_date = deadline;
+
+  return {
+    project_id: filters.project_id.length === 1 ? filters.project_id[0] : null,
+    assignees,
+    status,
+    priority: filters.priority.length === 1 ? filters.priority[0] : "normal",
+    tags: filters.tag ? [filters.tag] : [],
+    is_milestone: filters.is_milestone === true,
+    custom_fields,
+    start_date,
+    deadline,
+  };
 }

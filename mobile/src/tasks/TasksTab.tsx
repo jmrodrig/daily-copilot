@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 
 import { Archive, ChevronDown, Close, Dots, Plus, Search } from "../components/icons";
 import { Button, useToast } from "../components/ui";
-import { isNetworkError, message } from "../lib/api";
+import { message } from "../lib/api";
 import { useConnection } from "../lib/connection";
 import { usePeople } from "../lib/people";
 import { useLayerHistory } from "../lib/platform";
@@ -22,17 +22,16 @@ import {
   type SortSpec,
   type TaskChange,
 } from "../lib/tasksApi";
-import { STATUS_LABELS, type TaskItem, type TaskPatch, type TaskStatus } from "../lib/types";
+import { STATUS_LABELS, type TaskCreate, type TaskItem, type TaskPatch, type TaskStatus } from "../lib/types";
 import { createView, deleteView, fetchViews, fromSaved, moreFilterCount, NO_FILTERS, sameFilters, taskQuery, updateView, type TaskView, type ViewFilters } from "../lib/views";
 import BulkEditSheet, { type BulkChanges } from "./BulkEditSheet";
+import CreateTaskSheet from "./CreateTaskSheet";
 import { ConfirmSheet, PromptSheet, StatusMoveSheet } from "./Pickers";
 import TaskDetailSheet from "./TaskDetailSheet";
 import { AssigneeFilterSheet, FiltersSheet, ProjectFilterSheet, SortSheet } from "./TaskFilterSheets";
 import TaskKanbanView, { boardColumns, type ColumnId } from "./TaskKanbanView";
 import TaskListView, { EmptyState, ErrorState, ListSkeleton } from "./TaskListView";
 import { SaveViewSheet, ViewActionsSheet, ViewPickerSheet } from "./ViewSheets";
-import { FieldLabel } from "./bits";
-import Sheet, { SheetHeader } from "../components/Sheet";
 
 export type OpenNote = (path: string, returnTo: { tab: "tasks"; taskId: number }) => void;
 type Mode = "list" | "board";
@@ -70,7 +69,8 @@ export default function TasksTab({ hidden, reopen, onOpenNote }: { hidden: boole
 }
 
 type Sheets =
-  | { kind: "views" | "save" | "view-actions" | "project" | "assignee" | "filters" | "sort" | "bulk" | "archive" | "delete-view" | "defaults" }
+  | { kind: "views" | "save" | "view-actions" | "project" | "assignee" | "filters" | "sort" | "bulk" | "archive" | "delete-view" }
+  | { kind: "create"; status: TaskStatus | null }
   | { kind: "rename-view" }
   | { kind: "move"; task: TaskItem };
 
@@ -304,20 +304,19 @@ function TasksInner({ spaceId, hidden, reopen, onOpenNote }: { spaceId: number; 
   };
 
   // ---- Adding ------------------------------------------------------------------------------------------------------------
-  const [defaults, setDefaults] = useState<{ project?: number | null; assignee?: string | null; status?: TaskStatus }>({});
-  const filterProject = filters.project_id.length === 1 ? filters.project_id[0] : null;
-  const projectId = defaults.project !== undefined ? defaults.project : filterProject;
-  const projectCode = projects.find((p) => p.id === projectId)?.code ?? null;
-  const filterAssignee = filters.assignee.length === 1 && filters.assignee[0] ? filters.assignee[0] : null;
-  const assignee = defaults.assignee !== undefined ? defaults.assignee : (filterAssignee ?? me?.name ?? null);
-  const statusDefault: TaskStatus = defaults.status ?? (filters.status.length === 1 ? filters.status[0] : "todo");
-
-  const addTask = async (title: string, status: TaskStatus, custom: Record<string, string | number | boolean> = {}) => {
-    const created = await createTask({ space_id: spaceId, title, status, project_id: projectId, assignees: assignee ? [assignee] : [], custom_fields: custom });
-    // Re-read with the current filters: if the new task isn't in them, say so.
-    const list = await fetchTasks(query);
-    setTasks(list);
-    if (!list.some((t) => t.id === created.id)) toast("Added — hidden by current filters", "ok", { label: "Clear filters", onClick: clearFilters });
+  const addTask = async (body: Omit<TaskCreate, "space_id">) => {
+    const created = await createTask({ ...body, space_id: spaceId });
+    // The task exists now; whatever happens next must not read as a failed add (a retry would add it twice).
+    try {
+      // Re-read with the current filters: if the new task isn't in them, say so.
+      const list = await fetchTasks(query);
+      setTasks(list);
+      if (list.some((t) => t.id === created.id)) toast("Task added");
+      else toast("Added — hidden by current filters", "ok", { label: "Clear filters", onClick: clearFilters });
+    } catch {
+      refetch();
+      toast("Task added; couldn't refresh the list", "error");
+    }
   };
 
   // ---- Back-navigation reopen ---------------------------------------------------------------------------------------------
@@ -461,13 +460,17 @@ function TasksInner({ spaceId, hidden, reopen, onOpenNote }: { spaceId: number; 
             onColumnChange={setColumn}
             onOpen={setOpenId}
             onMove={(task) => setSheet({ kind: "move", task })}
-            defaultProject={projectCode}
             scrollTo={boardJump}
-            onAdd={(status, title, custom) => addTask(title, status, custom)}
+            onAdd={(status) => setSheet({ kind: "create", status })}
           />
         )}
 
-        {mode === "list" && !selecting && <ListAdder disabled={offline} caption={[projectCode ?? "No project", assignee ?? "Unassigned", STATUS_LABELS[statusDefault].toUpperCase()]} onCaption={() => setSheet({ kind: "defaults" })} onAdd={(title) => addTask(title, statusDefault)} />}
+        {mode === "list" && !selecting && (
+          <button type="button" disabled={offline} onClick={() => setSheet({ kind: "create", status: null })} className="flex h-[52px] w-full flex-none items-center gap-2 border-t border-border bg-surface-panel px-4 text-left text-[15px] text-text-secondary disabled:opacity-50" data-testid="list-adder">
+            <Plus size={18} className="text-accent" />
+            Add task to this list…
+          </button>
+        )}
         {mode === "list" && selecting && (
           <div className="chrome flex h-14 flex-none items-center gap-3 border-t border-border bg-surface-panel px-3" data-testid="bulk-bar">
             <Button tone="secondary" className="!h-11 flex-1" disabled={offline} onClick={() => setSheet({ kind: "bulk" })}>
@@ -597,48 +600,16 @@ function TasksInner({ spaceId, hidden, reopen, onOpenNote }: { spaceId: number; 
           onClose={closeSheet}
         />
       )}
-      {sheet?.kind === "defaults" && (
-        <Sheet label="New task defaults" onClose={closeSheet} header={<SheetHeader title="New task defaults" kind="Adder" />}>
-          <div className="space-y-4 border-t border-border px-4 py-4">
-            <div>
-              <FieldLabel htmlFor="d-project">Project</FieldLabel>
-              <select id="d-project" value={projectId ?? ""} onChange={(e) => setDefaults((d) => ({ ...d, project: e.target.value ? Number(e.target.value) : null }))} className="h-12 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-[16px] text-text-primary">
-                <option value="">No project</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.code} · {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <FieldLabel htmlFor="d-assignee">Assignee</FieldLabel>
-              <select id="d-assignee" value={assignee ?? ""} onChange={(e) => setDefaults((d) => ({ ...d, assignee: e.target.value || null }))} className="h-12 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-[16px] text-text-primary">
-                <option value="">Unassigned</option>
-                {people.map((p) => (
-                  <option key={p.id} value={p.name}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <FieldLabel htmlFor="d-status">Status</FieldLabel>
-              <select id="d-status" value={statusDefault} onChange={(e) => setDefaults((d) => ({ ...d, status: e.target.value as TaskStatus }))} className="h-12 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-[16px] text-text-primary">
-                {(Object.keys(STATUS_LABELS) as TaskStatus[])
-                  .filter((s) => s !== "archived")
-                  .map((s) => (
-                    <option key={s} value={s}>
-                      {STATUS_LABELS[s]}
-                    </option>
-                  ))}
-              </select>
-            </div>
-            <Button className="w-full" onClick={() => closeSheet()}>
-              Done
-            </Button>
-          </div>
-        </Sheet>
+      {sheet?.kind === "create" && (
+        <CreateTaskSheet
+          filters={filters}
+          lockedStatus={sheet.status}
+          columnLabel={sheet.status ? STATUS_LABELS[sheet.status] : undefined}
+          people={people}
+          me={me}
+          onCreate={addTask}
+          onClose={closeSheet}
+        />
       )}
 
       {openId !== null && (
@@ -664,68 +635,5 @@ function Chip({ children, on, onClick, caret, outline }: { children: ReactNode; 
         {caret && <ChevronDown size={14} className="flex-none" />}
       </span>
     </button>
-  );
-}
-
-/** The pinned 52px `+ Add task to this list…` bar; open, it is a title field and Add that stay for the next task, with the defaults caption. */
-function ListAdder({ caption, onCaption, onAdd, disabled }: { caption: string[]; onCaption: () => void; onAdd: (title: string) => Promise<void>; disabled: boolean }) {
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const input = useRef<HTMLInputElement>(null);
-  const toast = useToast();
-  if (!open)
-    return (
-      <button type="button" disabled={disabled} onClick={() => setOpen(true)} className="flex h-[52px] w-full flex-none items-center gap-2 border-t border-border bg-surface-panel px-4 text-left text-[15px] text-text-secondary disabled:opacity-50" data-testid="list-adder">
-        <Plus size={18} className="text-accent" />
-        Add task to this list…
-      </button>
-    );
-  const submit = async () => {
-    if (!title.trim() || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await onAdd(title.trim());
-      setTitle("");
-      input.current?.focus();
-    } catch (err) {
-      setError(isNetworkError(err) ? "No connection. Your title is kept." : message(err));
-      toast("Couldn't add the task", "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <form
-      className="flex-none border-t border-border bg-surface-panel px-3 pb-1 pt-2"
-      data-testid="list-adder-open"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void submit();
-      }}
-    >
-      <div className="flex items-center gap-2">
-        <input ref={input} autoFocus aria-label="New task title" value={title} placeholder="Task title" enterKeyHint="done" onChange={(e) => setTitle(e.target.value)} className="h-12 min-w-0 flex-1 rounded-xl border border-border-light bg-background px-3 text-text-primary" />
-        <Button type="submit" busy={busy} disabled={!title.trim()} className="!h-12 flex-none !px-5">
-          Add
-        </Button>
-      </div>
-      {error && (
-        <p role="alert" className="mt-1 text-sm text-danger">
-          {error}
-        </p>
-      )}
-      <div className="flex min-h-11 items-center">
-        <button type="button" onClick={onCaption} aria-label={`New task defaults: ${caption.join(", ")}`} className="flex h-11 min-w-0 flex-1 items-center gap-1 text-left font-mono text-xs text-text-muted">
-          <span className="truncate">{caption.join(" · ")}</span>
-          <ChevronDown size={12} className="flex-none" />
-        </button>
-        <button type="button" onClick={() => setOpen(false)} className="h-11 flex-none px-3 font-mono text-xs text-text-secondary">
-          Done
-        </button>
-      </div>
-    </form>
   );
 }

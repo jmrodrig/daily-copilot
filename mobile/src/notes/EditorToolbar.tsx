@@ -1,14 +1,15 @@
 import type { Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { BulletList, Camera, Checklist, NumberedList, Image as ImageIcon, Link as LinkIcon, Notes, Paperclip, Redo, Tasks as TasksIcon, Undo } from "../components/icons";
 import { Button, Spinner } from "../components/ui";
 import { fetchUrlMetadata, getJson } from "../lib/api";
 import { isServerPath } from "../lib/localPaths";
 import { noteHref, type RefPillAttrs } from "../lib/refs";
-import { fetchTasks } from "../lib/tasksApi";
-import type { NoteRecent, TaskItem } from "../lib/types";
+import { fetchTasks, matchesKeywords } from "../lib/tasksApi";
+import { STATUS_LABELS, type NoteRecent, type TaskItem } from "../lib/types";
 import { NO_FILTERS, taskQuery } from "../lib/views";
 
 /** Text colours: the desktop palette, so a colour chosen here reads the same there. */
@@ -72,15 +73,19 @@ export default function EditorToolbar({
   editor,
   spaceId,
   onFiles,
-  notePath,
+  notePath = "",
+  embedded = false,
 }: {
   editor: Editor;
   spaceId: number;
   onFiles: (files: File[]) => void;
-  notePath: string;
+  notePath?: string;
+  /** Inside a card (a comment box): no safe-area padding, and no top border of its own. */
+  embedded?: boolean;
 }) {
   const [open, setOpen] = useState<{ kind: PopoverKind; left: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   const anchors = useRef<Record<string, HTMLButtonElement | null>>({});
   const [fade, setFade] = useState({ left: false, right: false });
@@ -132,22 +137,31 @@ export default function EditorToolbar({
   useEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => {
-      if (!root.current?.contains(e.target as Node)) setOpen(null);
+      const target = e.target as Node;
+      if (!root.current?.contains(target) && !pop.current?.contains(target)) setOpen(null);
     };
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
   }, [open]);
 
+  // Inside a sheet's scrolling body a popover would be clipped by it: an embedded toolbar floats it over everything.
+  const popover = (node: ReactNode) => (embedded ? createPortal(node, document.body) : node);
   const heading = state.h1 ? "H1" : state.h2 ? "H2" : state.h3 ? "H3" : "H";
 
   return (
-    <div ref={root} className="chrome relative flex-none border-t border-border bg-surface-panel" style={{ paddingBottom: "var(--sab)" }} data-testid="editor-toolbar">
-      {open && (
+    <div
+      ref={root}
+      className={`chrome relative flex-none bg-surface-panel ${embedded ? "compact-toolbar" : "border-t border-border"}`}
+      style={embedded ? undefined : { paddingBottom: "var(--sab)" }}
+      data-testid="editor-toolbar"
+    >
+      {open && popover(
         <div
+          ref={pop}
           role="dialog"
           aria-label={open.kind === "heading" ? "Text style" : open.kind === "color" ? "Text colour" : open.kind === "attach" ? "Attach" : open.kind === "link" ? "Web link" : open.kind === "task" ? "Reference a task" : "Reference a note"}
-          className="absolute bottom-full z-20 mb-2 animate-sheet-in rounded-xl border border-border-light bg-surface-raised p-1.5 shadow-2xl"
-          style={popoverBox(open, root.current?.clientWidth ?? 390)}
+          className={`${embedded ? "fixed z-[80]" : "absolute bottom-full z-20"} chrome mb-2 animate-sheet-in rounded-xl border border-border-light bg-surface-raised p-1.5 shadow-2xl`}
+          style={embedded ? fixedBox(open, root.current) : popoverBox(open, root.current?.clientWidth ?? 390)}
         >
           {open.kind === "heading" && (
             <div role="menu" className="flex flex-col">
@@ -308,6 +322,18 @@ function popoverBox(open: { kind: PopoverKind; left: number }, rootWidth: number
   return { left, width };
 }
 
+/** The same placement for an embedded toolbar's popover, in screen coordinates and kept inside the room above the toolbar. */
+function fixedBox(open: { kind: PopoverKind; left: number }, el: HTMLElement | null): React.CSSProperties {
+  const rect = el?.getBoundingClientRect();
+  const vw = window.innerWidth;
+  if (!rect) return { left: 8, width: vw - 16, bottom: 0 };
+  const wide = open.kind === "link" || open.kind === "note" || open.kind === "task";
+  const wanted = wide ? vw - 16 : open.kind === "color" ? 350 : open.kind === "attach" ? 240 : 180;
+  const width = Math.min(wanted, vw - 16);
+  const left = wide ? 8 : Math.min(Math.max(rect.left + open.left - width / 2, 8), vw - 8 - width);
+  return { left, width, bottom: window.innerHeight - rect.top, maxHeight: Math.max(160, rect.top - 16), overflowY: "auto" };
+}
+
 function takeFiles(input: HTMLInputElement, onFiles: (files: File[]) => void) {
   const files = Array.from(input.files ?? []);
   input.value = "";
@@ -383,7 +409,7 @@ function NotePicker({ editor, spaceId, currentPath, onDone }: { editor: Editor; 
       .then(setNotes)
       .catch(() => setError(true));
   }, [spaceId]);
-  const list = (notes ?? []).filter((n) => n.path !== currentPath && (n.title + n.path).toLowerCase().includes(q.toLowerCase())).slice(0, 30);
+  const list = (notes ?? []).filter((n) => n.path !== currentPath && matchesKeywords(`${n.title} ${n.path} ${(n.tags ?? []).join(" ")}`, q)).slice(0, 30);
   return (
     <div className="p-1">
       <input
@@ -433,8 +459,10 @@ function TaskRefPicker({ editor, spaceId, onDone }: { editor: Editor; spaceId: n
       .then(setTasks)
       .catch(() => setError(true));
   }, [spaceId]);
-  const needle = q.trim().toLowerCase();
-  const list = (tasks ?? []).filter((t) => !needle || `${t.title} ${t.project_code ?? ""} ${t.id}`.toLowerCase().includes(needle)).slice(0, 30);
+  // Any order: "C7801 steel" and "steel C7801" find the same task.
+  const list = (tasks ?? [])
+    .filter((t) => matchesKeywords(`${t.title} #${t.id} ${t.id} ${t.project_code ?? ""} ${STATUS_LABELS[t.status]} ${t.tags.join(" ")} ${t.assignees.join(" ")}`, q, true))
+    .slice(0, 30);
   return (
     <div className="p-1">
       <input type="search" aria-label="Find a task" placeholder="Find a task…" data-autofocus autoFocus value={q} onChange={(e) => setQ(e.target.value)} className="h-12 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-text-primary" />

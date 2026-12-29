@@ -9,11 +9,12 @@ import StarterKit from "@tiptap/starter-kit";
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from "react";
 
 import { Close } from "../components/icons";
-import { downscaleImage, fetchUrlMetadata, getJson, isNetworkError, sendJson, uploadImage, ApiError, message } from "../lib/api";
+import { getJson, isNetworkError, sendJson, ApiError } from "../lib/api";
 import { useConnection } from "../lib/connection";
 import { isServerPath } from "../lib/localPaths";
 import type { NoteFile } from "../lib/types";
 import EditorToolbar from "./EditorToolbar";
+import { pasteWebUrl, startImageUpload } from "./editorShared";
 import {
   AlignedBlocks,
   AlignedHeading,
@@ -31,7 +32,7 @@ import {
   SizedImage,
 } from "./mobileNoteFormatting";
 import { LinkedTasks } from "./Tasks";
-import { UploadChip, uploads } from "./uploads";
+import { UploadChip } from "./uploads";
 
 export type SaveState = "saved" | "dirty" | "saving" | "failed" | "offline";
 
@@ -45,7 +46,6 @@ export type EditorHandle = {
 const DEBOUNCE_MS = 2000;
 const RETRY_MS = 5000;
 const cleanTag = (raw: string) => raw.trim().replace(/^#+/, "").trim().toLowerCase().replace(/\s+/g, "-");
-let uid = 0;
 
 type Props = {
   spaceId: number;
@@ -164,56 +164,6 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
   flushRef.current = flush;
 
   // ---- The editor ----------------------------------------------------------------------------------------------------
-  const startUpload = useCallback(
-    (editor: Editor, file: File) => {
-      const id = `up${++uid}`;
-      const controller = { abort: new AbortController() };
-      const run = async () => {
-        controller.abort = new AbortController();
-        uploads.patch(id, { status: "uploading", progress: 0, error: undefined });
-        try {
-          const small = await downscaleImage(file);
-          const res = await uploadImage(spaceId, small, { signal: controller.abort.signal, onProgress: (p) => uploads.patch(id, { progress: p }) });
-          if (editor.isDestroyed) return;
-          let at = -1;
-          let size = 0;
-          editor.state.doc.descendants((node, pos) => {
-            if (node.type.name === "uploadChip" && node.attrs.id === id) {
-              at = pos;
-              size = node.nodeSize;
-            }
-          });
-          uploads.delete(id);
-          if (at >= 0) {
-            editor
-              .chain()
-              .insertContentAt({ from: at, to: at + size }, { type: "paragraph", content: [{ type: "image", attrs: { src: res.url, alt: file.name.replace(/\.\w+$/, "") } }] })
-              .run();
-          }
-        } catch (err) {
-          if ((err as Error)?.name === "AbortError") return;
-          uploads.patch(id, { status: "failed", error: isNetworkError(err) ? "offline" : message(err) });
-        }
-      };
-      const remove = () => {
-        controller.abort.abort();
-        uploads.delete(id);
-        if (editor.isDestroyed) return;
-        editor.state.doc.descendants((node, pos) => {
-          if (node.type.name === "uploadChip" && node.attrs.id === id) {
-            editor.chain().deleteRange({ from: pos, to: pos + node.nodeSize }).run();
-            return false;
-          }
-          return true;
-        });
-      };
-      uploads.set({ id, name: file.name, progress: 0, status: "uploading", cancel: remove, retry: () => void run() });
-      editor.chain().focus().insertContent({ type: "uploadChip", attrs: { id } }).run();
-      void run();
-    },
-    [spaceId],
-  );
-
   const extensions = useMemo(
     () => [
       StarterKit.configure({ link: false, paragraph: false, heading: false }),
@@ -263,35 +213,8 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
     editable: true,
     editorProps: {
       attributes: { class: "note-body", "aria-label": "Note body", spellcheck: "true", autocapitalize: "sentences", enterkeyhint: "enter" },
-      // A pasted web address becomes a link pill (never a server path); its label is swapped for the page title when known.
-      handlePaste: (view, event) => {
-        const text = event.clipboardData?.getData("text/plain")?.trim() ?? "";
-        const live = editorRef.current;
-        if (!live || !/^https?:\/\/[^\s<>"]+$/i.test(text) || isServerPath(text)) return false;
-        const { $from, from, to } = view.state.selection;
-        if ($from.parent.type.spec.code || $from.marks().some((m) => m.type.spec.code)) return false;
-        event.preventDefault();
-        const custom = from !== to ? view.state.doc.textBetween(from, to, " ").trim() : "";
-        live
-          .chain()
-          .focus()
-          .insertContent([{ type: "referencePill", attrs: { kind: "url", href: text, label: custom || text } }, { type: "text", text: " " }])
-          .run();
-        if (!custom) {
-          void fetchUrlMetadata(text).then((title) => {
-            if (!title || live.isDestroyed) return;
-            const { state } = live.view;
-            const tr = state.tr;
-            state.doc.descendants((node, pos) => {
-              if (node.type.name === "referencePill" && node.attrs.kind === "url" && node.attrs.href === text && node.attrs.label === text) {
-                tr.setNodeMarkup(pos, undefined, { ...node.attrs, label: title });
-              }
-            });
-            if (tr.docChanged) live.view.dispatch(tr.setMeta("addToHistory", false));
-          });
-        }
-        return true;
-      },
+      // A pasted web address becomes a link pill (never a server path).
+      handlePaste: pasteWebUrl(() => editorRef.current),
     },
     // Only a real change to the document counts as an edit (not selection, focus or a decoration).
     onUpdate: ({ editor, transaction, appendedTransactions }) => {
@@ -384,7 +307,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
       : [];
 
   const onFiles = (files: File[]) => {
-    if (editorRef.current) files.forEach((f) => startUpload(editorRef.current!, f));
+    if (editorRef.current) files.forEach((f) => startImageUpload(editorRef.current!, spaceId, f));
   };
 
   return (

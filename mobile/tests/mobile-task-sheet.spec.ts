@@ -302,7 +302,9 @@ test.describe("task detail sheet", () => {
     await expect(sheet.getByTestId("task-description").locator("a")).toHaveCount(0);
     await sheet.getByRole("button", { name: "Edit description" }).click();
     const box = sheet.getByRole("textbox", { name: "Description" });
-    await box.fill("Order **plates** and bars.");
+    // Typed, so the editor's own shortcuts (`**…**` is bold) apply, as they do under a thumb.
+    await box.press("Control+A");
+    await box.pressSequentially("Order **plates** and bars.");
     await sheet.getByRole("button", { name: "Save", exact: true }).click();
     expect(patches(mock, 12).at(-1)).toEqual({ description: "Order **plates** and bars." });
     await expect(sheet.getByTestId("task-description")).toContainText("Order plates and bars.");
@@ -317,7 +319,7 @@ test.describe("task detail sheet", () => {
     await ask.getByRole("button", { name: "Cancel" }).click();
     await expect(ask).toHaveCount(0);
     await expect(sheet).toBeVisible();
-    await expect(box).toHaveValue("Unsaved words");
+    await expect(box).toHaveText("Unsaved words");
     // Dirty + Android Back: asked again, then Discard leaves.
     await page.goBack();
     await expect(ask).toBeVisible();
@@ -332,17 +334,18 @@ test.describe("task detail sheet", () => {
     const box = sheet.getByLabel("Add a comment");
     const post = sheet.getByRole("button", { name: "Post", exact: true });
     await expect(post).toBeDisabled();
-    await box.fill("Plates ordered, **ETA** Friday.");
+    await box.click();
+    await box.pressSequentially("Plates ordered, **ETA** Friday.");
     mock.state.failComment = true;
     await post.click();
     await expect(sheet.getByRole("alert")).toContainText("Couldn't post");
-    await expect(box).toHaveValue("Plates ordered, **ETA** Friday.");
+    await expect(box).toHaveText("Plates ordered, ETA Friday.");
     mock.state.failComment = false;
     await post.click();
     await expect(sheet.getByTestId("comment")).toHaveCount(1);
     await expect(sheet.getByTestId("comment")).toContainText("Jose Rodrigues");
     await expect(sheet.getByTestId("comment").locator("strong")).toHaveText("ETA");
-    await expect(box).toHaveValue("");
+    await expect(box).toHaveText("");
     const sent = calls(mock, "POST", /\/api\/tasks\/12\/comments/).at(-1)!.body as { text: string; author: string };
     expect(sent).toEqual({ text: "Plates ordered, **ETA** Friday.", author: "Jose Rodrigues" });
 

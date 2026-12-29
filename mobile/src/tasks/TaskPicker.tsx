@@ -43,7 +43,7 @@ export function TaskPickerSheet({
       searchable
       searchLabel="Find a task"
       allowCustom={onCreate ? "Find a task, or type a new title…" : undefined}
-      options={list.map((t) => ({ value: String(t.id), label: t.title, sub: `#${t.id}${t.project_code ? ` · ${t.project_code}` : ""}`, badge: STATUS_LABELS[t.status] }))}
+      options={list.map((t) => ({ value: String(t.id), label: t.title, sub: `#${t.id}${t.project_code ? ` · ${t.project_code}` : ""}`, badge: STATUS_LABELS[t.status], keywords: `${t.id} ${t.project_code ?? ""} ${t.tags.join(" ")} ${t.assignees.join(" ")}` }))}
       selected={[]}
       onPick={(v) => {
         const t = list.find((x) => String(x.id) === v);

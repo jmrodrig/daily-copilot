@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import Sheet, { SheetRow } from "../components/Sheet";
 import { ChevronDown, ChevronLeft, ChevronRight, Close, Doc, Dots, Plus, Trash, Warning, Edit as EditIcon } from "../components/icons";
-import { Avatar, AvatarCluster, DueDate, FieldLabel, StatusChip } from "./bits";
-import { Button, Spinner, tint, useToast } from "../components/ui";
+import { Avatar, AvatarCluster, cell, CustomField, DueDate, Field, StatusChip } from "./bits";
+import { Button, Spinner, useToast } from "../components/ui";
 import { isNetworkError, message } from "../lib/api";
 import { useConnection } from "../lib/connection";
 import { usePeople } from "../lib/people";
@@ -29,6 +29,8 @@ import {
   useLinksChanged,
 } from "../lib/tasksApi";
 import { PRIORITY_LABELS, STATUS_LABELS, type CustomFieldDef, type CustomFieldValue, type TaskDependencies, type TaskItem, type TaskLinkItem, type TaskPatch, type TaskStatus } from "../lib/types";
+import CompactRichEditor, { type CompactHandle } from "../notes/CompactRichEditor";
+import Lightbox from "../notes/Lightbox";
 import NoteMarkdown from "../notes/NoteMarkdown";
 import { ConfirmSheet, OptionSheet, StatusMoveSheet } from "./Pickers";
 import { NotePickerSheet, TaskPickerSheet } from "./TaskPicker";
@@ -58,17 +60,6 @@ function useAutoGrow(ref: React.RefObject<HTMLTextAreaElement>, value: string) {
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }, [ref, value]);
-}
-
-const cell = "flex h-14 w-full min-w-0 items-center gap-2 rounded-xl border border-border-light bg-surface-panel px-3 text-left text-[16px] text-text-primary disabled:opacity-60";
-
-function Field({ label, span = false, children, htmlFor }: { label: string; span?: boolean; children: ReactNode; htmlFor?: string }) {
-  return (
-    <div className={`min-w-0 ${span ? "col-span-2" : "max-[360px]:col-span-2"}`}>
-      <FieldLabel htmlFor={htmlFor}>{label}</FieldLabel>
-      {children}
-    </div>
-  );
 }
 
 type Picker =
@@ -202,7 +193,8 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
   const discarded = useRef(false);
   const deleted = useRef(false);
   const titleRef = useRef<HTMLTextAreaElement>(null);
-  const commentRef = useRef<HTMLTextAreaElement>(null);
+  const composer = useRef<CompactHandle>(null);
+  const [image, setImage] = useState<{ src: string; alt: string | null } | null>(null);
   const loadedId = useRef<number | null>(null);
   if (task && loadedId.current !== task.id) {
     loadedId.current = task.id;
@@ -210,7 +202,6 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
     setDates({ start: task.start_date ?? "", due: task.deadline ?? "" });
   }
   useAutoGrow(titleRef, title);
-  useAutoGrow(commentRef, comment);
 
   const loadDeps = useCallback(() => {
     fetchDependencies(id)
@@ -283,6 +274,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
       const updated = await postComment(id, text, me?.name ?? null);
       if (taskRef.current) setTask({ ...taskRef.current, comments: updated.comments });
       setComment("");
+      composer.current?.clear();
       announceTaskChange({ id, task: taskRef.current ?? undefined, source: "sheet" });
     } catch (err) {
       setCommentError(isNetworkError(err) ? "Couldn't post: no connection. Your comment is kept." : `Couldn't post: ${message(err)}`);
@@ -355,26 +347,23 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
     </div>
   );
 
+  // Not a <form>: the editor's toolbar has a form of its own (the web-link box), and forms can't nest.
   const footer = task ? (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        void post();
-      }}
-      className="pb-1"
-    >
+    <div className="pb-1">
       {commentError && (
         <p role="alert" className="mb-1 text-sm text-danger">
           {commentError}
         </p>
       )}
       <div className="flex items-end gap-2">
-        <textarea ref={commentRef} rows={1} aria-label="Add a comment" value={comment} disabled={offline} placeholder="Add a comment…" onChange={(e) => setComment(e.target.value)} className="max-h-32 min-h-12 min-w-0 flex-1 resize-none rounded-xl border border-border-light bg-surface-panel px-3 py-3 text-text-primary" />
-        <Button type="submit" busy={commentBusy} disabled={!comment.trim() || offline} className="!h-12 flex-none !px-5">
+        <div className="min-w-0 flex-1">
+          <CompactRichEditor ref={composer} spaceId={spaceId} size="comment" toolbar="focus" label="Add a comment" placeholder="Add a comment…" disabled={offline} onChange={setComment} />
+        </div>
+        <Button busy={commentBusy} disabled={!comment.trim() || offline} onClick={() => void post()} className="!h-12 flex-none !px-5">
           Post
         </Button>
       </div>
-    </form>
+    </div>
   ) : undefined;
 
   const mainSheet = (
@@ -581,7 +570,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
             </div>
             {descEdit !== null ? (
               <div>
-                <textarea aria-label="Description" autoFocus rows={7} value={descEdit} onChange={(e) => setDescEdit(e.target.value)} className="w-full rounded-xl border border-border-light bg-surface-panel px-3 py-2 font-mono !text-[16px] text-text-primary" />
+                <CompactRichEditor spaceId={spaceId} size="description" label="Description" placeholder="Describe the task…" value={task.description} autoFocus onChange={setDescEdit} />
                 <div className="mt-2 flex gap-3">
                   <Button tone="secondary" className="flex-1" onClick={() => (descDirty ? setPicker({ kind: "discard", close: false }) : setDescEdit(null))}>
                     Cancel
@@ -599,7 +588,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
               </div>
             ) : task.description.trim() ? (
               <div className="!text-[14px] !leading-[22px]" data-testid="task-description">
-                <NoteMarkdown content={task.description} handlers={{ onOpenTask: (n) => void openTaskHere(n), onOpenNote: (p) => onOpenNote(p), onOpenImage: () => {} }} />
+                <NoteMarkdown content={task.description} handlers={{ onOpenTask: (n) => void openTaskHere(n), onOpenNote: (p) => onOpenNote(p), onOpenImage: (src, alt) => setImage({ src, alt }) }} />
               </div>
             ) : (
               <p className="text-sm text-text-muted">No description.</p>
@@ -623,7 +612,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
                     </div>
                     {editingComment?.id === c.id ? (
                       <div>
-                        <textarea aria-label="Edit comment" autoFocus rows={3} value={editingComment.text} onChange={(e) => setEditingComment({ id: c.id, text: e.target.value })} className="w-full rounded-xl border border-border-light bg-surface-panel px-3 py-2 text-text-primary" />
+                        <CompactRichEditor key={c.id} spaceId={spaceId} size="edit" label="Edit comment" value={c.text} autoFocus onChange={(text) => setEditingComment({ id: c.id, text })} />
                         <div className="mt-2 flex gap-3">
                           <Button tone="secondary" className="flex-1 !h-11" onClick={() => setEditingComment(null)}>
                             Cancel
@@ -644,7 +633,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
                       </div>
                     ) : (
                       <div className="!text-[14px] !leading-[22px]">
-                        <NoteMarkdown content={c.text} handlers={{ onOpenTask: (n) => void openTaskHere(n), onOpenNote: (p) => onOpenNote(p), onOpenImage: () => {} }} />
+                        <NoteMarkdown content={c.text} handlers={{ onOpenTask: (n) => void openTaskHere(n), onOpenNote: (p) => onOpenNote(p), onOpenImage: (src, alt) => setImage({ src, alt }) }} />
                       </div>
                     )}
                   </div>
@@ -670,6 +659,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
   return (
     <>
       {mainSheet}
+      {image && <Lightbox src={image.src} alt={image.alt} onClose={() => setImage(null)} />}
       {task && picker?.kind === "status" && (
         <StatusMoveSheet
           tasks={[task]}
@@ -850,55 +840,3 @@ function DepGroup({ title, items, onOpen, onUnlink, onAdd }: { title: string; it
     </div>
   );
 }
-
-function CustomField({ field, value, onSet, onFlush, onPick }: { field: CustomFieldDef; value: CustomFieldValue | undefined; onSet: (v: CustomFieldValue | null, now: boolean) => void; onFlush: () => void; onPick: () => void }) {
-  const id = `cf-${field.id}`;
-  if (field.type === "dropdown" || field.type === "person") {
-    const color = field.type === "dropdown" && value !== undefined ? field.colors?.[String(value)] : undefined;
-    return (
-      <Field label={field.name} span={field.type === "person"}>
-        <button type="button" className={cell} aria-label={`${field.name}: ${value ?? "none"}`} aria-haspopup="dialog" onClick={onPick} style={color ? { boxShadow: `inset 3px 0 0 ${color}`, background: tint(color, 0.1) } : undefined}>
-          <span className={`min-w-0 flex-1 truncate ${value === undefined ? "text-text-muted" : ""}`}>{value === undefined ? "None" : String(value)}</span>
-          <ChevronDown size={16} className="flex-none text-text-muted" />
-        </button>
-      </Field>
-    );
-  }
-  if (field.type === "checkbox")
-    return (
-      <div className="col-span-2">
-        <button type="button" role="switch" aria-checked={value === true} aria-label={field.name} onClick={() => onSet(value === true ? null : true, true)} className="flex min-h-11 w-full items-center gap-3">
-          <span className="min-w-0 flex-1 text-left text-[16px] text-text-primary">{field.name}</span>
-          <span className={`relative h-7 w-12 flex-none rounded-full border ${value === true ? "border-accent bg-accent/30" : "border-border-light bg-surface-panel"}`}>
-            <span className={`absolute top-0.5 h-5 w-5 rounded-full transition-all ${value === true ? "left-[22px] bg-accent" : "left-0.5 bg-text-muted"}`} />
-          </span>
-        </button>
-      </div>
-    );
-  if (field.type === "number" || field.type === "text" || field.type === "date")
-    return (
-      <Field label={field.name} htmlFor={id} span={field.type === "text"}>
-        <input
-          id={id}
-          type={field.type === "date" ? "date" : "text"}
-          inputMode={field.type === "number" ? "decimal" : undefined}
-          value={value === undefined ? "" : String(value)}
-          onChange={(e) => {
-            const raw = e.target.value;
-            if (raw === "") return onSet(null, field.type === "date");
-            if (field.type === "number") return onSet(Number.isNaN(Number(raw)) ? raw : Number(raw), false);
-            onSet(raw, field.type === "date");
-          }}
-          onBlur={onFlush}
-          className={`${cell} ${field.type !== "text" ? "font-mono" : ""}`}
-        />
-      </Field>
-    );
-  // A field type this version doesn't know: shown, never edited.
-  return (
-    <Field label={field.name} span>
-      <div className={`${cell} text-text-muted`}>{value === undefined ? "—" : String(value)}</div>
-    </Field>
-  );
-}
-

@@ -5,10 +5,11 @@ import { Check, Search } from "../components/icons";
 import { Button } from "../components/ui";
 import { message } from "../lib/api";
 import { useSpace } from "../lib/space";
-import { allowedStatuses, commentRequested } from "../lib/tasksApi";
+import { allowedStatuses, commentRequested, matchesKeywords } from "../lib/tasksApi";
+import CompactRichEditor from "../notes/CompactRichEditor";
 import { STATUS_LABELS, statusColor, type TaskItem, type TaskStatus } from "../lib/types";
 
-export type Opt = { value: string; label: string; sub?: string; swatch?: string; badge?: string; disabled?: boolean };
+export type Opt = { value: string; label: string; sub?: string; swatch?: string; badge?: string; disabled?: boolean; /** More words the search also matches (a task's tags and assignees). */ keywords?: string };
 
 /**
  * A picker sheet. `single` picks on tap (and closes); `multi` is checkbox rows with an Apply button. Closing from the sheet's
@@ -56,7 +57,8 @@ export function OptionSheet({
   const [custom, setCustom] = useState<Opt[]>([]);
   const all = useMemo<Opt[]>(() => [...options, ...custom, ...selected.filter((v) => !options.some((o) => o.value === v)).map((v): Opt => ({ value: v, label: v }))].filter((o, i, a) => a.findIndex((x) => x.value === o.value) === i), [options, custom, selected]);
   const needle = q.trim().toLowerCase();
-  const list = all.filter((o) => !needle || `${o.label} ${o.sub ?? ""}`.toLowerCase().includes(needle));
+  // Every word of the search, in any order: "C7801 steel" and "steel C7801" find the same row.
+  const list = all.filter((o) => matchesKeywords(`${o.label} ${o.sub ?? ""} ${o.badge ?? ""} ${o.keywords ?? ""}`, q, true));
   const canAdd = !!allowCustom && needle !== "" && !all.some((o) => o.label.toLowerCase() === needle);
   const toggle = (v: string) => setPicked((p) => (p.includes(v) ? p.filter((x) => x !== v) : [...p, v]));
 
@@ -324,7 +326,7 @@ export function StatusMoveSheet({
   onClose: () => void;
   title?: string;
 }) {
-  const { space } = useSpace();
+  const { space, spaceId } = useSpace();
   const flow = space?.status_flow;
   const [target, setTarget] = useState<TaskStatus | null>(null);
   const [comment, setComment] = useState("");
@@ -352,17 +354,11 @@ export function StatusMoveSheet({
     const elig = eligibleFor(target);
     return (
       <Sheet label="Status change comment" onClose={onClose} header={<SheetHeader title={`Move to ${STATUS_LABELS[target]}`} kind="Comment" />}>
-        <form
-          className="border-t border-border px-4 pb-3 pt-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (comment.trim()) void run(target, comment, "comment");
-          }}
-        >
+        <div className="border-t border-border px-4 pb-3 pt-3">
           <p className="mb-2 text-sm text-text-secondary">
             This move asks for a comment{elig.length > 1 ? ` (one comment is added to each of the ${elig.length} tasks)` : ""}.
           </p>
-          <textarea data-autofocus autoFocus aria-label="Comment" rows={3} value={comment} placeholder="Why is it moving?" onChange={(e) => setComment(e.target.value)} className="w-full rounded-xl border border-border-light bg-surface-panel px-3 py-2 text-text-primary" />
+          <CompactRichEditor spaceId={spaceId} size="edit" label="Comment" placeholder="Why is it moving?" autoFocus onChange={setComment} />
           {error && (
             <p role="alert" className="mt-2 text-sm text-danger">
               {error}
@@ -375,18 +371,18 @@ export function StatusMoveSheet({
             <Button tone="secondary" className="!px-2 !text-sm" busy={busy === "skip"} disabled={!!busy && busy !== "skip"} onClick={() => void run(target, null, "skip")}>
               Skip comment
             </Button>
-            <Button type="submit" className="!px-2 !text-sm" busy={busy === "comment"} disabled={!comment.trim() || (!!busy && busy !== "comment")}>
+            <Button className="!px-2 !text-sm" busy={busy === "comment"} disabled={!comment.trim() || (!!busy && busy !== "comment")} onClick={() => void run(target, comment, "comment")}>
               Move &amp; comment
             </Button>
           </div>
-        </form>
+        </div>
       </Sheet>
     );
   }
 
   return (
     <Sheet label={title} onClose={onClose} header={<SheetHeader title={single ? single.title : `${tasks.length} tasks`} kind={title.toUpperCase()} />}>
-      <div className="border-t border-border" role="listbox" aria-label={title}>
+      <div className="border-t border-border py-1.5 pb-2" role="listbox" aria-label={title}>
         {statuses.map((s) => {
           const current = !!single && single.status === s;
           const elig = eligibleFor(s);
@@ -409,7 +405,7 @@ export function StatusMoveSheet({
                 {partial && <span className="block font-mono text-xs text-text-muted">{elig.length} of {tasks.length} can move here</span>}
               </span>
               {current && <span className="flex-none font-mono text-xs text-text-muted">current</span>}
-              {needsComment && !current && <span className="flex-none rounded-full border border-border-light px-2 font-mono text-xs text-text-muted">comment</span>}
+              {needsComment && !current && <span className="flex-none rounded-full border border-border-light px-2.5 py-0.5 font-mono text-xs text-text-muted">comment</span>}
             </button>
           );
         })}

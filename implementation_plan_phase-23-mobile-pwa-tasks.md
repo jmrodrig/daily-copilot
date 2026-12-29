@@ -136,3 +136,92 @@ Iris prior UI review: `C:\Users\designer\.gemini\antigravity\brain\1bbbf3ae-3fb8
 5. Open a task to test the auto-saving **Task Detail Sheet** (title, tags, status/priority/dates, multi-assignees, project, custom fields, dependencies with date-conflict warning, description edit with inert `Y:\…` path, comments Post/Edit/Delete).
 6. Tap the **Linked Note** pill inside a task, confirm it opens the note, then press Android Back to verify it returns straight to **Tasks** with that task sheet open.
 7. Open a note and verify **`+ Link task`** in `LinkedTasks` and **Attach → Reference task** in Draft Editor both work and stay synced with Desktop.
+
+---
+
+## 5. Jose M2 Phone-Testing Feedback (Items A–F)
+
+Branch: `phase-23-mobile-pwa-tasks` (`mobile/`-only UI work, delegated to Iris). Do **NOT** merge to `main` and do **NOT** push. Keep zero `/api/local-files/*` calls, zero Gantt UI/filters, and inert selectable `<span>` rendering for all server paths (`Y:\…`, `\\server\…`, `file:…`, `smb:…`).
+
+### A) Rich text editing for task descriptions and comments
+- Create a shared **`mobile/src/notes/CompactRichEditor.tsx`** built on the existing TipTap v3 + `@tiptap/markdown` + `mobileNoteFormatting.ts` stack (matching `MobileNoteEditor`):
+  - Extensions: `StarterKit.configure({ link: false, paragraph: false, heading: false })`, `NoteLink` (preserving server paths without opening), `AlignedParagraph`, `AlignedHeading`, `AlignedBlocks`, `ColoredTextStyle`, `Color`, `TaskList`, `TaskItem.configure({ nested: true })`, `TableKit` + `ColoredTable`/`ColoredTableCell`/`ColoredTableHeader` (for lossless round-trip of desktop tables in task descriptions), `SizedImage.configure({ inline: true, allowBase64: false })`, `InlineMath`, `BlockMath`, `Markdown`, `ReferencePill` (with the new Item F ReactNodeView), and `UploadChip` (supporting camera & gallery image uploads via `downscaleImage` + `uploadImage(spaceId, ...)`).
+  - Extract the paste-web-URL → `referencePill` + `fetchUrlMetadata` handler from `MobileNoteEditor.tsx` into a shared helper so pasting an `http(s)://` URL in descriptions or comments also auto-creates a link pill (never for server paths).
+  - Extend **`mobile/src/notes/EditorToolbar.tsx`** with an `embedded?: boolean` prop (omits `paddingBottom: var(--sab)`, fits cleanly inside a rounded editor card, makes `notePath?: string` optional defaulting to `""`).
+  - **Critical CSS & DOM pitfalls to enforce:**
+    1. In `mobile/src/index.css`, `.ProseMirror { min-height: 40vh; }` is currently global — scope `min-height: 40vh` so `CompactRichEditor` uses compact heights (e.g. `min-height: 44px` for the new-comment composer, `min-height: 96px` for edit-comment, `min-height: 140px` for description, each scrolling cleanly inside a bounded `max-height`) while keeping `font-size: 16px` inside `.ProseMirror` (prevents iOS focus zoom) and `user-select: text` inside `.chrome` sheets.
+    2. **Never wrap `CompactRichEditor` in a `<form>`** (HTML forbids nested `<form>`, and `EditorToolbar`'s `WebLinkForm` is a `<form>`). Use a plain `<div>` and explicit `onClick` handlers for Post / Save / Move & comment!
+    3. Ensure `CompactRichEditor`'s outer wrapper does NOT have `overflow-hidden` so `EditorToolbar` popovers (`bottom-full`) are never clipped; also ensure `embedded` popovers inside a scrolling sheet (`scroll-y`) position cleanly above/within the viewport without clipping.
+  - Wire `CompactRichEditor` into **`mobile/src/tasks/TaskDetailSheet.tsx`**:
+    1. **Task description editing** (`descEdit` — replacing the `<textarea>`, keeping Cancel / Save buttons and dirty-check discard confirmation).
+    2. **New comment composer** (in the `Sheet` footer — replace `<form>` + `<textarea>` with plain `<div>` + `CompactRichEditor`; keep compact 1-line look when empty & unfocused, revealing the compact formatting toolbar when focused or non-empty, with a clear `Post` button; clear editor cleanly after posting; respect `offline` read-only state).
+    3. **Edit existing comment** (`editingComment` — replacing the `<textarea>`, keeping Cancel / Save).
+    4. Also wire `onOpenImage` on `NoteMarkdown` in `TaskDetailSheet.tsx` to open `Lightbox` when tapping an image in a description or comment.
+  - Wire `CompactRichEditor` into **`mobile/src/tasks/Pickers.tsx` `StatusMoveSheet`** (status-change comment dialog — replace `<form>` + `<textarea>` with plain `<div>` + `CompactRichEditor` so status-change comments also support rich text).
+
+### B) Fix padding & alignment on the `Move ▾` drop-down
+- **`mobile/src/tasks/TaskKanbanView.tsx` (`Card`):**
+  - Root cause confirmed in `m2-11-rich-card.png`: the `Move ▾` button was `absolute right-0 top-0 h-11 w-11` (`44px` wide), causing the `~62px` pill inside to protrude ~9px past the right border of every Kanban card, and `pr-11` on the title left insufficient clearance.
+  - Fix: change the button to `absolute right-1 top-1 flex h-11 items-center justify-end px-2` (≥44px hit target, flush inside card border), give the inner pill balanced padding `flex h-7 items-center gap-1 rounded-lg border border-border-light bg-surface-panel px-2.5 font-mono text-xs text-text-secondary`, and change the card title right padding from `pr-11` to `pr-[84px]` so titles never collide with `Move ▾`.
+- **`mobile/src/tasks/Pickers.tsx` (`StatusMoveSheet`):**
+  - Add vertical breathing room (`py-1.5` / `pb-2`) to the listbox wrapper so the bottom status option isn't jammed against the bottom edge (as seen in `m2-12a-move-sheet.png`), keep `min-h-[52px] px-4 py-2.5` on rows, and give the `comment` badge balanced padding `px-2.5 py-0.5`.
+- Add a Playwright geometry assertion checking that `Move` button's bounding box `x + width <= card.x + card.width` (strictly inside the card border).
+
+### C) Richer task creation with Space fields, Assignee, Owner, collapsible filterable fields & view-filter pre-fill
+- Add `is_milestone?: boolean` to `TaskPatch` in `mobile/src/lib/types.ts` (already supported by `POST /api/tasks` in `backend/schemas.py`).
+- Add a pure exported helper **`prefillTaskFromFilters(filters: ViewFilters, opts: { space?: Space | null; me?: Person | null; lockedStatus?: TaskStatus | null })`** in `mobile/src/lib/views.ts` (or `tasksApi.ts`):
+  - `project_id`: `filters.project_id.length === 1 ? filters.project_id[0] : null`
+  - `assignees`: if `filters.assignee.filter(Boolean).length > 0` → those named assignees; else if `filters.assignee.includes("")` (Unassigned-only filter) → `[]`; else `me?.name ? [me.name] : []`
+  - `status`: if `lockedStatus` (Board column) → `lockedStatus`; else if `filters.status.length === 1 && filters.status[0] !== "archived"` → `filters.status[0]`; else first allowed status in `status_flow` (default `"todo"`)
+  - `priority`: `filters.priority.length === 1 ? filters.priority[0] : "normal"`
+  - `tags`: `filters.tag ? [filters.tag] : []`
+  - `is_milestone`: `filters.is_milestone === true`
+  - `custom_fields`: map every `[fieldId, raw]` in `filters.custom_fields` using `space?.custom_fields_schema` (`checkbox` → `raw === "true"` when true; `number` → `Number(raw)` if finite; `dropdown` / `person` / `date` / `text` → `raw`) — so e.g. Spirit Yachts' `Job type` and `Owner` filters pre-fill directly.
+  - `deadline` / `start_date`: pre-fill cleanly when constrained by `due_after`/`due_before`/`has_deadline === true` or `start_after`/`start_before`/`has_start_date === true` (if both bounds exist pick the matching date, clamping so `start_date <= deadline` is always valid).
+  - Never set or expose `is_gantt_task` or `gantt_color_by`.
+- Create a shared **`mobile/src/tasks/CreateTaskSheet.tsx`** (`<Sheet tall ...>`) used by **both** List mode (`+ Add task to this list…`) and Board mode (`+ Add card to <Column>…`):
+  - **Top always-visible fields:**
+    1. **Title** (`data-autofocus autoFocus`, required, enter-to-submit or sticky `Add task` button in footer)
+    2. **Assignees** (multi-select People button with `AvatarCluster` + names → opens searchable multi-select `OptionSheet` with `allowCustom`)
+    3. **Space fields** (all fields in `space.custom_fields_schema`, e.g., `Job type` dropdown with colour bar + `Owner` person picker via searchable `OptionSheet` + `checkbox` switch + `date`/`number`/`text` — properly supporting EVERY custom field type, never falling back to raw text input for `person` or `checkbox`)
+  - **Collapsible section: `More fields`** (collapsed by default, with a count/summary badge showing pre-filled/non-default values like `Project: C7801 · Priority: High · #survey` so the user can see at a glance what was pre-filled from the view filters, and tap to expand/edit):
+    - **Project** (searchable `OptionSheet` single-select with swatch + clear)
+    - **Status** (respecting `canCreateIn(space?.status_flow, s)` — pre-filled with the active Board column in Board mode, or active List filter status in List mode)
+    - **Priority** (`TogglePill`s: Low / Normal / High / Urgent)
+    - **Start date** & **Due date** (`<input type="date">` with start-after-due inline warning)
+    - **Tags** (same chip + autocomplete `#tag` input as `TaskDetailSheet`)
+    - **Milestone** (`SwitchRow` toggle)
+    - **Linked note** (button opening `NotePickerSheet`, with Unlink button when set)
+  - Sticky footer: `Cancel` + primary `Add task` button (disabled while title blank or busy; shows inline error and preserves all input on failure).
+  - Remove the old limited `defaults` sheet in `TasksTab.tsx` and the inline `ColumnAdder` form in `TaskKanbanView.tsx`, wiring both bottom `+ Add task to this list…` and `+ Add card to <Column>…` buttons to open `CreateTaskSheet` pre-filled from the active view's `filters` (and in Board mode, the active column's `status`). Keep the `"Added — hidden by current filters"` toast if the newly created task doesn't match the current query.
+  - Update existing Playwright tests in `mobile/tests/mobile-tasks.spec.ts` that previously targeted the old inline `list-adder-open` / `New task defaults` sheet to work with `CreateTaskSheet`, and add thorough tests for pre-filling from active view filters (including Space fields like `Owner`/`Job type`, Assignees, Project, Tag, Priority, Milestone, Status) in both List and Board modes.
+
+### D) Add Assignee(s) field to `+ Filters` (`FiltersSheet`)
+- In **`mobile/src/tasks/TaskFilterSheets.tsx` (`FiltersSheet`)**:
+  - Add an **`Assignees`** section (near the top, right after Status or first section) allowing multi-select toggling of `Unassigned` (`""`), every person in `people` (showing `"you"` hint on `is_me`), plus any custom assignee value already in `draft.assignee` not in `people`.
+  - If `people.length > 8`, include a compact inline filter input inside the Assignees section so long rosters stay easy to navigate; use the same `TogglePill` multi-select style as Priority & Status so toggling immediately updates `draft.assignee` and the live `Apply (N results)` button count.
+  - Verify `Reset` clears `draft.assignee`, and `Apply` updates `filters.assignee` in `TasksTab` (keeping the top `Assignee` chip in sync; keep `moreFilterCount` in `mobile/src/lib/views.ts` unchanged so `assignee` isn't double-counted on both the `Assignee` chip and the `+ Filters` badge).
+
+### E) Any-order multi-keyword search when adding a task reference (and pickers/search)
+- Add a shared helper **`matchesKeywords(haystack: string, query: string): boolean`** (in `mobile/src/lib/tasksApi.ts`): splits `query.trim().toLowerCase()` on whitespace `\s+` into tokens and returns `tokens.every((tok) => text.includes(tok))`.
+- Use `matchesKeywords` in:
+  1. **`TaskRefPicker`** in `mobile/src/notes/EditorToolbar.tsx` — search across `${t.title} #${t.id} ${t.id} ${t.project_code ?? ""} ${STATUS_LABELS[t.status]} ${t.tags.join(" ")} ${t.assignees.join(" ")}` so typing e.g. `"C7801 steel"` or `"steel C7801"` or `"keel plate rules"` matches in any order.
+  2. **`NotePicker`** in `mobile/src/notes/EditorToolbar.tsx` — search across `${n.title} ${n.path} ${(n.tags ?? []).join(" ")}` in any order.
+  3. **`OptionSheet`** in `mobile/src/tasks/Pickers.tsx` — add optional `keywords?: string` on `Opt` and filter with `matchesKeywords(`${o.label} ${o.sub ?? ""} ${o.badge ?? ""} ${o.keywords ?? ""}`, q)`; pass `tags` & `assignees` in `keywords` from `TaskPickerSheet` (`mobile/src/tasks/TaskPicker.tsx`).
+  4. **`matchesSearch`** in `mobile/src/lib/tasksApi.ts` — match every whitespace-separated token (stripping leading `#` per token) in any order.
+
+### F) Desktop-style task reference pills (icon + live status badge)
+- Create **`mobile/src/notes/RefPill.tsx`**:
+  - **`PillIcon({ kind, size = 13 })`**: Desktop's crisp SVGs — checkbox-with-check for `task`, document page for `note`, globe for `url`.
+  - **`useTaskPillInfo(taskId: number | null)`**: shared module-level cache + in-flight dedupe map fetching `GET /api/tasks/${taskId}` (using plain `fetch(apiUrl(...))` directly OR catching errors silently without triggering `reportFetch(false)` on 404/mocked M1 tests so unmocked M1 tests never trip offline state), subscribed to `TASK_CHANGED` window events so status/title updates live.
+  - **`TaskPillContent`**: renders `<PillIcon kind="task" />` (tinted with `statusColor` when loaded, else accent `#f2b544`), optional compact coloured status tag `[STATUS]` (using `STATUS_LABELS[status].toUpperCase()` in `font-mono text-[11px] font-semibold` with `statusColor(space?.status_colors, status)` when loaded — skip assignee tag on mobile so pills never crowd on 390px screens), and `<span className="reference-pill-label">{label}</span>`.
+  - Also render `<PillIcon kind="note" />` (in `#6cb6ea`) on note pills and `<PillIcon kind="url" />` (in `#97a5ae`) on web URL pills for complete Desktop visual distinction.
+- Wire into BOTH:
+  1. **`mobile/src/notes/NoteMarkdown.tsx`**: render task, note, and url pills with `PillIcon` (and live status tag for `task` pills), preserving `InertPath` for all server paths.
+  2. **`mobile/src/notes/mobileNoteFormatting.ts`** (`ReferencePill` extension): add `addNodeView() { return ReactNodeViewRenderer(MobilePillNodeView, { as: "span" }); }` so task, note, and url pills in TipTap editors (Notes draft editor, Task description editor, Task comment editors) show the exact same icons + live status tag while preserving Jose's M1 fixed `12px` border-radius wrapping padding and `inert-path` rendering for server paths.
+- Update `mobile/src/index.css` `.reference-pill` rules as needed so the icon (`flex-none`), compact `[STATUS]` tag (`flex-none`), and wrapping label align cleanly in both single-line viewer pills and multi-line wrapped editor pills without overflowing borders.
+
+### Verification (Iris)
+- Add/update Playwright tests in `mobile/tests/` covering A–F (including `Move` bounding box inside card border, `CreateTaskSheet` pre-fill + space fields + collapsible `More fields`, `Assignees` inside `FiltersSheet`, any-order keyword search in `TaskRefPicker` & `TaskPickerSheet`, Desktop-style `ref:task` pills with icon + `[STATUS]` in viewer and draft editor, and `CompactRichEditor` in description, new comment, edit comment, and status-change comment).
+- Capture updated screenshots in `mobile/screenshots/` and visually inspect them.
+- Verify `npm run typecheck`, `npm run build`, and `npx playwright test` in `mobile/`.

@@ -15,6 +15,8 @@ export class TaskState {
   /** Fail the next N PATCH /api/tasks/{id} calls. */
   failPatch = 0;
   failComment = false;
+  /** Fail the next N task creations. */
+  failCreate = 0;
   /** Fail the next N bulk updates. */
   failBulk = 0;
   /** A task id that may not become a predecessor (the server would see a loop). */
@@ -171,6 +173,10 @@ export async function handleTaskApi(state: TaskState, route: Route, p: string, m
     return void (await json(route, list)), true;
   }
   if (p === "/api/tasks" && method === "POST") {
+    if (state.failCreate > 0) {
+      state.failCreate--;
+      return void (await json(route, { detail: "create boom" }, 500)), true;
+    }
     const task: MockTask = {
       id: state.nextId++,
       space_id: body.space_id,
@@ -185,7 +191,7 @@ export async function handleTaskApi(state: TaskState, route: Route, p: string, m
       project_id: null,
       project_code: null,
       project_color: null,
-      is_milestone: false,
+      is_milestone: body.is_milestone ?? false,
       is_gantt_task: false,
       completion_percent: 0,
       tags: body.tags ?? [],

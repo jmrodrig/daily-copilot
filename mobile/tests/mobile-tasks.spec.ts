@@ -276,32 +276,33 @@ test.describe("tasks list", () => {
     expect(restores).toEqual(expect.arrayContaining([{ ids: [13], status: "todo" }, { ids: [17], status: "in_review" }]));
   });
 
-  test("the inline adder adds tasks in a row, keeps focus, shows its defaults and warns when a filter hides the new task", async ({ page }) => {
+  test("the list adder opens the New task sheet pre-filled from the view; adding closes it and warns when a filter hides the new task", async ({ page }) => {
     const { mock } = await bootTasks(page);
     const adder = page.getByTestId("list-adder");
     await expect(adder).toHaveText(/Add task to this list…/);
     expect((await adder.boundingBox())!.height).toBeGreaterThanOrEqual(52);
     await adder.click();
-    const input = page.getByLabel("New task title");
-    await expect(page.getByRole("button", { name: /New task defaults: C7801, Jose Rodrigues, TO DO/ })).toBeVisible();
-    await input.fill("Order bilge alarms");
+    const sheet = dialog(page, "New task");
+    await expect(sheet.getByLabel("Title")).toBeFocused();
+    // The Open C7801 view pins the project; with no assignee filter the task is yours.
+    await expect(sheet.getByRole("button", { name: /^Assignees: Jose Rodrigues/ })).toBeVisible();
+    await expect(sheet.getByTestId("more-summary")).toHaveText("Project: C7801");
+    await shot(page, "m2f-c1-create-list");
+    await sheet.getByLabel("Title").fill("Order bilge alarms");
     await page.keyboard.press("Enter");
+    await expect(sheet).toHaveCount(0);
     await expect(row(page, "Order bilge alarms")).toBeVisible();
-    await expect(input).toBeFocused();
-    await expect(input).toHaveValue("");
+    await expect(page.getByTestId("toast")).toContainText("Task added");
     const post = calls(mock, "POST", /^\/api\/tasks$/).at(-1)!.body as Record<string, unknown>;
-    expect(post).toMatchObject({ space_id: 1, title: "Order bilge alarms", status: "todo", project_id: 1, assignees: ["Jose Rodrigues"] });
-    await input.fill("Second quick task");
-    await page.getByRole("button", { name: "Add", exact: true }).click();
-    await expect(row(page, "Second quick task")).toBeVisible();
-    await shot(page, "m2-07-adder-open");
+    expect(post).toMatchObject({ space_id: 1, title: "Order bilge alarms", status: "todo", project_id: 1, assignees: ["Jose Rodrigues"], priority: "normal", is_milestone: false });
 
-    // Change the defaults: no project. The list is the C7801 view, so the new task is hidden by it.
-    await page.getByRole("button", { name: /New task defaults/ }).click();
-    await dialog(page, "New task defaults").getByLabel("Project").selectOption("");
-    await page.goBack();
-    await input.fill("Floating idea");
-    await page.getByRole("button", { name: "Add", exact: true }).click();
+    // Take the project off: the list is the C7801 view, so the new task is hidden by it.
+    await adder.click();
+    await sheet.getByLabel("Title").fill("Floating idea");
+    await sheet.getByRole("button", { name: /More fields/ }).click();
+    await sheet.getByRole("button", { name: /^Project:/ }).click();
+    await dialog(page, "Project").getByRole("option", { name: /No project/ }).click();
+    await sheet.getByRole("button", { name: "Add task" }).click();
     await expect(page.getByTestId("toast")).toContainText("Added — hidden by current filters");
     await expect(row(page, "Floating idea")).toHaveCount(0);
     await shot(page, "m2-07b-hidden-by-filters");
@@ -342,13 +343,26 @@ test.describe("tasks list", () => {
     await page.getByRole("button", { name: "Retry" }).click();
     await expect(page.getByRole("alert")).toHaveCount(0);
 
-    // Add fails: the title stays.
-    mock.failTasks = true;
+    // Add fails: the sheet stays with the title and says why; the retry then works.
     await page.getByTestId("list-adder").click();
-    await page.getByLabel("New task title").fill("Will not save");
-    await page.getByRole("button", { name: "Add", exact: true }).click();
-    // The create worked; the re-read failed, which is reported, and the typed title is not lost.
-    await expect(page.getByRole("alert").first()).toBeVisible();
+    const sheet = dialog(page, "New task");
+    await sheet.getByLabel("Title").fill("Will not save");
+    mock.state.failCreate = 1;
+    await sheet.getByRole("button", { name: "Add task" }).click();
+    await expect(sheet.getByRole("alert")).toContainText("create boom");
+    await expect(sheet.getByLabel("Title")).toHaveValue("Will not save");
+    await sheet.getByRole("button", { name: "Add task" }).click();
+    await expect(sheet).toHaveCount(0);
+    expect(calls(mock, "POST", /^\/api\/tasks$/)).toHaveLength(2);
+
+    // The create worked but the re-read failed: reported once, never as a failed add (a retry would add it twice).
+    await page.getByTestId("list-adder").click();
+    await sheet.getByLabel("Title").fill("Saved but not shown");
+    mock.failTasks = true;
+    await sheet.getByRole("button", { name: "Add task" }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(page.getByTestId("toast")).toContainText("couldn't refresh the list");
+    expect(mock.state.tasks.some((t) => t.title === "Saved but not shown")).toBe(true);
     expect(errors).toEqual([]);
   });
 
@@ -463,8 +477,10 @@ test.describe("tasks board", () => {
     await tab("In review").click();
     await expect(tab("In review")).toHaveAttribute("aria-selected", "true");
     await expect(page.getByTestId("column-in_review").getByTestId("kanban-card")).toContainText("Update GA drawing");
-    // Swipe back: the tab follows the pager.
-    await page.getByTestId("board-pager").evaluate((el) => el.scrollTo({ left: 0, behavior: "auto" }));
+    // Swipe back: the tab follows the pager. (Let the tap's smooth scroll arrive first, or it can start after the swipe and undo it.)
+    const pager = page.getByTestId("board-pager");
+    await expect.poll(() => pager.evaluate((el) => Math.round(el.scrollLeft / el.clientWidth))).toBe(3);
+    await pager.evaluate((el) => el.scrollTo({ left: 0, behavior: "auto" }));
     await expect(tab("To do")).toHaveAttribute("aria-selected", "true");
     // Only the active column and its neighbours are mounted.
     await expect(page.getByTestId("column-done").getByTestId("kanban-card")).toHaveCount(0);
@@ -589,17 +605,24 @@ test.describe("tasks board", () => {
     expect((posted.at(-1)!.body as { author: string }).author).toBe("Jose Rodrigues");
   });
 
-  test("the column adder adds a card to the active column with the project default and inline fields", async ({ page }) => {
+  test("the column adder opens the New task sheet on that column's status, with the space's fields on show", async ({ page }) => {
     const { mock } = await bootTasks(page, new Mock(), { mode: "board" });
     const adder = page.getByRole("button", { name: /Add card to To do…/ });
     await expect(adder).toBeVisible();
     await adder.click();
-    await expect(page.getByText(/C7801 · To do/)).toBeVisible();
-    await page.getByLabel("New card in To do").fill("Quote the paint");
-    await page.getByRole("button", { name: "More" }).click();
-    await page.getByRole("combobox", { name: "Class" }).selectOption("Cat C");
+    const sheet = dialog(page, "New task");
+    await expect(sheet.getByText("New card · To do")).toBeVisible();
+    await expect(sheet.getByTestId("more-summary")).toHaveText("Project: C7801");
+    await sheet.getByLabel("Title").fill("Quote the paint");
+    // Every one of the space's fields, whatever its type, is there without opening anything.
+    for (const name of [/^Class:/, /^Reviewer:/]) await expect(sheet.getByRole("button", { name })).toBeVisible();
+    await expect(sheet.getByRole("switch", { name: "Approved" })).toBeVisible();
+    await expect(sheet.getByLabel("Hours")).toBeVisible();
+    await sheet.getByRole("button", { name: /^Class:/ }).click();
+    await dialog(page, "Class").getByRole("option", { name: /Cat C/ }).click();
     await shotBoard(page, "m2-13-column-adder");
-    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await sheet.getByRole("button", { name: "Add task" }).click();
+    await expect(sheet).toHaveCount(0);
     await expect(page.getByTestId("column-todo")).toContainText("Quote the paint");
     const post = calls(mock, "POST", /^\/api\/tasks$/).at(-1)!.body as Record<string, unknown>;
     expect(post).toMatchObject({ title: "Quote the paint", status: "todo", project_id: 1, custom_fields: { class: "Cat C" } });

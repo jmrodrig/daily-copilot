@@ -5,8 +5,8 @@ import { Check } from "../components/icons";
 import { Button } from "../components/ui";
 import { usePeople } from "../lib/people";
 import { useSpace } from "../lib/space";
-import { fetchTags, fetchTasks, PRIORITIES, SORT_LABELS, STATUSES, type SortKey, type SortSpec } from "../lib/tasksApi";
-import { PRIORITY_LABELS, STATUS_LABELS, statusColor, type CustomFieldDef, type TaskPriority, type TaskStatus } from "../lib/types";
+import { fetchTags, fetchTasks, matchesKeywords, PRIORITIES, SORT_LABELS, STATUSES, type SortKey, type SortSpec } from "../lib/tasksApi";
+import { PRIORITY_LABELS, STATUS_LABELS, statusColor, type CustomFieldDef, type Person, type TaskPriority, type TaskStatus } from "../lib/types";
 import { NO_FILTERS, taskQuery, type ViewFilters } from "../lib/views";
 import { FieldLabel, SwitchRow, TogglePill, TriState } from "./bits";
 import { OptionSheet } from "./Pickers";
@@ -186,6 +186,9 @@ export function FiltersSheet({
           ))}
         </div>
       </Section>
+      <Section title="Assignees">
+        <AssigneePills selected={draft.assignee} people={people} onChange={(v) => set("assignee", v)} />
+      </Section>
       <Section title="Tag">
         <label htmlFor="f-tag" className="sr-only">
           Tag
@@ -237,6 +240,40 @@ export function FiltersSheet({
         <SwitchRow label="Show archived" checked={showArchived} onChange={setShowArchived} />
       </Section>
     </Sheet>
+  );
+}
+
+/** Unassigned, everyone in the People directory (with a filter box when the roster is long), and any other name already in the filter. */
+function AssigneePills({ selected, people, onChange }: { selected: string[]; people: Person[]; onChange: (v: string[]) => void }) {
+  const [q, setQ] = useState("");
+  const names = people.map((p) => p.name);
+  const extra = selected.filter((n) => n !== UNASSIGNED && !names.includes(n));
+  const all = [
+    ...people.map((p) => ({ value: p.name, label: p.name, hint: p.is_me ? "you" : null })),
+    ...extra.map((n) => ({ value: n, label: n, hint: null })),
+  ];
+  const shown = all.filter((o) => matchesKeywords(o.label, q));
+  const toggle = (v: string) => onChange(selected.includes(v) ? selected.filter((x) => x !== v) : [...selected, v]);
+  return (
+    <div>
+      {people.length > 8 && (
+        <input type="search" aria-label="Filter people" placeholder="Filter people…" value={q} onChange={(e) => setQ(e.target.value)} className={`${inputCls} mb-2`} />
+      )}
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Assignees">
+        {!q.trim() && (
+          <TogglePill on={selected.includes(UNASSIGNED)} onClick={() => toggle(UNASSIGNED)}>
+            Unassigned
+          </TogglePill>
+        )}
+        {shown.map((o) => (
+          <TogglePill key={o.value} on={selected.includes(o.value)} onClick={() => toggle(o.value)}>
+            {o.label}
+            {o.hint && <span className="font-mono text-xs opacity-70">{o.hint}</span>}
+          </TogglePill>
+        ))}
+        {q.trim() && !shown.length && <p className="text-sm text-text-muted">No one matches.</p>}
+      </div>
+    </div>
   );
 }
 

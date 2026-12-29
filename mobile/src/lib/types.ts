@@ -52,7 +52,7 @@ export type TaskItem = {
 };
 
 /** Body of `PATCH /api/tasks/{id}` and of a bulk update's `updates`. */
-export type TaskPatch = Partial<Pick<TaskItem, "title" | "description" | "status" | "priority" | "assignee" | "assignees" | "project_id" | "start_date" | "deadline" | "tags" | "note_path">> & {
+export type TaskPatch = Partial<Pick<TaskItem, "title" | "description" | "status" | "priority" | "assignee" | "assignees" | "project_id" | "start_date" | "deadline" | "tags" | "note_path" | "is_milestone">> & {
   custom_fields?: Record<string, CustomFieldValue | null>;
 };
 export type TaskCreate = TaskPatch & { space_id: number; title: string };

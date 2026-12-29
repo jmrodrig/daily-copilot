@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 
+import { ChevronDown } from "../components/icons";
 import { ProjectDot, projectColor, tint } from "../components/ui";
 import { isOverdue } from "../lib/tasksApi";
 import { initials } from "../lib/people";
 import { useSpace } from "../lib/space";
-import { STATUS_LABELS, statusColor, type Person, type TaskItem, type TaskStatus } from "../lib/types";
+import { STATUS_LABELS, statusColor, type CustomFieldDef, type CustomFieldValue, type Person, type TaskItem, type TaskStatus } from "../lib/types";
 
 /** `due 2026-12-01`-style date, mono, amber and prefixed "overdue" when late (never colour alone). */
 export function DueDate({ task }: { task: Pick<TaskItem, "deadline" | "status"> }) {
@@ -144,3 +145,69 @@ export const FieldLabel = ({ children, htmlFor }: { children: ReactNode; htmlFor
     {children}
   </label>
 );
+
+// ---- Field cells shared by the task sheet and the new-task sheet ----------------------------------------------------------------
+export const cell = "flex h-14 w-full min-w-0 items-center gap-2 rounded-xl border border-border-light bg-surface-panel px-3 text-left text-[16px] text-text-primary disabled:opacity-60";
+
+export function Field({ label, span = false, children, htmlFor }: { label: string; span?: boolean; children: ReactNode; htmlFor?: string }) {
+  return (
+    <div className={`min-w-0 ${span ? "col-span-2" : "max-[360px]:col-span-2"}`}>
+      <FieldLabel htmlFor={htmlFor}>{label}</FieldLabel>
+      {children}
+    </div>
+  );
+}
+
+
+/** One of the space's custom fields as an editable cell: a picker button, a switch, or an input. */
+export function CustomField({ field, value, onSet, onFlush, onPick }: { field: CustomFieldDef; value: CustomFieldValue | undefined; onSet: (v: CustomFieldValue | null, now: boolean) => void; onFlush?: () => void; onPick: () => void }) {
+  const id = `cf-${field.id}`;
+  if (field.type === "dropdown" || field.type === "person") {
+    const color = field.type === "dropdown" && value !== undefined ? field.colors?.[String(value)] : undefined;
+    return (
+      <Field label={field.name} span={field.type === "person"}>
+        <button type="button" className={cell} aria-label={`${field.name}: ${value ?? "none"}`} aria-haspopup="dialog" onClick={onPick} style={color ? { boxShadow: `inset 3px 0 0 ${color}`, background: tint(color, 0.1) } : undefined}>
+          <span className={`min-w-0 flex-1 truncate ${value === undefined ? "text-text-muted" : ""}`}>{value === undefined ? "None" : String(value)}</span>
+          <ChevronDown size={16} className="flex-none text-text-muted" />
+        </button>
+      </Field>
+    );
+  }
+  if (field.type === "checkbox")
+    return (
+      <div className="col-span-2">
+        <button type="button" role="switch" aria-checked={value === true} aria-label={field.name} onClick={() => onSet(value === true ? null : true, true)} className="flex min-h-11 w-full items-center gap-3">
+          <span className="min-w-0 flex-1 text-left text-[16px] text-text-primary">{field.name}</span>
+          <span className={`relative h-7 w-12 flex-none rounded-full border ${value === true ? "border-accent bg-accent/30" : "border-border-light bg-surface-panel"}`}>
+            <span className={`absolute top-0.5 h-5 w-5 rounded-full transition-all ${value === true ? "left-[22px] bg-accent" : "left-0.5 bg-text-muted"}`} />
+          </span>
+        </button>
+      </div>
+    );
+  if (field.type === "number" || field.type === "text" || field.type === "date")
+    return (
+      <Field label={field.name} htmlFor={id} span={field.type === "text"}>
+        <input
+          id={id}
+          type={field.type === "date" ? "date" : "text"}
+          inputMode={field.type === "number" ? "decimal" : undefined}
+          value={value === undefined ? "" : String(value)}
+          onChange={(e) => {
+            const raw = e.target.value;
+            if (raw === "") return onSet(null, field.type === "date");
+            if (field.type === "number") return onSet(Number.isNaN(Number(raw)) ? raw : Number(raw), false);
+            onSet(raw, field.type === "date");
+          }}
+          onBlur={onFlush}
+          className={`${cell} ${field.type !== "text" ? "font-mono" : ""}`}
+        />
+      </Field>
+    );
+  // A field type this version doesn't know: shown, never edited.
+  return (
+    <Field label={field.name} span>
+      <div className={`${cell} text-text-muted`}>{value === undefined ? "—" : String(value)}</div>
+    </Field>
+  );
+}
+

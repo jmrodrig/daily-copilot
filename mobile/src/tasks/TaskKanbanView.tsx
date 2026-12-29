@@ -1,11 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ChevronDown, Doc, Plus } from "../components/icons";
-import { Button } from "../components/ui";
-import { message } from "../lib/api";
 import { useSpace } from "../lib/space";
-import { BOARD_COLUMNS, compareKanbanTasks } from "../lib/tasksApi";
-import { STATUS_LABELS, type CustomFieldDef, type Person, type StatusFlow, type TaskItem, type TaskStatus } from "../lib/types";
+import { BOARD_COLUMNS, canCreateIn, compareKanbanTasks } from "../lib/tasksApi";
+import type { CustomFieldDef, Person, TaskItem, TaskStatus } from "../lib/types";
 import { AvatarCluster, DueDate, MiniPill, ProjectTag } from "./bits";
 import { fieldPills } from "./TaskListView";
 
@@ -26,12 +24,6 @@ export function boardColumns(tasks: TaskItem[]): Column[] {
   return cols;
 }
 
-/** A status may start a card unless the space's status flow never mentions it. */
-export function canCreateIn(flow: StatusFlow | null | undefined, status: TaskStatus): boolean {
-  if (!flow || !Object.keys(flow).length) return true;
-  return status in flow || Object.values(flow).some((targets) => targets && status in targets);
-}
-
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
 function Card({ task, people, schema, onOpen, onMove }: { task: TaskItem; people: Person[]; schema: CustomFieldDef[] | undefined; onOpen: () => void; onMove: () => void }) {
@@ -40,7 +32,7 @@ function Card({ task, people, schema, onOpen, onMove }: { task: TaskItem; people
   return (
     <article className="relative rounded-xl border border-border bg-surface-raised" data-testid="kanban-card" data-task-id={task.id}>
       <button type="button" onClick={onOpen} className="chrome flex w-full flex-col gap-1.5 rounded-xl px-3 py-2.5 text-left active:bg-surface-active" aria-label={`Open ${task.title}`}>
-        <span className="line-clamp-3 pr-11 text-[15px] font-semibold leading-5 text-text-primary">{task.title}</span>
+        <span className="line-clamp-3 pr-[84px] text-[15px] font-semibold leading-5 text-text-primary">{task.title}</span>
         {(task.project_code || task.is_milestone || task.status === "blocked") && (
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <ProjectTag task={task} />
@@ -83,8 +75,8 @@ function Card({ task, people, schema, onOpen, onMove }: { task: TaskItem; people
           </span>
         )}
       </button>
-      <button type="button" aria-label={`Move ${task.title}`} onClick={onMove} className="absolute right-0 top-0 flex h-11 w-11 items-center justify-center">
-        <span className="flex h-7 items-center gap-0.5 rounded-lg border border-border-light bg-surface-panel pl-2 pr-1 font-mono text-xs text-text-secondary">
+      <button type="button" aria-label={`Move ${task.title}`} onClick={onMove} className="absolute right-1 top-1 flex h-11 items-center justify-end px-2">
+        <span className="flex h-7 items-center gap-1 rounded-lg border border-border-light bg-surface-panel px-2.5 font-mono text-xs text-text-secondary">
           Move
           <ChevronDown size={14} />
         </span>
@@ -93,23 +85,10 @@ function Card({ task, people, schema, onOpen, onMove }: { task: TaskItem; people
   );
 }
 
-/** The adder pinned under the active column: `+ Add card to <Column>…`, then a title field, the inline custom fields and Add. */
-function ColumnAdder({ column, defaultProject, onAdd }: { column: Column; defaultProject: string | null; onAdd: (status: TaskStatus, title: string, custom: Record<string, string | number | boolean>) => Promise<void> }) {
+/** The adder pinned under the active column: `+ Add card to <Column>…` opens the new-task sheet on that status. */
+function ColumnAdder({ column, onAdd }: { column: Column; onAdd: (status: TaskStatus) => void }) {
   const { space } = useSpace();
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [more, setMore] = useState(false);
-  const [custom, setCustom] = useState<Record<string, string | number | boolean>>({});
-  const input = useRef<HTMLInputElement>(null);
-  const inline = (space?.custom_fields_schema ?? []).filter((f) => f.show_inline);
   const status = column.id === "other" ? null : (column.id as TaskStatus);
-
-  useEffect(() => {
-    setOpen(false);
-    setMore(false);
-  }, [column.id]);
 
   if (!status || !canCreateIn(space?.status_flow, status)) {
     return (
@@ -118,88 +97,11 @@ function ColumnAdder({ column, defaultProject, onAdd }: { column: Column; defaul
       </div>
     );
   }
-  if (!open)
-    return (
-      <button type="button" onClick={() => setOpen(true)} className="flex h-[52px] w-full flex-none items-center gap-2 border-t border-border bg-surface-panel px-4 text-left text-[15px] text-text-secondary">
-        <Plus size={18} className="text-accent" />
-        <span className="truncate">Add card to {column.label}…</span>
-      </button>
-    );
-  const submit = async () => {
-    if (!title.trim() || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await onAdd(status, title.trim(), custom);
-      setTitle("");
-      setCustom({});
-      input.current?.focus();
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setBusy(false);
-    }
-  };
   return (
-    <form
-      className="flex-none border-t border-border bg-surface-panel px-3 pb-2 pt-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void submit();
-      }}
-    >
-      <div className="flex items-center gap-2">
-        <input ref={input} autoFocus aria-label={`New card in ${column.label}`} value={title} placeholder="Card title" enterKeyHint="done" onChange={(e) => setTitle(e.target.value)} className="h-12 min-w-0 flex-1 rounded-xl border border-border-light bg-background px-3 text-text-primary" />
-        <Button type="submit" busy={busy} disabled={!title.trim()} className="!h-12 flex-none !px-5">
-          Add
-        </Button>
-      </div>
-      {error && (
-        <p role="alert" className="mt-1 text-sm text-danger">
-          {error}
-        </p>
-      )}
-      <div className="mt-1 flex min-h-11 items-center gap-2 font-mono text-xs text-text-muted">
-        <span className="min-w-0 flex-1 truncate">
-          {defaultProject ?? "No project"} · {STATUS_LABELS[status]}
-        </span>
-        {inline.length > 0 && (
-          <button type="button" aria-expanded={more} onClick={() => setMore((m) => !m)} className="h-11 flex-none px-2 text-accent">
-            {more ? "Less" : "More"}
-          </button>
-        )}
-        <button type="button" onClick={() => setOpen(false)} className="h-11 flex-none px-2 text-text-secondary">
-          Done
-        </button>
-      </div>
-      {more && (
-        <div className="grid grid-cols-2 gap-2 pb-1">
-          {inline.map((f) => (
-            <label key={f.id} className="min-w-0 text-xs text-text-muted">
-              {f.name}
-              {f.type === "dropdown" ? (
-                <select value={String(custom[f.id] ?? "")} onChange={(e) => setCustom((c) => ({ ...c, [f.id]: e.target.value }))} className="mt-1 h-11 w-full rounded-lg border border-border-light bg-background px-2 text-[16px] text-text-primary">
-                  <option value="">—</option>
-                  {(f.options ?? []).map((o) => (
-                    <option key={o} value={o}>
-                      {o}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  type={f.type === "date" ? "date" : "text"}
-                  inputMode={f.type === "number" ? "decimal" : undefined}
-                  value={String(custom[f.id] ?? "")}
-                  onChange={(e) => setCustom((c) => ({ ...c, [f.id]: f.type === "number" && e.target.value !== "" && !isNaN(Number(e.target.value)) ? Number(e.target.value) : e.target.value }))}
-                  className="mt-1 h-11 w-full rounded-lg border border-border-light bg-background px-2 text-text-primary"
-                />
-              )}
-            </label>
-          ))}
-        </div>
-      )}
-    </form>
+    <button type="button" onClick={() => onAdd(status)} className="flex h-[52px] w-full flex-none items-center gap-2 border-t border-border bg-surface-panel px-4 text-left text-[15px] text-text-secondary" data-testid="column-adder">
+      <Plus size={18} className="text-accent" />
+      <span className="truncate">Add card to {column.label}…</span>
+    </button>
   );
 }
 
@@ -211,7 +113,6 @@ export default function TaskKanbanView({
   onOpen,
   onMove,
   onAdd,
-  defaultProject,
   scrollTo,
 }: {
   tasks: TaskItem[];
@@ -220,8 +121,8 @@ export default function TaskKanbanView({
   onColumnChange?: (id: ColumnId) => void;
   onOpen: (id: number) => void;
   onMove: (task: TaskItem) => void;
-  onAdd: (status: TaskStatus, title: string, custom: Record<string, string | number | boolean>) => Promise<void>;
-  defaultProject: string | null;
+  /** The `+ Add card to <Column>…` button: open the new-task sheet on that column's status. */
+  onAdd: (status: TaskStatus) => void;
   /** Ask the board to show a column (the toast's View). */
   scrollTo: { id: ColumnId; n: number } | null;
 }) {
@@ -338,7 +239,7 @@ export default function TaskKanbanView({
           </section>
         ))}
       </div>
-      {active && <ColumnAdder column={active} defaultProject={defaultProject} onAdd={onAdd} />}
+      {active && <ColumnAdder column={active} onAdd={onAdd} />}
     </div>
   );
 }

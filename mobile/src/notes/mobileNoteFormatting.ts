@@ -17,12 +17,14 @@ import { Table, TableCell, TableHeader } from "@tiptap/extension-table";
 import { TextStyle } from "@tiptap/extension-text-style";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { ReactNodeViewRenderer } from "@tiptap/react";
 import katex from "katex";
 import type { Element, Root } from "hast";
 import { defaultSchema, type Options as SanitizeSchema } from "rehype-sanitize";
 
 import { blockSummary, DESKTOP_BLOCKS, type DesktopBlockKind } from "../lib/desktopBlocks";
 import { isServerPath } from "../lib/localPaths";
+import { MobilePillNodeView } from "./RefPill";
 import { decodeHref, PILL, pillMarkdown, REF_KINDS, refKind, unescapeLabel, type RefKind, type RefPillAttrs } from "../lib/refs";
 
 /*
@@ -581,6 +583,10 @@ export const ReferencePill = Node.create({
     ];
   },
   renderText: ({ node }) => (node.attrs as RefPillAttrs).label,
+  // The same icon and live status tag as the viewer's pills.
+  addNodeView() {
+    return ReactNodeViewRenderer(MobilePillNodeView, { as: "span" });
+  },
 
   markdownTokenName: "referencePill",
   markdownTokenizer: {
