@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { ArrowDown, Camera, ChevronDown, Clock, Close, Image as ImageIcon, Paperclip, Pdf, Plus, Send, Stop, Warning, Wrench, AshlarMark, Check } from "../components/icons";
+import { ArrowDown, Camera, ChevronDown, Clock, Close, Image as ImageIcon, Paperclip, Pdf, Plus, Send, Stop, Warning, Wrench, AshlarMark, Check, ExternalLink } from "../components/icons";
 import { Spinner, useToast } from "../components/ui";
 import { ApiError, message } from "../lib/api";
 import {
   applyProposedEdit,
   bareModel,
+  contextOfThread,
   describeToolCall,
   fetchChatHistory,
   fetchModels,
@@ -101,6 +102,8 @@ export default function CopilotTab({
   const lastSaved = useRef("");
   const saveTimer = useRef<ReturnType<typeof setTimeout>>();
   const [pendingLinked, setPendingLinked] = useState<string[]>([]);
+  // Set once the user (or a command from elsewhere) has chosen the context, so the first load never overrides it.
+  const contextTouchedRef = useRef(false);
 
   const snapshot = (h: History) => JSON.stringify({ t: h.threads, a: h.activeId });
 
@@ -161,6 +164,7 @@ export default function CopilotTab({
       if (first) lastSaved.current = JSON.stringify({ t: remote, a: data.active_id ?? null });
       historyRef.current = next;
       setHistory(next);
+      if (first && activeId && !contextTouchedRef.current) setContextNote(contextOfThread(threads.find((t) => t.id === activeId)));
       loadedRef.current = true;
       setLoaded(true);
       setLoadError(null);
@@ -357,7 +361,7 @@ export default function CopilotTab({
 
   const contextHint = contextNote ? `the note ${contextNote}` : null;
 
-  const updateThread = (id: string, update: (e: ChatEntry[]) => ChatEntry[], immediate = true) => {
+  const updateThread = (id: string, update: (e: ChatEntry[]) => ChatEntry[], immediate = true, patch: Partial<ChatThread> = {}) => {
     mutate((h) => {
       const thread = h.threads.find((t) => t.id === id);
       if (!thread) return h;
@@ -365,14 +369,22 @@ export default function CopilotTab({
       if (next.length === 0) return { threads: h.threads.filter((t) => t.id !== id), activeId: h.activeId === id ? null : h.activeId };
       // A title the user renamed stays; an automatic one follows the first question.
       const auto = thread.title === threadTitle(thread.entries);
-      const changed = { ...thread, title: auto ? threadTitle(next) : thread.title, updatedAt: Date.now(), entries: next };
+      const changed = { ...thread, title: auto ? threadTitle(next) : thread.title, updatedAt: Date.now(), entries: next, ...patch };
       return { ...h, threads: sortThreads(h.threads.map((t) => (t.id === id ? changed : t))) };
     }, immediate);
   };
 
   const startThread = (first: ChatEntry[], linkedNotes: string[]): string => {
     const now = Date.now();
-    const thread: ChatThread = { id: newThreadId(), title: threadTitle(first), createdAt: now, updatedAt: now, entries: first, ...(linkedNotes.length > 0 && { linkedNotes }) };
+    const thread: ChatThread = {
+      id: newThreadId(),
+      title: threadTitle(first),
+      createdAt: now,
+      updatedAt: now,
+      entries: first,
+      ...(linkedNotes.length > 0 && { linkedNotes }),
+      ...(contextNote ? { contextNote: normalizeLinkedPath(contextNote) } : {}),
+    };
     mutate((h) => ({ threads: sortThreads([thread, ...h.threads]), activeId: thread.id }), true);
     setPendingLinked([]);
     return thread.id;
@@ -391,7 +403,7 @@ export default function CopilotTab({
     const before = current?.entries ?? [];
     const next = [...before, question];
     const threadId = current ? current.id : startThread(next, pendingLinked);
-    if (current) updateThread(threadId, () => next);
+    if (current) updateThread(threadId, () => next, true, { contextNote: contextNote ? normalizeLinkedPath(contextNote) : null });
 
     const restore = { text: rawText, pending: pendingRef.current };
     setInput("");
@@ -500,7 +512,19 @@ export default function CopilotTab({
   };
 
   // ---- Conversations: new, open, rename, link, delete -----------------------------------------------------------------
+  /** The user's own change of context (picker, suggestion, clear): kept on the open conversation so a reload restores it. */
+  const changeContext = (path: string | null) => {
+    contextTouchedRef.current = true;
+    setContextNote(path);
+    const id = historyRef.current.activeId;
+    if (id && historyRef.current.threads.some((t) => t.id === id)) {
+      const saved = path ? normalizeLinkedPath(path) : null;
+      mutate((h) => ({ ...h, threads: h.threads.map((t) => (t.id === id ? { ...t, contextNote: saved } : t)) }), true);
+    }
+  };
+
   const newChat = (linked: string[] = [], context: string | null = null) => {
+    contextTouchedRef.current = true;
     mutate((h) => ({ ...h, activeId: null }), true);
     setPendingLinked(linked);
     setContextNote(context);
@@ -512,8 +536,9 @@ export default function CopilotTab({
     if (!thread) return;
     mutate((h) => ({ ...h, activeId: id }), true);
     setPendingLinked([]);
+    contextTouchedRef.current = true;
     const links = thread.linkedNotes ?? [];
-    setContextNote(lastNotePath && links.includes(lastNotePath) ? lastNotePath : (links[0] ?? null));
+    setContextNote(thread.contextNote !== undefined ? (thread.contextNote ? normalizeLinkedPath(thread.contextNote) : null) : lastNotePath && links.includes(lastNotePath) ? lastNotePath : contextOfThread(thread));
     setError(null);
   };
 
@@ -521,6 +546,7 @@ export default function CopilotTab({
   useEffect(() => {
     if (!command || command.n === handled.current) return;
     handled.current = command.n;
+    contextTouchedRef.current = true;
     void (async () => {
       const ok = await ensureLoaded();
       if (!ok) {
@@ -574,19 +600,24 @@ export default function CopilotTab({
 
   return (
     <div hidden={hidden} className="flex min-h-0 flex-1 flex-col" data-testid="copilot-tab" aria-label="Co-Pilot">
-      {/* Context, history, new chat; then access mode, model and effort. */}
-      <div className="chrome flex flex-none flex-col gap-1.5 border-b border-border bg-background px-4 py-2">
+      {/* Context, history, new chat. Access mode, model and effort sit under the message box. */}
+      <div className="chrome flex-none border-b border-border bg-background px-4 py-2">
         <div className="flex items-center gap-1.5">
           <div className="flex h-11 min-w-0 flex-1 items-center rounded-[10px] border border-border-strong bg-accent/10">
-            <button type="button" aria-label={contextNote ? `Context: ${noteStem(contextNote)}. Change` : "Choose a note for context"} onClick={() => setSheet("context")} className="flex h-11 min-w-0 flex-1 items-center gap-2 pl-2.5 text-left" data-testid="context-pill">
-              <span className="flex-none font-mono text-xs text-text-muted">{contextNote ? "Context:" : ""}</span>
+            <button type="button" aria-label={contextNote ? `Context: ${noteStem(contextNote)}. Change` : "Choose a note for context"} onClick={() => setSheet("context")} className={`flex h-11 min-w-0 flex-1 items-center gap-2 pl-3 text-left ${contextNote ? "pr-1" : "pr-3"}`} data-testid="context-pill">
+              {contextNote && <span className="flex-none font-mono text-xs text-text-muted">Context:</span>}
               <span className={`min-w-0 flex-1 truncate text-sm ${contextNote ? "font-medium text-text-primary" : "text-text-muted"}`}>{contextNote ? noteStem(contextNote) : "No note context"}</span>
               {!contextNote && <ChevronDown size={16} className="flex-none text-text-muted" />}
             </button>
             {contextNote && (
-              <button type="button" aria-label="Clear note context" onClick={() => setContextNote(null)} className="flex h-11 w-11 flex-none items-center justify-center text-text-muted">
-                <Close size={16} />
-              </button>
+              <>
+                <button type="button" aria-label={`Open ${noteStem(contextNote)}`} data-testid="open-context-note" onClick={() => onOpenNote(contextNote)} className="flex h-11 w-9 flex-none items-center justify-center text-text-muted active:text-text-primary">
+                  <ExternalLink size={16} />
+                </button>
+                <button type="button" aria-label="Clear note context" onClick={() => changeContext(null)} className="flex h-11 w-10 flex-none items-center justify-center text-text-muted active:text-text-primary">
+                  <Close size={16} />
+                </button>
+              </>
             )}
           </div>
           <button type="button" aria-label="Chat history" aria-haspopup="dialog" onClick={() => setSheet("history")} className="flex h-11 w-11 flex-none items-center justify-center rounded-xl text-text-secondary active:bg-surface-active">
@@ -594,28 +625,6 @@ export default function CopilotTab({
           </button>
           <button type="button" aria-label="New chat" onClick={() => newChat()} className="flex h-11 w-11 flex-none items-center justify-center rounded-xl text-text-secondary active:bg-surface-active">
             <Plus size={22} />
-          </button>
-        </div>
-        <div className="no-scrollbar flex gap-1.5 overflow-x-auto" role="group" aria-label="Chat settings">
-          <button
-            type="button"
-            aria-label={`Access mode: ${modeLabel}`}
-            aria-haspopup="dialog"
-            data-testid="mode-button"
-            onClick={() => setSheet("mode")}
-            className="flex h-11 flex-none items-center gap-1.5 rounded-[10px] border px-2.5 text-[13px] font-medium"
-            style={caution ? { color: CAUTION, borderColor: CAUTION, background: "rgba(245,158,75,0.12)" } : { color: "#F6C96A", borderColor: "#F2B544", background: "rgba(242,181,68,0.12)" }}
-          >
-            {caution && <Warning size={14} />}
-            {modeLabel}
-          </button>
-          <button type="button" aria-label={`Model: ${modelLabel}`} aria-haspopup="dialog" data-testid="model-button" onClick={() => setSheet("model")} className="flex h-11 min-w-0 flex-1 items-center gap-1.5 rounded-[10px] border border-border-light bg-surface-raised px-2.5 text-text-primary">
-            <span className="min-w-0 flex-1 truncate text-left font-mono text-xs">{modelLabel}</span>
-            <ChevronDown size={14} className="flex-none text-text-muted" />
-          </button>
-          <button type="button" aria-label={`Effort: ${effortLabel}`} aria-haspopup="dialog" data-testid="effort-button" onClick={() => setSheet("effort")} className="flex h-11 flex-none items-center gap-1.5 rounded-[10px] border border-border-light bg-surface-raised px-2.5 text-[13px] font-medium text-text-primary">
-            Effort: {effortLabel}
-            <ChevronDown size={14} className="text-text-muted" />
           </button>
         </div>
       </div>
@@ -655,7 +664,7 @@ export default function CopilotTab({
                 </div>
               )}
               {suggestion && (
-                <button type="button" onClick={() => setContextNote(suggestion)} className="mt-4 flex min-h-11 max-w-full items-center gap-2 rounded-full border border-border-strong px-4 text-sm text-text-secondary active:bg-surface-active" data-testid="context-suggestion">
+                <button type="button" onClick={() => changeContext(suggestion)} className="mt-4 flex min-h-11 max-w-full items-center gap-2 rounded-full border border-border-strong px-4 text-sm text-text-secondary active:bg-surface-active" data-testid="context-suggestion">
                   <span className="truncate">
                     Use <span className="font-medium text-text-primary">{noteStem(suggestion)}</span> as context
                   </span>
@@ -700,7 +709,7 @@ export default function CopilotTab({
             ))}
           </div>
         )}
-        <div className="flex items-end gap-2 px-3 py-2.5">
+        <div className="flex items-end gap-2 px-3 pb-2 pt-2.5">
           <div className="relative flex-none">
             <button type="button" aria-label="Attach documents, pictures or media" aria-haspopup="menu" aria-expanded={attachOpen} onClick={() => setAttachOpen((v) => !v)} className="flex h-11 w-11 items-center justify-center rounded-xl border border-border-light bg-surface-raised text-text-secondary">
               <Paperclip size={20} />
@@ -783,6 +792,28 @@ export default function CopilotTab({
             </button>
           )}
         </div>
+        <div className="flex gap-1.5 px-3 pb-2" role="group" aria-label="Chat settings">
+          <button
+            type="button"
+            aria-label={`Access mode: ${modeLabel}`}
+            aria-haspopup="dialog"
+            data-testid="mode-button"
+            onClick={() => setSheet("mode")}
+            className="flex h-8 flex-none items-center gap-1 rounded-lg border px-2 text-xs font-medium"
+            style={caution ? { color: CAUTION, borderColor: CAUTION, background: "rgba(245,158,75,0.12)" } : { color: "#F6C96A", borderColor: "#F2B544", background: "rgba(242,181,68,0.12)" }}
+          >
+            {caution && <Warning size={12} />}
+            {modeLabel}
+          </button>
+          <button type="button" aria-label={`Model: ${modelLabel}`} aria-haspopup="dialog" data-testid="model-button" onClick={() => setSheet("model")} className="flex h-8 min-w-0 flex-1 items-center gap-1 rounded-lg border border-border-light bg-surface-raised px-2 text-text-primary">
+            <span className="min-w-0 flex-1 truncate text-left font-mono text-xs">{modelLabel}</span>
+            <ChevronDown size={12} className="flex-none text-text-muted" />
+          </button>
+          <button type="button" aria-label={`Effort: ${effortLabel}`} aria-haspopup="dialog" data-testid="effort-button" onClick={() => setSheet("effort")} className="flex h-8 flex-none items-center gap-1 rounded-lg border border-border-light bg-surface-raised px-2 text-xs font-medium text-text-primary">
+            Effort: {effortLabel}
+            <ChevronDown size={12} className="text-text-muted" />
+          </button>
+        </div>
       </div>
 
       {sheet === "history" && (
@@ -807,7 +838,7 @@ export default function CopilotTab({
       {sheet === "mode" && <AccessModeSheet value={mode} onPick={setMode} onClose={() => setSheet(null)} />}
       {sheet === "model" && <ModelSheet value={model} onPick={setModel} onClose={() => setSheet(null)} />}
       {sheet === "effort" && <EffortSheet value={effort} onPick={setEffort} onClose={() => setSheet(null)} />}
-      {sheet === "context" && <NotePickerSheet title="Note context" onPick={(path) => setContextNote(path)} onClose={() => setSheet(null)} />}
+      {sheet === "context" && <NotePickerSheet title="Note context" onPick={changeContext} onClose={() => setSheet(null)} />}
       {taskId !== null && (
         <TaskDetailSheet
           taskId={taskId}

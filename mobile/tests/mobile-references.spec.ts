@@ -166,3 +166,58 @@ test.describe("References → Co-Pilot", () => {
     await expect(page.locator("[data-testid=note-editor]:visible").getByLabel("Title")).toBeVisible();
   });
 });
+
+test.describe("Note header → Co-Pilot", () => {
+  test("viewer: the Co-Pilot button sits left of Edit, opens a chat with the note as context, and sending pins the conversation to the note", async ({ page }) => {
+    const { chat } = await openRudder(page);
+    const btn = page.locator("[data-testid=note-open-copilot]:visible");
+    const edit = page.getByRole("button", { name: "Edit", exact: true });
+    const b = (await btn.boundingBox())!;
+    const e = (await edit.boundingBox())!;
+    expect(b.width).toBeGreaterThanOrEqual(43.5);
+    expect(b.height).toBeGreaterThanOrEqual(43.5);
+    expect(b.x + b.width).toBeLessThanOrEqual(e.x + 0.5);
+    await expect(btn).toHaveAttribute("aria-label", "Ask Co-Pilot about this note");
+    await shot(page, "m3-14-note-header-copilot-btn");
+
+    await btn.click();
+    await expect(page.getByTestId("copilot-tab")).toBeVisible();
+    await expect(page.getByTestId("chat-empty")).toBeVisible();
+    await expect(page.getByTestId("context-pill")).toContainText("Rudder stock scantlings");
+    await composer(page).fill("Summarise this note");
+    await page.getByRole("button", { name: "Send" }).click();
+    await waitStream(page);
+    const [req] = await streamRequests(page);
+    expect(req.note_path).toBe(RUDDER_PATH);
+    await answer(page, { text: "Summary." });
+    await expect.poll(() => chat.puts.length).toBeGreaterThan(0);
+    const mine = chat.puts[chat.puts.length - 1].threads.find((t: any) => t.entries[0]?.content === "Summarise this note");
+    expect(mine.linkedNotes).toEqual([RUDDER_PATH]);
+
+    await page.goBack();
+    await expect(page.getByTestId("viewer-title")).toBeVisible();
+    await expect(page.getByTestId("references-toggle")).toContainText("2 chats");
+    await page.getByTestId("references-toggle").click();
+    await expect(page.getByRole("region", { name: "References" })).toContainText("Summarise this note");
+  });
+
+  test("draft editor: the Co-Pilot button sits left of Publish and opens a chat linked to the note", async ({ page }) => {
+    await openRudder(page);
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    const editor = page.locator("[data-testid=note-editor]:visible");
+    await expect(editor.getByLabel("Title")).toBeVisible();
+    const btn = editor.getByTestId("note-open-copilot");
+    const pub = editor.getByRole("button", { name: "Publish" });
+    const b = (await btn.boundingBox())!;
+    const p = (await pub.boundingBox())!;
+    expect(b.width).toBeGreaterThanOrEqual(43.5);
+    expect(b.height).toBeGreaterThanOrEqual(43.5);
+    expect(b.x + b.width).toBeLessThanOrEqual(p.x + 0.5);
+    await shot(page, "m3-14b-note-editor-copilot-btn");
+    await btn.click();
+    await expect(page.getByTestId("copilot-tab")).toBeVisible();
+    await expect(page.getByTestId("context-pill")).toContainText("Rudder stock scantlings");
+    await page.goBack();
+    await expect(page.locator("[data-testid=note-editor]:visible").getByLabel("Title")).toBeVisible();
+  });
+});

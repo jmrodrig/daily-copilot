@@ -12,7 +12,7 @@ const feed = (page: Page) => page.getByTestId("chat-feed");
 const lastPut = (chat: ChatState) => chat.puts[chat.puts.length - 1];
 
 test.describe("Co-Pilot tab", () => {
-  test("empty state: Ashlar mark, starter prompts, context pill, settings row; every control is 44px and the input is 16px", async ({ page }) => {
+  test("empty state: Ashlar mark, starter prompts, context pill, settings row; top controls are 44px, the settings row is compact and sits under the input, and the input is 16px", async ({ page }) => {
     const { errors } = await bootChat(page);
     await expect(page.getByTestId("chat-empty")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Ask Co-Pilot", level: 1 })).toBeVisible();
@@ -28,11 +28,33 @@ test.describe("Co-Pilot tab", () => {
     await expect(nav(page).getByRole("button", { name: "Co-Pilot" })).toHaveAttribute("aria-current", "page");
     await expect(page.getByText("Co-Pilot chat isn't in the mobile app yet")).toHaveCount(0);
 
-    for (const el of [page.getByTestId("context-pill"), page.getByRole("button", { name: "Chat history" }), page.getByRole("button", { name: "New chat" }), page.getByTestId("mode-button"), page.getByTestId("model-button"), page.getByTestId("effort-button"), page.getByRole("button", { name: "Attach documents, pictures or media" }), sendButton(page)]) {
+    for (const el of [page.getByTestId("context-pill"), page.getByRole("button", { name: "Chat history" }), page.getByRole("button", { name: "New chat" }), page.getByRole("button", { name: "Attach documents, pictures or media" }), sendButton(page)]) {
       const box = (await el.boundingBox())!;
       expect(box.height, await el.innerText().catch(() => "")).toBeGreaterThanOrEqual(43.5);
       expect(box.width).toBeGreaterThanOrEqual(43.5);
     }
+    // Item A: the settings are a compact row inside the composer, below the input row.
+    const comp = (await page.getByTestId("composer").boundingBox())!;
+    const inputBox = (await composer(page).boundingBox())!;
+    const group = page.getByRole("group", { name: "Chat settings" });
+    await expect(page.getByTestId("composer").getByRole("group", { name: "Chat settings" })).toHaveCount(1);
+    for (const t of ["mode-button", "model-button", "effort-button"]) {
+      const b = (await page.getByTestId(t).boundingBox())!;
+      expect(b.height, t).toBeGreaterThanOrEqual(30);
+      expect(b.height, t).toBeLessThanOrEqual(36);
+      expect(b.y, t).toBeGreaterThanOrEqual(inputBox.y + inputBox.height);
+      expect(b.y + b.height, t).toBeLessThanOrEqual(comp.y + comp.height + 0.5);
+      expect(b.x + b.width, t).toBeLessThanOrEqual(390 + 0.5);
+      expect(await page.getByTestId(t).evaluate((el) => parseFloat(getComputedStyle(el).fontSize)), t).toBeGreaterThanOrEqual(12);
+    }
+    expect(await group.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    // The empty context pill: no dead left gap, chevron inset from the right border.
+    const pill = (await page.getByTestId("context-pill").boundingBox())!;
+    const chev = (await page.getByTestId("context-pill").locator("svg").boundingBox())!;
+    expect(pill.x + pill.width - (chev.x + chev.width)).toBeGreaterThanOrEqual(10);
+    await expect(page.getByTestId("context-pill")).not.toContainText("Context:");
+    const label = (await page.getByTestId("context-pill").getByText("No note context").boundingBox())!;
+    expect(label.x - pill.x).toBeLessThanOrEqual(14);
     expect(await composer(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
     await expect(sendButton(page)).toBeDisabled();
     await shot(page, "m3-01-chat-empty");
@@ -672,6 +694,64 @@ test.describe("Co-Pilot tab", () => {
     expect(req.messages[0].content).toContain(`[The user is looking at the note ${BOOKLET}]`);
   });
 
+  test("a context note shows an Open button before the clear ×; it opens the note and Back returns to Co-Pilot", async ({ page }) => {
+    await bootChat(page);
+    await expect(page.getByTestId("open-context-note")).toHaveCount(0);
+    await page.getByTestId("context-pill").click();
+    await dialog(page, "Note context").getByRole("option", { name: /Rudder stock scantlings/ }).click();
+    const open = page.getByTestId("open-context-note");
+    const clear = page.getByRole("button", { name: "Clear note context" });
+    await expect(open).toHaveAttribute("aria-label", "Open Rudder stock scantlings");
+    const o = (await open.boundingBox())!;
+    const c = (await clear.boundingBox())!;
+    const pill = (await page.getByTestId("context-pill").boundingBox())!;
+    expect(o.height).toBeGreaterThanOrEqual(43.5);
+    expect(o.x + o.width).toBeLessThanOrEqual(c.x + 0.5);
+    expect(o.x).toBeGreaterThanOrEqual(pill.x + pill.width - 0.5);
+    expect(c.height).toBeGreaterThanOrEqual(43.5);
+    await expect(page.getByTestId("context-pill")).toContainText("Rudder stock scantlings");
+    await shot(page, "m3-15-chat-context-open-btn");
+    await open.click();
+    await expect(page.locator("[data-testid=viewer-title]:visible")).toHaveText("Rudder stock scantlings");
+    await page.goBack();
+    await expect(page.getByTestId("copilot-tab")).toBeVisible();
+    await expect(page.getByTestId("context-pill")).toContainText("Rudder stock scantlings");
+  });
+
+  test("the context note survives a reload after the assistant answers; clearing it also survives", async ({ page }) => {
+    const { chat } = await bootChat(page);
+    await page.getByTestId("context-pill").click();
+    await dialog(page, "Note context").getByRole("option", { name: /Stability booklet/ }).click();
+    await ask(page, "What is left?");
+    await waitStream(page);
+    await answer(page, { text: "Two items." });
+    await expect(page.getByTestId("assistant-bubble")).toContainText("Two items.");
+    await expect.poll(() => lastPut(chat).threads[0].entries.length).toBe(2);
+    expect(lastPut(chat).threads[0].contextNote).toBe(BOOKLET);
+
+    await page.reload();
+    await openCopilot(page);
+    await expect(page.getByTestId("assistant-bubble")).toContainText("Two items.");
+    await expect(page.getByTestId("context-pill")).toContainText("Context:");
+    await expect(page.getByTestId("context-pill")).toContainText("Stability booklet");
+
+    await page.getByRole("button", { name: "Clear note context" }).click();
+    await expect(page.getByTestId("context-pill")).toContainText("No note context");
+    await expect.poll(() => lastPut(chat).threads[0].contextNote).toBeNull();
+    await page.reload();
+    await openCopilot(page);
+    await expect(page.getByTestId("assistant-bubble")).toContainText("Two items.");
+    await expect(page.getByTestId("context-pill")).toContainText("No note context");
+  });
+
+  test("a thread saved without contextNote falls back to its linked note or its last question's context", async ({ page }) => {
+    const chat = new ChatState();
+    chat.threads = [{ id: "old", title: "Old", createdAt: 1, updatedAt: 2, entries: [userEntry("Hi", { context: `the note ${BOOKLET}` }), assistantEntry("Hello.")] }];
+    chat.activeId = "old";
+    await bootChat(page, chat);
+    await expect(page.getByTestId("context-pill")).toContainText("Stability booklet");
+  });
+
   test("the keyboard up: the composer stays above it, the nav gives way; and at 360px nothing overflows", async ({ page }) => {
     await bootChat(page);
     await composer(page).fill("A question with the keyboard open");
@@ -685,10 +765,17 @@ test.describe("Co-Pilot tab", () => {
     await expect(nav(page)).toBeVisible();
     const overflow = await page.getByTestId("copilot-tab").evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(overflow).toBeLessThanOrEqual(0);
+    const input360 = (await composer(page).boundingBox())!;
+    let prevRight = 0;
     for (const t of ["mode-button", "model-button", "effort-button"]) {
       const b = (await page.getByTestId(t).boundingBox())!;
-      expect(b.x + b.width).toBeLessThanOrEqual(360 + 0.5);
+      expect(b.x, t).toBeGreaterThanOrEqual(0);
+      expect(b.x + b.width, t).toBeLessThanOrEqual(360 + 0.5);
+      expect(b.y, t).toBeGreaterThanOrEqual(input360.y + input360.height);
+      expect(b.x, t).toBeGreaterThanOrEqual(prevRight - 0.5);
+      prevRight = b.x + b.width;
     }
+    await expect(page.getByTestId("effort-button")).toContainText("Effort: Auto");
     await shot(page, "m3-10-chat-360");
   });
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ChevronLeft } from "../components/icons";
+import { Chat, ChevronLeft } from "../components/icons";
 import { Button, Pill, Spinner, useToast } from "../components/ui";
 import { ApiError, getJson, isNetworkError, message, sendJson } from "../lib/api";
 import { dismissTopLayer, useLayerHistory } from "../lib/platform";
@@ -164,6 +164,20 @@ export default function NoteScreen({
           </div>
         )}
         {editing && <div className="flex-1" />}
+        {note && (
+          <button
+            type="button"
+            aria-label="Ask Co-Pilot about this note"
+            data-testid="note-open-copilot"
+            onClick={() => {
+              if (editing) void editor.current?.flush().then(() => onNewChat(editor.current?.snapshot().path ?? entry.path));
+              else onNewChat(entry.path);
+            }}
+            className="flex h-11 w-11 flex-none items-center justify-center rounded-xl text-text-secondary active:bg-surface-active"
+          >
+            <Chat size={20} />
+          </button>
+        )}
         {note &&
           (editing ? (
             <Button busy={busy === "publish"} onClick={() => void publish()} className="!h-11 flex-none !px-4 !text-sm">

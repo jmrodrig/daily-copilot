@@ -214,3 +214,43 @@ Also follow `docs/COMPANION_APP_DESIGN_BRIEF.md`, `docs/brand/README.md`, and `s
 4. **History sync & Note References:** Open a note that has a linked conversation, expand `References` → `CONVERSATIONS`, tap the conversation (opens in Co-Pilot), and tap `+ New` (starts a new linked thread with that note as context). Check the thread appears on Desktop too.
 5. **Web Share Target:** Uninstall & reinstall (or wait for PWA manifest update + re-add) the installed Co-Pilot PWA on Android so Chrome registers `share_target`. Share a URL from Chrome and two photos from Gallery to **Daily Co-Pilot**; verify `Create new note` fetches the link title and `Add to existing note` uploads images to `content/.assets/` and appends them. (Also testable without reinstall via `https://designer.tailf76a98.ts.net/m/?url=https://example.com`.)
 6. **Honest verification note:** Playwright tests mock backend APIs and IndexedDB/GET share entrypoints; real LLM streaming, Android OS share sheet registration, and virtual keyboard overlap still require Jose's live device check.
+
+---
+
+## Feedback Round 1 — Items A–D (`mobile/`-only; zero backend/desktop edits)
+
+### A) Compact bottom chat settings + context pill dropdown arrow padding (`mobile/src/chat/CopilotTab.tsx`)
+- Move `role="group" aria-label="Chat settings"` (`mode-button`, `model-button`, `effort-button`) from the top bar down into `[data-testid="composer"]` directly below the `[Attach] [textarea] [Send]` input row (`px-3 pb-2 pt-0`). The top bar holds only the Context pill + History (`Clock`) + New chat (`Plus`).
+- Make the three settings buttons compact: `h-8` (`32px`), tighter horizontal padding (`px-2`), `gap-1`, `rounded-lg`, `text-xs` (`12px` floor), `12px` icons (`Warning`, `ChevronDown`). Ensure all three fit cleanly on one row at `360px` without horizontal overflow or clipping.
+- Fix the context pill (`data-testid="context-pill"`): render `<span className="flex-none font-mono text-xs text-text-muted">Context:</span>` ONLY when `contextNote` is truthy (removing the dead left gap when empty), and give the button balanced horizontal padding (`pl-3 pr-3` when `!contextNote`, `pl-3 pr-1` when `contextNote` is set) so `<ChevronDown>` is cleanly inset from the right border instead of flush against it.
+
+### B) Note header button to open Co-Pilot with note as context & auto-pin (`mobile/src/notes/NoteScreen.tsx`)
+- Confirmed by Jose: show in **both** viewer mode (left of `Edit`) AND draft editor mode (left of `Publish`).
+- Add a `44×44px` `<Chat size={20} />` icon button (`aria-label="Ask Co-Pilot about this note"`, `data-testid="note-open-copilot"`) in `NoteScreen.tsx`'s `<header>` immediately to the left of `Edit` (viewer mode) and left of `Publish` (draft edit mode).
+- In edit mode, flush unsaved edits first: `void editor.current?.flush().then(() => onNewChat(editor.current?.snapshot().path ?? entry.path))`.
+- Calling `onNewChat(path)` opens `Co-Pilot` with `contextNote = normalizeLinkedPath(path)` AND `pendingLinked = [normalizeLinkedPath(path)]`, so sending a turn automatically links/pins the conversation (`linkedNotes: [path]`) to the note (visible in `References → CONVERSATIONS` and `ChatHistorySheet` `Linked` filter).
+
+### C) Open-context-note button inside Context pill (`mobile/src/components/icons.tsx`, `mobile/src/chat/CopilotTab.tsx`)
+- Add `ExternalLink` icon (box with top-right arrow) to `mobile/src/components/icons.tsx`.
+- Inside the context pill container in `CopilotTab.tsx`, when `contextNote` is set, render an icon button immediately to the left of the `×` clear button: `aria-label={`Open ${noteStem(contextNote)}`}`, `data-testid="open-context-note"`, `flex h-11 w-9 flex-none items-center justify-center text-text-muted active:text-text-primary`, with `<ExternalLink size={16} />` (keep `×` button `h-11 w-9` or `w-10` so title truncation stays generous at `360px`–`390px`).
+- Clicking it calls `onOpenNote(contextNote)` (already wired in `App.tsx` with `returnTo: { tab: "copilot" }`, so Back returns directly to Co-Pilot).
+
+### D) Persist note context across page refresh after assistant answers (`mobile/src/lib/chatApi.ts`, `mobile/src/chat/CopilotTab.tsx`)
+- Add optional `contextNote?: string | null` to `ChatThread` in `mobile/src/lib/chatApi.ts` (Desktop `CopilotChat.tsx` spreads `...rest` so unknown thread fields are preserved verbatim).
+- Export `contextOfThread(thread: ChatThread | null | undefined): string | null`: if `thread.contextNote !== undefined`, return normalized string or `null`; else if `thread.linkedNotes?.length`, return `thread.linkedNotes[0]`; else scan `thread.entries` backwards for the latest user entry whose `context` matches `/^the note (.+)$/` and normalize it.
+- In `CopilotTab.tsx`:
+  - Track `contextTouchedRef` so incoming `command` (`openChat`/`newChat`) or user selection before initial `pull()` finishes is never clobbered.
+  - On initial `pull()` (`first === true`), if an active thread is restored and `!contextTouchedRef.current`, initialize `setContextNote(contextOfThread(restored))`.
+  - In `startThread`: save `...(contextNote ? { contextNote: normalizeLinkedPath(contextNote) } : {})` on the created thread.
+  - In `sendTurn` (existing thread): persist `contextNote: contextNote ? normalizeLinkedPath(contextNote) : null` on the thread when saving user/assistant updates.
+  - Whenever the user changes or clears the context pill (`NotePickerSheet`, suggestion chip, or `×`), update `contextNote` state, mark `contextTouchedRef.current = true`, and if an active thread is open, update `thread.contextNote` on that thread immediately (`mutate(..., true)`).
+  - In `openThread(id)`: restore context via `thread.contextNote !== undefined ? (thread.contextNote ? normalizeLinkedPath(thread.contextNote) : null) : (lastNotePath && links.includes(lastNotePath) ? lastNotePath : contextOfThread(thread))`.
+
+### Tests & Screenshots (`mobile/tests/`, `mobile/screenshots/`)
+- Update `mobile/tests/mobile-chat.spec.ts`:
+  - Update settings button geometry checks for the new compact bottom row (`>= 30px` and `<= 36px` height, positioned inside `composer` below `chat-feed`, zero overflow at `360px`).
+  - Assert context pill chevron has symmetrical right inset padding (`>= 10px` from right edge of pill) when empty.
+  - Assert `open-context-note` sits inside the context pill to the left of `Clear note context` (`×`), opens the note on click, and Back returns to Co-Pilot.
+  - Add reload persistence test: pick a context note manually, send a question, wait for assistant answer, `await page.reload()`, reopen Co-Pilot, and assert `context-pill` STILL shows `Context: <note>`; also test clearing with `×` and reloading keeps `No note context`.
+- Add test in `mobile/tests/mobile-references.spec.ts` (or `mobile-chat.spec.ts`) for Item B: tap `note-open-copilot` left of `Edit` (viewer) and left of `Publish` (draft editor), confirm Co-Pilot opens with that note as context, send a turn, assert saved thread has `linkedNotes` containing that note path (auto-pinned), and verify `References → CONVERSATIONS` on the note displays it.
+- Capture & inspect updated screenshots: `m3-01-chat-empty.png`, `m3-02-chat-streaming-activity.png`, `m3-03-chat-edit-approval.png`, `m3-10-chat-360.png`, `m3-12-chat-opened-from-note.png`, `m3-13-chat-new-linked.png`, plus new `m3-14-note-header-copilot-btn.png` (viewer header left of `Edit`), `m3-14b-note-editor-copilot-btn.png` (draft editor header left of `Publish`), and `m3-15-chat-context-open-btn.png`.

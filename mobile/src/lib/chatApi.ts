@@ -90,6 +90,8 @@ export type ChatThread = {
   updatedAt: number;
   entries: ChatEntry[];
   linkedNotes?: string[];
+  /** The note chosen as context for this conversation (kept so a reload restores the pill). */
+  contextNote?: string | null;
   [key: string]: unknown;
 };
 export type ChatHistoryResponse = { space_id: number; threads: ChatThread[]; active_id: string | null };
@@ -146,6 +148,20 @@ export function sortThreads(threads: ChatThread[]): ChatThread[] {
 /** A linked note path, relative to content/ with forward slashes. */
 export const normalizeLinkedPath = (path: string) => path.trim().replace(/\\/g, "/").replace(/^\/+/, "").replace(/^content\//i, "");
 export const noteStem = (path: string) => (path.split("/").pop() ?? path).replace(/\.md$/i, "") || path;
+
+/** The note a conversation was about: its saved context, else its first linked note, else the latest `the note X` hint on a question. */
+export function contextOfThread(thread: ChatThread | null | undefined): string | null {
+  if (!thread) return null;
+  if (thread.contextNote !== undefined) return typeof thread.contextNote === "string" && thread.contextNote.trim() ? normalizeLinkedPath(thread.contextNote) : null;
+  if (thread.linkedNotes?.length) return thread.linkedNotes[0];
+  for (let i = (thread.entries?.length ?? 0) - 1; i >= 0; i--) {
+    const entry = thread.entries[i];
+    if (entry.role !== "user" || typeof entry.context !== "string") continue;
+    const m = /^the note (.+)$/.exec(entry.context);
+    if (m) return normalizeLinkedPath(m[1]);
+  }
+  return null;
+}
 
 function cleanLinkedNotes(paths: unknown): string[] {
   if (!Array.isArray(paths)) return [];
