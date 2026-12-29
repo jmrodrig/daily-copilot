@@ -104,9 +104,9 @@ function BrassDot({ live }: { live: boolean }) {
 
 /** The collapsed Listen bar: a thin horizontal line with a glowing brass dot in the middle (a spinner while transcribing). Tap to expand. */
 function CollapsedBar({ status, onExpand }: { status: "recording" | "paused" | "processing"; onExpand: () => void }) {
-  const label = status === "recording" ? "Recording" : status === "paused" ? "Recording paused" : "Transcribing";
+  const label = status === "recording" ? "Meeting in progress. Show controls" : status === "paused" ? "Meeting paused. Show controls" : "Transcribing meeting";
   return (
-    <button type="button" data-testid="listen-collapsed" aria-expanded="false" aria-label={`${label}. Expand the Listen bar`} onClick={onExpand} className="flex h-9 w-full items-center gap-3 rounded-lg">
+    <button type="button" data-testid="listen-collapsed" aria-expanded="false" aria-label={label} onClick={onExpand} className="flex h-9 w-full items-center gap-3 rounded-lg">
       <span className="h-px flex-1 bg-border-light" aria-hidden="true" />
       {status === "processing" ? <span className="text-accent"><Spinner size={14} /></span> : <BrassDot live={status === "recording"} />}
       <span className="h-px flex-1 bg-border-light" aria-hidden="true" />
@@ -206,17 +206,23 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
   const untagged = participants.filter((p) => !p.is_tagged).length;
 
   let body;
+  // Recording / paused / transcribing and failed render bare (no card, no header); the rest sit in the card below.
+  let bare: "collapsed" | "expanded" | "failed" | null = null;
   if (mine && (voice.status === "recording" || voice.status === "paused" || voice.status === "processing")) {
     const active = voice.status;
-    body =
-      expanded && active !== "processing" ? (
+    if (expanded && active !== "processing") {
+      bare = "expanded";
+      body = (
         <>
           <RecordingControls onCollapse={() => setExpanded(false)} />
           <p className="px-2.5 pb-2 text-xs text-text-muted">
             {voice.interrupted ? "The microphone was interrupted: what was captured is kept. Tap Stop to transcribe it." : voice.wakeLockActive ? "Screen stays on while recording." : "Keep this screen open while recording: this browser can't hold the screen awake."}
           </p>
         </>
-      ) : (
+      );
+    } else {
+      bare = "collapsed";
+      body = (
         <>
           <CollapsedBar status={active} onExpand={() => setExpanded(true)} />
           {active === "processing" && (
@@ -226,7 +232,9 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
           )}
         </>
       );
+    }
   } else if (mine && voice.status === "failed") {
+    bare = "failed";
     body = (
       <div role="alert" className="rounded-xl border border-danger/50 bg-danger/10 p-3">
         <p className="text-sm text-text-primary">The recording couldn't be transcribed.</p>
@@ -269,7 +277,7 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
               <span className="font-mono text-xs text-text-muted">{turns.length} {turns.length === 1 ? "turn" : "turns"}</span>
             </button>
             {open && (
-              <ol className="!m-0 !list-none space-y-3 !p-0 border-t border-border !pt-3" data-testid="transcript">
+              <ol tabIndex={-1} className="listen-transcript !m-0 !list-none space-y-3 !p-0 border-t border-border !pt-3 select-text cursor-text focus:outline-none" data-testid="transcript">
                 {turns.map((t, i) => {
                   const m = TURN.exec(t.trim());
                   return (
@@ -329,30 +337,43 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
     );
   }
 
-  const live = mine && (voice.status === "recording" || voice.status === "paused");
-  return (
-    <div ref={root} className="my-3 rounded-xl border border-border-light bg-surface-raised p-3" data-testid="listen-widget" data-state={mine ? voice.status : completed ? "completed" : "idle"} contentEditable={false}>
-      <div className="mb-2 flex items-center gap-2">
-        <span className={`flex h-7 w-7 items-center justify-center rounded-lg ${live ? "bg-danger/15 text-danger" : "bg-accent/15 text-accent"}`}>
-          <Mic size={16} />
-        </span>
-        <span className="font-mono text-xs font-medium tracking-[0.08em] text-text-muted">LISTEN</span>
-        {completed && typeof view.duration === "number" && <span className="font-mono text-xs text-text-muted">{mmss(view.duration)}</span>}
-        {mine && voice.status === "paused" && <span className="font-mono text-xs text-accent">PAUSED</span>}
+  const state = mine ? voice.status : completed ? "completed" : "idle";
+  const sheet = tagging && (
+    <SpeakerTagSheet
+      data={view}
+      notePath={notePath}
+      spaceId={ctx?.spaceId ?? 1}
+      onClose={() => setTagging(false)}
+      onSaved={(block) => {
+        setLocal(block);
+        onChange?.(block);
+      }}
+    />
+  );
+  const editable = published ? undefined : false;
+  // Tapping a button here must not pull the editor's caret away (the widget is not selectable), or the next tap below it would not place one.
+  const keepCaret = (e: React.MouseEvent) => {
+    if ((e.target as Element).closest("button")) e.preventDefault();
+  };
+  if (bare) {
+    const cls = bare === "expanded" ? "my-2 rounded-xl bg-surface-raised" : bare === "failed" ? "my-3" : "my-2 bg-transparent";
+    return (
+      <div ref={root} className={cls} data-testid="listen-widget" data-state={state} contentEditable={editable} onMouseDown={keepCaret}>
+        {body}
       </div>
-      {body}
-      {tagging && (
-        <SpeakerTagSheet
-          data={view}
-          notePath={notePath}
-          spaceId={ctx?.spaceId ?? 1}
-          onClose={() => setTagging(false)}
-          onSaved={(block) => {
-            setLocal(block);
-            onChange?.(block);
-          }}
-        />
+    );
+  }
+  return (
+    <div ref={root} className="my-3 rounded-xl border border-border-light bg-surface-raised p-3" data-testid="listen-widget" data-state={state} contentEditable={editable} onMouseDown={keepCaret}>
+      {completed && (
+        <div className="mb-2 flex items-center gap-2 text-text-muted">
+          <Users size={15} />
+          <span className="font-mono text-xs font-medium tracking-[0.08em]">MEETING</span>
+          {typeof view.duration === "number" && <span className="font-mono text-xs">{mmss(view.duration)}</span>}
+        </div>
       )}
+      {body}
+      {sheet}
     </div>
   );
 }

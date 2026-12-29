@@ -4,7 +4,7 @@ import { useConnection, type ConnectionState } from "../lib/connection";
 import { dismissTopLayer } from "../lib/platform";
 import { useSpace } from "../lib/space";
 import { useVoice, type VoiceStatus } from "../lib/voiceContext";
-import { AshlarMark, Chat, Check, ChevronDown, Notes, Tasks, Wifi } from "./icons";
+import { AshlarMark, Chat, Check, ChevronDown, Notes, Tasks, Users, Wifi } from "./icons";
 import Sheet, { SheetHeader } from "./Sheet";
 
 const STATUS: Record<ConnectionState, { label: string; color: string }> = {
@@ -27,40 +27,26 @@ function StatusDot({ state }: { state: ConnectionState }) {
   );
 }
 
-const LOGO_STATE: Record<Exclude<VoiceStatus, "idle">, string> = {
-  recording: "Recording in progress",
-  paused: "Recording paused",
-  processing: "Transcribing the recording",
-  failed: "The recording couldn't be transcribed",
+const MEETING_STATE: Record<Exclude<VoiceStatus, "idle">, string> = {
+  recording: "Meeting in progress",
+  paused: "Meeting paused",
+  processing: "Transcribing the meeting",
+  failed: "The meeting couldn't be transcribed",
 };
 
-/**
- * The Ashlar mark as the app's one recording indicator: a pulsing brass halo while recording, a steady softer one while
- * paused or transcribing, a faint red one when the upload failed. Tapping it goes to the meeting note.
- */
-export function RecordingLogo({ status, size, className, onClick, testId }: { status: Exclude<VoiceStatus, "idle">; size: number; className: string; onClick: () => void; testId: string }) {
-  const halo =
-    status === "recording"
-      ? "animate-brass-glow bg-accent/10"
-      : status === "failed"
-        ? "bg-danger/10 shadow-[0_0_0_1px_rgba(239,100,97,0.7),0_0_12px_3px_rgba(239,100,97,0.35)]"
-        : "bg-accent/10 shadow-[0_0_0_1px_rgba(242,181,68,0.6),0_0_10px_2px_rgba(242,181,68,0.3)]";
+/** A compact two-people icon with a status dot: the app's one "meeting in progress" indicator (never a microphone). Tap goes to the meeting. */
+export function MeetingIndicator({ status, label, onClick, testId }: { status: Exclude<VoiceStatus, "idle">; label: string; onClick: () => void; testId: string }) {
+  const icon = status === "recording" ? "text-accent" : status === "failed" ? "text-danger" : "text-accent/70";
+  const dot = status === "recording" ? "bg-accent animate-pulse2 shadow-[0_0_6px_1px_rgba(242,181,68,0.7)]" : status === "failed" ? "bg-danger" : "bg-accent/70";
   return (
-    <button type="button" aria-label={`${LOGO_STATE[status]}. Go to the meeting note`} data-testid={testId} data-state={status} onClick={onClick} className={`relative flex flex-none items-center justify-center rounded-full ${halo} ${className}`}>
-      <AshlarMark size={size} />
+    <button type="button" aria-label={label} data-testid={testId} data-state={status} onClick={onClick} className={`relative flex h-9 w-9 flex-none items-center justify-center rounded-xl active:bg-surface-active ${icon}`}>
+      <Users size={19} />
+      <span className={`absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full ${dot}`} aria-hidden="true" />
       <span className="sr-only" role="status" aria-live="polite">
-        {LOGO_STATE[status]}
+        {MEETING_STATE[status]}
       </span>
     </button>
   );
-}
-
-/** The top-left mark: static while idle, the glowing recording logo while a meeting is being recorded. */
-function TopLogo({ onOpenRecording }: { onOpenRecording?: (path: string) => void }) {
-  const voice = useVoice();
-  if (voice.status === "idle" || !voice.session) return <AshlarMark size={28} />;
-  const path = voice.session.notePath;
-  return <RecordingLogo status={voice.status} size={26} className="h-9 w-9" testId="recording-logo" onClick={() => onOpenRecording?.(path)} />;
 }
 
 /** Top app bar (52px; the status-bar inset is the shell's padding above it): the mark with the connection status, and the space switcher. */
@@ -69,10 +55,12 @@ export function TopBar({ onOpenRecording }: { onOpenRecording?: (path: string) =
   const state = useConnection();
   const [open, setOpen] = useState(false);
   const s = STATUS[state];
+  const voice = useVoice();
+  const meeting = voice.status !== "idle" && voice.session ? voice.session.notePath : null;
   return (
     <header className="chrome flex flex-none items-center gap-2 border-b border-border bg-surface-panel pl-3.5 pr-3" style={{ minHeight: 52 }}>
       <div className="flex flex-none items-center gap-2" aria-label={`Connection: ${s.label}`} data-testid="connection-status" data-state={state}>
-        <TopLogo onOpenRecording={onOpenRecording} />
+        <AshlarMark size={28} />
         <span className="flex items-center gap-1.5 font-mono text-xs" style={{ color: s.color }}>
           <StatusDot state={state} />
           {s.label}
@@ -89,6 +77,9 @@ export function TopBar({ onOpenRecording }: { onOpenRecording?: (path: string) =
         <span className="font-mono text-xs text-text-muted">SPACE</span>
         <ChevronDown size={16} className="flex-none text-text-muted" />
       </button>
+      {meeting && voice.status !== "idle" && (
+        <MeetingIndicator status={voice.status} label={`${MEETING_STATE[voice.status]}. Go to the meeting note`} testId="meeting-indicator" onClick={() => onOpenRecording?.(meeting)} />
+      )}
       {open && <SpaceSheet onClose={() => setOpen(false)} />}
     </header>
   );

@@ -240,8 +240,17 @@ test.describe("meeting minutes", () => {
     expect((await bar.boundingBox())!.height).toBeCloseTo(36, 0);
     await expect(widget.getByTestId("waveform")).toHaveCount(0);
     await expect(page.getByTestId("listen-pill")).toHaveCount(0);
-    await expect(page.getByTestId("note-recording-logo")).toBeVisible();
+    await expect(page.getByTestId("note-meeting-indicator")).toBeVisible();
     await expect(page.getByTestId("recording-logo")).toHaveCount(0);
+    await expect(page.getByTestId("note-recording-logo")).toHaveCount(0);
+    // Discreet: no border, no card background, no LISTEN/PAUSED text, no microphone: only the hairline and the dot.
+    const cs = await widget.evaluate((el) => {
+      const c = getComputedStyle(el);
+      return { border: c.borderTopWidth, bg: c.backgroundColor };
+    });
+    expect(cs).toEqual({ border: "0px", bg: "rgba(0, 0, 0, 0)" });
+    await expect(widget).not.toContainText(/LISTEN|PAUSED/);
+    await expect(widget.locator("svg")).toHaveCount(0);
     await shot(page, "fab-05a-meeting-recording-collapsed");
 
     // Expanded: one compact row of controls.
@@ -249,6 +258,8 @@ test.describe("meeting minutes", () => {
     await expect(widget.getByTestId("listen-expanded")).toBeVisible();
     await expect(widget.getByTestId("waveform")).toBeVisible();
     await expect(widget.getByRole("timer")).toBeVisible();
+    expect(await widget.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("0px");
+    await expect(widget).not.toContainText(/LISTEN|PAUSED/);
     for (const name of ["Pause recording", "Stop recording", "Collapse the Listen bar"]) {
       const b = (await widget.getByRole("button", { name }).boundingBox())!;
       expect(b.width).toBeCloseTo(32, 0);
@@ -274,7 +285,7 @@ test.describe("meeting minutes", () => {
     await page.keyboard.type("Hull framing spacing agreed");
     await widget.getByRole("button", { name: "Stop recording" }).click();
     await expect(widget).toHaveAttribute("data-state", "completed", { timeout: 10_000 });
-    await expect(page.getByTestId("note-recording-logo")).toHaveCount(0);
+    await expect(page.getByTestId("note-meeting-indicator")).toHaveCount(0);
     const up = mock.transcribed[0];
     expect(up.autoTitle).toBe("true");
     expect(up.noteContentAtUpload).toContain("Hull framing spacing agreed");
@@ -311,28 +322,34 @@ test.describe("meeting minutes", () => {
     expect(errors).toEqual([]);
   });
 
-  test("the glowing top-left logo follows the recording around the app and returns to the note; no floating pill exists", async ({ page }) => {
+  test("the top-bar meeting icon follows the recording around the app and returns to the note; no glowing logo or floating pill exists", async ({ page }) => {
     const { mock } = await bootNotes(page);
-    // Idle: the plain mark, no recording logo.
-    await expect(page.getByTestId("recording-logo")).toHaveCount(0);
+    await expect(page.getByTestId("meeting-indicator")).toHaveCount(0);
     await startDefaults(page);
+    // On the meeting note: the icon sits strictly left of the Co-Pilot button.
+    const meetingBox = (await page.getByTestId("note-meeting-indicator").boundingBox())!;
+    const chatBox = (await page.getByTestId("note-open-copilot").boundingBox())!;
+    expect(meetingBox.x + meetingBox.width).toBeLessThanOrEqual(chatBox.x + 2);
     await page.getByRole("button", { name: "Back", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Notes", level: 1 })).toBeVisible();
-    const logo = page.getByTestId("recording-logo");
-    await expect(logo).toBeVisible();
-    await expect(logo).toHaveAttribute("data-state", "recording");
-    await expect(logo).toHaveAttribute("aria-label", /Recording in progress/);
+    const icon = page.getByTestId("meeting-indicator");
+    await expect(icon).toBeVisible();
+    await expect(icon).toHaveAttribute("data-state", "recording");
+    await expect(icon).toHaveAttribute("aria-label", /Meeting in progress/);
+    await expect(icon.getByRole("status")).toHaveText("Meeting in progress");
+    await expect(page.getByTestId("recording-logo")).toHaveCount(0);
     await expect(page.getByTestId("listen-pill")).toHaveCount(0);
-    const l = (await logo.boundingBox())!;
+    const l = (await icon.boundingBox())!;
     expect(l.width).toBeCloseTo(36, 0);
-    expect(l.x).toBeLessThan(40);
+    expect(l.x).toBeGreaterThan(200);
     expect(l.y).toBeLessThan(60);
-    await expect(logo.getByRole("status")).toHaveText("Recording in progress");
-    await shot(page, "fab-06-recording-top-logo");
+    await shot(page, "fab-06-recording-topbar-icon");
 
     // Across tabs.
     await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Tasks" }).click();
-    await expect(page.getByTestId("recording-logo")).toBeVisible();
+    await expect(page.getByTestId("meeting-indicator")).toBeVisible();
+    await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Co-Pilot" }).click();
+    await expect(page.getByTestId("meeting-indicator")).toBeVisible();
 
     // A second meeting can't start while this one runs.
     await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Notes" }).click();
@@ -343,26 +360,26 @@ test.describe("meeting minutes", () => {
     expect(noteCreates(mock)).toHaveLength(1);
     await page.keyboard.press("Escape");
 
-    // Tapping the logo goes back to the meeting note, whose own header shows the compact logo and the collapsed bar.
-    await page.getByTestId("recording-logo").click();
+    // Tapping it goes back to the meeting note, which shows its own icon and the collapsed line.
+    await page.getByTestId("meeting-indicator").click();
     await expect(page.getByTestId("note-editor")).toBeVisible();
     await expect(page.getByTestId("listen-widget")).toHaveAttribute("data-state", "recording");
-    const nl = page.getByTestId("note-recording-logo");
-    await expect(nl).toBeVisible();
-    expect((await nl.boundingBox())!.width).toBeCloseTo(32, 0);
+    const ni = page.getByTestId("note-meeting-indicator");
+    await expect(ni).toBeVisible();
+    expect((await ni.boundingBox())!.width).toBeCloseTo(36, 0);
     await expect(page.getByTestId("listen-collapsed")).toBeVisible();
-    // On the meeting note, the logo expands the bar.
-    await nl.click();
+    // On the meeting note, the icon expands the line.
+    await ni.click();
     await expect(page.getByTestId("listen-expanded")).toBeVisible();
-    // Pause shows the steady state on the logo; Resume restores it.
     await page.getByTestId("listen-widget").getByRole("button", { name: "Pause recording" }).click();
-    await expect(page.getByTestId("note-recording-logo")).toHaveAttribute("data-state", "paused");
+    await expect(page.getByTestId("note-meeting-indicator")).toHaveAttribute("data-state", "paused");
     await page.getByTestId("listen-widget").getByRole("button", { name: "Resume recording" }).click();
-    await expect(page.getByTestId("note-recording-logo")).toHaveAttribute("data-state", "recording");
+    await expect(page.getByTestId("note-meeting-indicator")).toHaveAttribute("data-state", "recording");
 
     await stopFromWidget(page);
     await expect(page.getByTestId("listen-widget")).toHaveAttribute("data-state", "completed", { timeout: 10_000 });
-    await expect(page.getByTestId("note-recording-logo")).toHaveCount(0);
+    await expect(page.getByTestId("note-meeting-indicator")).toHaveCount(0);
+    await expect(page.getByTestId("meeting-indicator")).toHaveCount(0);
   });
 
   test("a title typed during the meeting is never replaced by the generated one", async ({ page }) => {
@@ -420,6 +437,49 @@ test.describe("meeting minutes", () => {
     await page.getByRole("button", { name: "Back", exact: true }).click();
     await page.getByRole("treeitem").filter({ hasText: "Empty" }).first().getByRole("button").first().click();
     await expect(page.getByTestId("listen-widget")).toContainText("No recording yet · tap Edit to record");
+  });
+
+  const DONE = '```listen\n{"id":"lw_aaaaaaaaaaaa","status":"completed","source":"mic","duration":15,"audio_url":"/api/voice/audio/rec_1.webm","participants":[],"dialogue":"[00:00 - 00:09] **Ana:** Hello there from the transcript turn"}\n```\n';
+
+  /** A real pointer drag across the first turn's text, then what the page actually has selected. */
+  async function dragSelect(page: Page) {
+    const t = page.getByTestId("transcript");
+    await expect(t).toBeVisible();
+    const para = t.locator("li p").first();
+    const b = (await para.boundingBox())!;
+    await page.mouse.move(b.x + 1, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + Math.min(b.width - 2, 220), b.y + b.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+    return page.evaluate(() => ({ text: window.getSelection()?.toString().trim() ?? "", nodes: document.querySelectorAll(".ProseMirror-selectednode").length }));
+  }
+
+  test("transcript text can be drag-selected in the Draft editor and the Published view", async ({ page }) => {
+    const mock = new Mock();
+    mock.notes["Minutes/Done.md"] = { frontmatter: { title: "Done", state: "draft" }, content: DONE, modified: new Date().toISOString() };
+    mock.notes["Minutes/Pub.md"] = { frontmatter: { title: "Pub", state: "published" }, content: DONE.replace("lw_aaaaaaaaaaaa", "lw_cccccccccccc"), modified: new Date().toISOString() };
+    await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "Minutes" }).first().getByRole("button").first().click();
+
+    // Draft: opens in the editor.
+    await page.getByRole("treeitem").filter({ hasText: "Done" }).first().getByRole("button").first().click();
+    await expect(page.getByTestId("note-editor")).toBeVisible();
+    await page.locator(".ProseMirror").focus();
+    await page.getByTestId("listen-widget").getByRole("button", { name: /Transcript/ }).click();
+    const draft = await dragSelect(page);
+    expect(draft.text).toContain("Hello");
+    expect(draft.nodes).toBe(0);
+    await shot(page, "fab-09-transcript-selection-draft");
+
+    // Published: the read-only viewer.
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page.getByRole("treeitem").filter({ hasText: "Pub" }).first().getByRole("button").first().click();
+    await expect(page.getByTestId("note-viewer")).toBeVisible();
+    await page.getByTestId("listen-widget").getByRole("button", { name: /Transcript/ }).click();
+    const pub = await dragSelect(page);
+    expect(pub.text).toContain("Hello");
+    expect(pub.nodes).toBe(0);
   });
 
   test("Summarize opens Co-Pilot with the note linked and sends the question", async ({ page }) => {

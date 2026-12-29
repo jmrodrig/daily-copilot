@@ -98,11 +98,6 @@ textarea {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
-  /* The recording glow holds still rather than flickering. */
-  .animate-brass-glow {
-    animation: none !important;
-    box-shadow: 0 0 0 1px rgba(242, 181, 68, 0.8), 0 0 12px 3px rgba(242, 181, 68, 0.5), 0 0 26px 8px rgba(242, 181, 68, 0.22);
-  }
 }
 
 /* ---- Note body (viewer and editor share it) ------------------------------------------------------------------------ */
@@ -628,4 +623,13 @@ textarea {
 .slash-menu {
   position: fixed;
   z-index: 90;
+}
+
+/* Listen transcript: always natively selectable (the editor must not swallow the gesture). */
+.listen-transcript,
+.listen-transcript * {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+  cursor: text;
 }

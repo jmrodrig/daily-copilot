@@ -51,7 +51,7 @@ export default function App() {
     [onResult],
   );
 
-  /** The glowing logo's tap: back to the meeting note, whether it's under other notes or not open at all. */
+  /** The meeting indicator's tap: back to the meeting note, whether it's under other notes or not open at all. */
   const showNote = (path: string) => {
     setTab("notes");
     const at = stackRef.current.findIndex((e) => e.path === path);

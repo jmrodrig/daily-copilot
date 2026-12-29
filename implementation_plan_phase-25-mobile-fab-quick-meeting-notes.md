@@ -228,3 +228,80 @@ Per Jose's review on 2026-12-29 (strictly `mobile/` UI-only — zero `backend/` 
    - Expanded state: single compact row (`px-2.5 py-2`): glowing brass dot, compact mono timer (`text-xs`, `w-[40px]`), compact `rAF` waveform (`h-6`, 16 thin `2px` brass bars), compact `h-8 w-8` Pause/Resume, Stop (`bg-danger`), and Collapse buttons. Wake-lock/interrupted note shown only while expanded.
    - Compact sizing across `MobileListenWidget.tsx` (idle `Start listening` `h-9 px-3.5 text-sm`, Co-Pilot chips `h-8 px-2.5 text-xs gap-1` so all 3 fit on one row at `390px`, `Tag speakers` `h-8 px-2 text-xs`, `Transcript` `h-9 text-sm`, `<audio>` `h-9`, failed actions `h-8 px-3 text-xs`), `MeetingSetupSheet.tsx` (`Start Meeting & Listen` `h-10 text-sm`, `Use defaults` `h-9 text-sm`), `SpeakerTagSheet.tsx` (play `h-8 w-8`, `Untag` `h-8 px-2 text-xs`, `Save` `h-10 text-sm`), and `NotesBrowser.tsx` speed-dial pills (`h-10`, `h-7 w-7` icon circle, `text-sm`, main FAB `h-12 w-12`).
 4. **Tests & Screenshots:** Update `mobile/tests/mobile-fab-meeting.spec.ts` to assert no `listen-pill`, verify `recording-logo` / `note-recording-logo`, collapsed-by-default `listen-collapsed` + expand/collapse cycle, and compact button sizes. Capture `fab-01-speed-dial.png`, `fab-03-meeting-setup.png`, `fab-04-meeting-setup-keyboard.png`, `fab-05a-meeting-recording-collapsed.png` (new), `fab-05-meeting-recording-widget.png`, `fab-06-recording-top-logo.png` (replaces deleted `fab-06-floating-listen-pill.png`), `fab-07-listen-completed.png`, `fab-08-speaker-tag-sheet.png`, and `11a-editor-desktop-cards.png` (if visually changed).
+
+---
+
+## Feedback Round 2 (Discreet recording bar, top-bar meeting icon, selectable transcript)
+
+Per Jose's review on 2026-12-29 (strictly `mobile/` UI-only — zero `backend/` or `desktop/` changes):
+
+### Item A — Discreet recording indicator (`mobile/src/notes/MobileListenWidget.tsx`)
+- While `mine && (voice.status === "recording" || voice.status === "paused" || voice.status === "processing")`:
+  - **Collapsed (default while recording/paused, and during processing):** Render **ONLY** a bare borderless, backgroundless wrapper `<div ref={root} className="my-2" data-testid="listen-widget" data-state={active} contentEditable={false}>` containing `<CollapsedBar status={active} onExpand={() => setExpanded(true)} />` (plus the `sr-only` status paragraph during processing).
+    - **Zero** outer border, **zero** card background (`bg-transparent`), **zero** `"LISTEN"` text, **zero** `"PAUSED"` text, **zero** `<Mic />` icon. Only the thin horizontal hairline (`h-px flex-1 bg-border-light`) with the glowing brass dot (`BrassDot`) centered (or subtle brass `<Spinner size={14} />` while transcribing).
+    - Update `CollapsedBar`'s `aria-label` so it doesn't say `"Listen bar"` (`"Meeting in progress. Show controls"`, `"Meeting paused. Show controls"`, `"Transcribing meeting"`).
+  - **Expanded (`expanded && active !== "processing"`):** Render a compact, borderless subtle surface `<div ref={root} className="my-2 rounded-xl bg-surface-raised" data-testid="listen-widget" data-state={active} contentEditable={false}>` containing ONLY `<RecordingControls onCollapse={() => setExpanded(false)} />` and the small muted wake-lock / interrupted note underneath — **no** `"LISTEN"` header, **no** `"PAUSED"` badge, **no** `<Mic />` icon, **no** card border.
+- While `mine && voice.status === "failed"`: render the `role="alert"` retry/discard card directly inside `<div ref={root} className="my-3" data-testid="listen-widget" data-state="failed" contentEditable={false}>` without a `"LISTEN"` header or `<Mic />` icon.
+- While `completed` (finished recording, both Draft and Published): keep the structured card (`my-3 rounded-xl border border-border-light bg-surface-raised p-3`) with a quiet meeting header (`<Users size={15} />` + `MEETING` + optional `mmss(view.duration)` — no mic icon), audio player, participants + Tag speakers, expandable selectable transcript, and compact single-row Co-Pilot prompt chips.
+- While `idle` / `published`-empty: keep the card with `Start listening` (Draft) or `"No recording yet · tap Edit to record"` (Published).
+- Apply `contentEditable={published ? undefined : false}` on the outer `[data-testid="listen-widget"]` div so Published mode doesn't carry an unnecessary `contentEditable="false"` attribute.
+
+### Item B — Replace glowing logo with top-bar meeting-in-progress icon (`mobile/src/components/Shell.tsx`, `mobile/src/notes/NoteScreen.tsx`, `mobile/tailwind.config.js`, `mobile/src/index.css`, `mobile/src/App.tsx`)
+- **Remove glowing logo completely:**
+  - In `mobile/src/components/Shell.tsx`: delete `RecordingLogo` and `TopLogo`; restore plain static `<AshlarMark size={28} />` inside `TopBar` (`data-testid="connection-status"`).
+  - In `mobile/src/notes/NoteScreen.tsx`: delete `NoteRecordingLogo` and its import of `RecordingLogo` from `Shell.tsx`; remove it from beside the Back button.
+  - In `mobile/tailwind.config.js` and `mobile/src/index.css`: remove the now-unused `brass-glow` keyframe, `animate-brass-glow` utility, and its `@media (prefers-reduced-motion)` rule.
+- **Add compact non-microphone meeting-in-progress icon button (`MeetingIndicator` in `Shell.tsx`):**
+  - Export `MeetingIndicator({ status, label, onClick, testId })` from `mobile/src/components/Shell.tsx`.
+  - Uses existing `<Users size={19} />` from `mobile/src/components/icons.tsx` (two-people meeting icon — **NOT** a microphone) plus a tiny `6px` status dot at the top-right corner (`absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full`):
+    - `recording`: icon `text-accent`, dot `bg-accent animate-pulse2 shadow-[0_0_6px_1px_rgba(242,181,68,0.7)]`
+    - `paused` / `processing`: icon `text-accent/70`, dot `bg-accent/70`
+    - `failed`: icon `text-danger`, dot `bg-danger`
+  - Compact `relative flex h-9 w-9 flex-none items-center justify-center rounded-xl active:bg-surface-active`, `data-testid={testId}`, `data-state={status}`, `aria-label={label}`, and `<span className="sr-only" role="status" aria-live="polite">{statusText}</span>`.
+- **Placement:**
+  - **`NoteScreen.tsx` header:** Place `<NoteMeetingIndicator notePath={entry.path} onOpenRecording={onOpenRecording} />` (`testId="note-meeting-indicator"`) **directly to the left of the assistant chat symbol** (`[data-testid="note-open-copilot"]`, `<Chat size={20} />`) — and before `Publish`/`Edit` even when `quick === true`.
+    - Tap behavior: if `voice.session.notePath === notePath`, call `voice.requestReveal()` (scrolls to and expands the discreet horizontal line); otherwise call `onOpenRecording(voice.session.notePath)` to return to the meeting note.
+  - **`Shell.tsx` `TopBar`:** Place `<MeetingIndicator testId="meeting-indicator" ... />` cleanly at the right end of `TopBar` (to the right of the Space switcher) whenever `voice.status !== "idle" && voice.session`. Tap calls `onOpenRecording?.(voice.session.notePath)` to jump back to the meeting note from Notes Browser, Tasks, or Co-Pilot.
+  - Update the doc comment on `showNote` in `mobile/src/App.tsx` (no longer "The glowing logo's tap").
+
+### Item C — Fix transcript text selection in Draft and Published views (`mobile/src/notes/mobileNoteFormatting.ts`, `mobile/src/notes/MobileListenWidget.tsx`, `mobile/src/index.css`)
+- **Root causes:**
+  1. `ListenBlock` used `ReactNodeViewRenderer(MobileListenNodeView)` without `stopEvent: () => true`, so TipTap's default `NodeView.stopEvent` passed `mousedown`, `copy`, `cut`, and `paste` to ProseMirror.
+  2. TipTap v3's `NodeView.ignoreMutation` (`@tiptap/core/dist/index.js:8000`) short-circuits `if (!this.contentDOM) return mutation.type !== "selection";` BEFORE checking `options.ignoreMutation`, so ProseMirror's `DOMObserver.ignoreSelectionChange` receives `false` for `type: "selection"` and re-syncs/wipes native DOM selection inside the widget.
+  3. `ListenBlock` inherited `selectable: true` from `desktopBlock(...)`.
+  4. `[data-testid="transcript"]` lacked explicit `user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; cursor: text;` and `tabIndex={-1}`.
+- **Fixes:**
+  1. In `mobile/src/notes/mobileNoteFormatting.ts`, update `ListenBlock`:
+     ```ts
+     export const ListenBlock = desktopBlock("listen", '{"id":"","status":"idle"}').extend({
+       selectable: false,
+       addNodeView() {
+         const render = ReactNodeViewRenderer(MobileListenNodeView, { stopEvent: () => true });
+         return (props) => {
+           const view = render(props);
+           view.ignoreMutation = () => true;
+           return view;
+         };
+       },
+     });
+     ```
+     (Leave the 4 locked `DesktopBlocks` untouched.)
+  2. In `mobile/src/notes/MobileListenWidget.tsx`, add `className="listen-transcript !m-0 !list-none space-y-3 !p-0 border-t border-border !pt-3 select-text cursor-text focus:outline-none"` and `tabIndex={-1}` on `<ol data-testid="transcript">`.
+  3. In `mobile/src/index.css`, add:
+     ```css
+     .listen-transcript,
+     .listen-transcript * {
+       user-select: text;
+       -webkit-user-select: text;
+       -webkit-touch-callout: default;
+       cursor: text;
+     }
+     ```
+  4. In `mobile/src/notes/MobileListenWidget.tsx`, add `onMouseDown` (`keepCaret`) on the widget root calling `e.preventDefault()` only when `(e.target as Element).closest("button")`, so tapping a widget button (e.g., Pause/Resume) does not pull the ProseMirror caret away and break first-tap typing below it.
+
+### Playwright tests & screenshots (`mobile/tests/mobile-fab-meeting.spec.ts`)
+- Collapsed active `listen-widget` has zero border (`borderTopWidth === "0px"`), transparent background (`rgba(0, 0, 0, 0)`), no `"LISTEN"` or `"PAUSED"` text, and zero microphone `<svg>` inside (only the hairline + glowing brass dot).
+- Expanded active `listen-widget` has zero border and no `"LISTEN"` or `"PAUSED"` text, keeping compact 32px controls and 24px waveform.
+- `recording-logo` and `note-recording-logo` never exist; `note-meeting-indicator` is visible in `NoteScreen` strictly to the left of `note-open-copilot` (`meetingBox.x + meetingBox.width <= chatBox.x + 2`), and `meeting-indicator` appears in `TopBar` across Notes/Tasks/Co-Pilot while active and disappears when stopped.
+- Real pointer drag-selection assertions for `[data-testid="transcript"]` in BOTH Draft mode (after focusing `.ProseMirror` first) and Published mode (`Minutes/Done.md`): drag with `page.mouse` across a turn paragraph, wait 150ms for any ProseMirror `selectionchange`/`DOMObserver` pass, verify `window.getSelection()?.toString().trim()` contains the selected words and `.ProseMirror-selectednode` count is `0`.
+- Refresh screenshots: `fab-05a-meeting-recording-collapsed.png`, `fab-05-meeting-recording-widget.png`, `fab-07-listen-completed.png`, and replace `fab-06-recording-top-logo.png` with `fab-06-recording-topbar-icon.png` (delete obsolete `mobile/screenshots/fab-06-recording-top-logo.png`).

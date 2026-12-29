@@ -425,8 +425,15 @@ export const DesktopBlocks = [
 
 /** The listen block is the one widget the note editor works itself: it records, plays and tags it (same ```listen markdown). */
 export const ListenBlock = desktopBlock("listen", '{"id":"","status":"idle"}').extend({
+  selectable: false,
   addNodeView() {
-    return ReactNodeViewRenderer(MobileListenNodeView);
+    // Keep native text selection (the transcript) away from ProseMirror: it must neither see these events nor re-sync the DOM selection.
+    const render = ReactNodeViewRenderer(MobileListenNodeView, { stopEvent: () => true });
+    return (props) => {
+      const view = render(props);
+      view.ignoreMutation = () => true;
+      return view;
+    };
   },
 });
 

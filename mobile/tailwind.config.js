@@ -26,7 +26,6 @@ export default {
         "fade-in": { from: { opacity: "0" } },
         "dial-in": { from: { opacity: "0", transform: "translateY(10px) scale(0.96)" } },
         pulse2: { "0%,100%": { opacity: "1" }, "50%": { opacity: "0.35" } },
-        "brass-glow": { "0%,100%": { boxShadow: "0 0 0 1.5px rgba(242,181,68,0.75), 0 0 12px 3px rgba(242,181,68,0.5), 0 0 26px 8px rgba(242,181,68,0.24)" }, "50%": { boxShadow: "0 0 0 1.5px rgba(242,181,68,1), 0 0 16px 5px rgba(242,181,68,0.75), 0 0 34px 12px rgba(242,181,68,0.36)" } },
         shimmer: { "0%": { opacity: "0.5" }, "50%": { opacity: "0.9" }, "100%": { opacity: "0.5" } },
       },
       animation: {
@@ -34,7 +33,6 @@ export default {
         "fade-in": "fade-in 150ms ease-out",
         "dial-in": "dial-in 160ms ease-out backwards",
         pulse2: "pulse2 1.4s ease-in-out infinite",
-        "brass-glow": "brass-glow 1.8s ease-in-out infinite",
         shimmer: "shimmer 1.4s ease-in-out infinite",
       },
     },
