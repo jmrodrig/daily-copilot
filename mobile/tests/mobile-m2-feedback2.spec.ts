@@ -13,6 +13,7 @@ const slashMenu = (page: Page) => page.getByTestId("slash-menu");
 /** Opens the Stability booklet draft in the editor (Notes tab → Design → note). */
 async function openDraft(page: Page, mock: Mock) {
   const out = await bootNotes(page, mock);
+  await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
   await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
   await page.getByRole("treeitem").filter({ hasText: "Stability booklet" }).first().getByRole("button").first().click();
   await expect(editor(page)).toBeVisible();
@@ -165,6 +166,7 @@ test.describe("round 2 · A) create a task from a note", () => {
   test("References is read-only: no Link or New buttons (tasks are created with /task or Attach)", async ({ page }) => {
     const mock = new Mock();
     await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Rudder stock scantlings" }).first().getByRole("button").first().click();
     await page.getByTestId("references-toggle").click();
@@ -233,6 +235,7 @@ test.describe("round 2 · B) long-press opens the task in place", () => {
   test("in a published note a tap opens the task and so does a long-press (once)", async ({ page }) => {
     const mock = new Mock();
     await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Rudder stock scantlings" }).first().getByRole("button").first().click();
     const pill = page.getByTestId("note-body").locator(".reference-pill.task").first();

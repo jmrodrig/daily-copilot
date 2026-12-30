@@ -9,6 +9,7 @@ const RUDDER = "C7801/Design/Rudder stock scantlings.md";
 /** Boots with the Co-Pilot routes (the note's linked conversation is the desktop's `th1`), and opens the Rudder note. */
 async function openRudder(page: import("@playwright/test").Page, mock = new Mock(), chat = new ChatState().seed()) {
   const out = await bootChat(page, chat, mock, { open: false });
+  await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
   await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
   await page.getByRole("treeitem").filter({ hasText: "Rudder stock scantlings" }).first().getByRole("button").first().click();
   await expect(page.getByTestId("viewer-title")).toHaveText("Rudder stock scantlings");
@@ -24,8 +25,9 @@ test.describe("References container", () => {
     await expect(toggle).toContainText("References");
     await expect(toggle).toContainText("2 tasks · 2 notes · 1 chat");
     const box = (await toggle.boundingBox())!;
-    expect(box.height).toBeLessThan(48);
-    expect(box.height).toBeGreaterThanOrEqual(44);
+    // Round 6: a compact 32px row.
+    expect(box.height).toBeGreaterThanOrEqual(30);
+    expect(box.height).toBeLessThanOrEqual(36);
     // Nothing of the old banner.
     await expect(page.getByText("LINKED TASKS")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "New task" })).toHaveCount(0);
@@ -46,6 +48,19 @@ test.describe("References container", () => {
     await expect(refs.getByRole("button", { name: "Link", exact: true })).toHaveCount(0);
     await expect(refs.getByRole("button", { name: "New", exact: true })).toHaveCount(0);
     await shot(page, "m2f3-references-expanded");
+    await shot(page, "r6-01-references-compact");
+
+    // Round 6: no horizontal dividers; a linked task is the same single-line pill a note shows, with no due date.
+    const items = refs.locator("li");
+    const itemCount = await items.count();
+    expect(itemCount).toBeGreaterThanOrEqual(5);
+    for (let i = 0; i < itemCount; i++) expect(await items.nth(i).evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("0px");
+    const taskPills = refs.locator("li .reference-pill.task");
+    expect(await taskPills.count()).toBe(2);
+    await expect(taskPills.first()).toContainText("Order the steel");
+    await expect(taskPills.first()).toContainText(/\[[A-Z ]+\]/);
+    expect((await taskPills.first().boundingBox())!.height).toBeLessThanOrEqual(34);
+    await expect(refs).not.toContainText(/overdue/i);
 
     // A linked task opens its sheet.
     await refs.getByRole("button", { name: /Order the steel/ }).click();
@@ -85,10 +100,11 @@ test.describe("References container", () => {
 
   test("a note with nothing linked shows just References, and None in each section", async ({ page }) => {
     await bootNotes(page);
+    await page.getByRole("treeitem").filter({ hasText: "R5301" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Brief" }).first().getByRole("button").first().click();
     const toggle = page.getByTestId("references-toggle");
     await expect(toggle).toHaveText("References");
-    expect((await toggle.boundingBox())!.height).toBeLessThan(48);
+    expect((await toggle.boundingBox())!.height).toBeLessThanOrEqual(36);
     await shot(page, "m2f3-references-empty-collapsed");
     await toggle.click();
     await expect(page.getByRole("region", { name: "References" }).getByText("None", { exact: true })).toHaveCount(3);

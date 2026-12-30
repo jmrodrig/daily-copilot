@@ -593,7 +593,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
           </div>
         )}
 
-        <div className="mt-2 flex flex-wrap items-center gap-2" role="group" aria-label="Tags">
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5" role="group" aria-label="Tags">
           {tags.map((t) => (
             <span key={t} className="flex h-8 items-center rounded-full border border-border-light bg-surface-raised pl-3 font-mono text-xs text-text-secondary">
               #{t}
@@ -608,7 +608,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
             </span>
           ))}
           {tagInput === null ? (
-            <button type="button" onClick={() => setTagInput("")} className="flex h-11 items-center px-2 text-sm font-medium text-accent">
+            <button type="button" onClick={() => setTagInput("")} className="flex h-7 items-center px-2 text-xs font-medium text-accent">
               + Add tag
             </button>
           ) : (
@@ -649,11 +649,11 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
           </div>
         )}
 
-        <div className="mt-3" hidden={!notePath}>
+        <div className="mt-2" hidden={!notePath}>
           {notePath && <NoteReferences notePath={notePath} onOpenTask={onOpenTask} onOpenNote={(p) => void flush().then(() => onOpenNote(p))} onOpenChat={(id) => void flush().then(() => onOpenChat(id))} refreshKey={taskKey + savedCount} />}
         </div>
 
-        <div className="relative mt-4">
+        <div className="relative mt-3">
           <EditorContent editor={editor} />
         </div>
       </div>

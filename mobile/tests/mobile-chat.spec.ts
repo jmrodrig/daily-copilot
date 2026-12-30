@@ -74,6 +74,7 @@ test.describe("Co-Pilot tab", () => {
   test("the context pill picks a note, clears it, and the last note you were in is a one-tap suggestion", async ({ page }) => {
     await bootChat(page, new ChatState(), new Mock(), { open: false });
     // Look at a note first.
+    await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Rudder stock scantlings" }).first().getByRole("button").first().click();
     await expect(page.getByTestId("viewer-title")).toHaveText("Rudder stock scantlings");

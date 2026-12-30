@@ -117,7 +117,10 @@ function normalizeTaskLists() {
       const target = isEl(lead, "p") ? lead.children[0] : lead;
       if (target && target.type === "text") target.value = target.value.replace(/^\s+/, "");
       const nested = node.children.filter((c) => isEl(c, "ul") || isEl(c, "ol"));
-      const own = node.children.filter((c) => !(isEl(c, "ul") || isEl(c, "ol")) && !isBlank(c));
+      const own = node.children.filter((c) => !(isEl(c, "ul") || isEl(c, "ol")));
+      // Only the blank text at either end goes: a space between inline elements (`**a** *b*`) is content.
+      while (own.length && isBlank(own[0])) own.shift();
+      while (own.length && isBlank(own[own.length - 1])) own.pop();
       const checked = Boolean(input.properties?.checked);
       const cls = Array.isArray(node.properties?.className) ? (node.properties.className as string[]) : [];
       node.properties = { ...node.properties, className: cls.includes("task-list-item") ? cls : [...cls, "task-list-item"], "data-checked": checked ? "true" : "false" };

@@ -1,6 +1,6 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 
-import { Bolt, ChevronDown, ChevronRight, Clock, Close, Doc, Dots, Folder, Mic, NotePlus, Plus, Search, TreeIcon } from "../components/icons";
+import { Bolt, ChevronLeft, ChevronRight, Clock, Close, Doc, Dots, Folder, Mic, NotePlus, Plus, Search, TreeIcon } from "../components/icons";
 import { Pill, ProjectDot, projectColor, projectOf, relativeTime, tint, useLongPress } from "../components/ui";
 import { getJson } from "../lib/api";
 import { dismissTopLayer, useLayerHistory, useVisualViewportHeight } from "../lib/platform";
@@ -9,7 +9,7 @@ import type { FolderNode, NoteRecent, NoteSummary } from "../lib/types";
 import { ContentSheets, type Overlay, type Target } from "./ContentSheets";
 import MeetingSetupSheet from "./MeetingSetupSheet";
 import NewNoteSheet from "./NewNoteSheet";
-import { countNotes, useExpanded, useNotesData } from "./useNotesData";
+import { countNotes, resolveFolder, useCurrentFolder, useNotesData } from "./useNotesData";
 
 export type NotesBrowserHandle = { scrollToTop: () => void };
 
@@ -21,8 +21,8 @@ const NotesBrowser = forwardRef<
   const { spaceId, projects, space } = useSpace();
   const { tree, recent, error, loading, reload } = useNotesData(spaceId, version);
   const root = tree?.content ?? null;
-  const projectRoots = useMemo(() => (root?.folders ?? []).filter((f) => f.is_project).map((f) => f.path), [root]);
-  const { expanded, toggle } = useExpanded(spaceId, projectRoots);
+  const [currentPath, setCurrentPath] = useCurrentFolder(spaceId);
+  const resolved = useMemo(() => (root ? resolveFolder(root, currentPath) : null), [root, currentPath]);
   const [view, setView] = useState<"tree" | "recent">("tree");
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -229,7 +229,7 @@ const NotesBrowser = forwardRef<
             loading && !tree ? (
               <Skeleton rows={7} />
             ) : root ? (
-              <TreeView root={root} expanded={expanded} toggle={toggle} onOpen={(n) => onOpenNote(n.path, n.state === "draft")} onActions={openActions} />
+              <TreeView resolved={resolved!} onNavigate={setCurrentPath} onNewNote={(folder) => setOverlay({ k: "newNote", folder })} onOpen={(n) => onOpenNote(n.path, n.state === "draft")} onActions={openActions} />
             ) : null
           ) : loading && !recent ? (
             <Skeleton rows={5} tall />
@@ -246,7 +246,7 @@ const NotesBrowser = forwardRef<
             <div role="menu" aria-label="Create" className="flex flex-col items-end gap-3">
               {[
                 { label: "Meeting minutes", Icon: Mic, run: () => setOverlay({ k: "meeting" }) },
-                { label: "New note", Icon: NotePlus, run: () => setOverlay({ k: "newNote" }) },
+                { label: "New note", Icon: NotePlus, run: () => setOverlay({ k: "newNote", folder: resolved?.current.path || undefined }) },
                 { label: "Quick note", Icon: Bolt, run: () => onQuickNote(space?.default_folders?.quick_notes ?? "Inbox") },
               ].map(({ label, Icon, run }, i, all) => (
                 <button
@@ -344,55 +344,86 @@ function Skeleton({ rows, tall = false }: { rows: number; tall?: boolean }) {
 // ---- Tree -------------------------------------------------------------------------------------------------------------
 
 function TreeView({
-  root,
-  expanded,
-  toggle,
+  resolved,
+  onNavigate,
+  onNewNote,
   onOpen,
   onActions,
 }: {
-  root: FolderNode;
-  expanded: Set<string>;
-  toggle: (path: string) => void;
+  resolved: ReturnType<typeof resolveFolder>;
+  onNavigate: (path: string) => void;
+  onNewNote: (folder: string) => void;
   onOpen: (note: NoteSummary) => void;
   onActions: (t: Target) => void;
 }) {
   const { projects } = useSpace();
-  if (!root.folders.length && !root.notes.length) {
-    return <p className="mt-10 text-center text-text-muted">No notes yet. Tap + to write the first one.</p>;
-  }
-  const level = (folder: FolderNode, project: string | null): ReactNode => (
+  const { current, crumbs, project } = resolved;
+  const trail = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = trail.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, [current.path]);
+  const empty = !current.folders.length && !current.notes.length;
+  return (
     <>
-      {folder.folders.map((f) => {
-        const open = expanded.has(f.path);
-        const proj = f.is_project ? f.name : project;
-        return (
-          <div key={f.path}>
-            <FolderRow folder={f} open={open} color={f.is_project ? projectColor(f.name, projects) : null} onToggle={() => toggle(f.path)} onActions={() => onActions({ kind: "folder", folder: f })} />
-            {open && <div className="ml-[23px] border-l border-border pl-2">{level(f, proj)}</div>}
+      {crumbs.length > 0 && (
+        <nav aria-label="Folder path" data-testid="folder-breadcrumbs" className="chrome mb-1 flex h-8 items-center gap-1 border-b border-border/60 pb-1">
+          <button type="button" aria-label="Up one folder" onClick={() => onNavigate(crumbs.length > 1 ? crumbs[crumbs.length - 2].path : "")} className="flex h-7 w-7 flex-none items-center justify-center text-text-secondary">
+            <ChevronLeft size={16} />
+          </button>
+          <div ref={trail} className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto whitespace-nowrap text-xs">
+            <button type="button" aria-label="All folders" onClick={() => onNavigate("")} className="flex-none px-1 text-text-secondary">
+              All
+            </button>
+            {crumbs.map((c, i) => (
+              <span key={c.path} className="flex flex-none items-center gap-1">
+                <ChevronRight size={12} className="flex-none text-text-muted/60" />
+                {i === crumbs.length - 1 ? (
+                  <span aria-current="location" className="flex flex-none items-center gap-1.5 px-1 font-medium text-text-primary">
+                    {c.is_project && <ProjectDot color={projectColor(c.name, projects)} />}
+                    {c.name}
+                  </span>
+                ) : (
+                  <button type="button" onClick={() => onNavigate(c.path)} className="flex flex-none items-center gap-1.5 px-1 text-text-secondary">
+                    {c.is_project && <ProjectDot color={projectColor(c.name, projects)} />}
+                    {c.name}
+                  </button>
+                )}
+              </span>
+            ))}
           </div>
-        );
-      })}
-      {folder.notes.map((n) => (
-        <NoteRow key={n.path} note={n} project={project} projects={projects} onOpen={() => onOpen(n)} onActions={() => onActions({ kind: "note", note: n })} />
-      ))}
+          <button type="button" aria-label={`Actions for ${current.name}`} onClick={() => onActions({ kind: "folder", folder: current })} className="flex h-7 w-7 flex-none items-center justify-center text-text-secondary">
+            <Dots size={16} />
+          </button>
+        </nav>
+      )}
+      <div role="tree">
+        {empty && crumbs.length === 0 && <p className="mt-10 text-center text-text-muted">No notes yet. Tap + to write the first one.</p>}
+        {empty && crumbs.length > 0 && (
+          <div className="mt-8 flex flex-col items-center gap-2 text-center">
+            <p className="text-sm text-text-muted">This folder is empty.</p>
+            <button type="button" onClick={() => onNewNote(current.path)} className="h-9 rounded-lg border border-border-light px-3 text-sm font-medium text-accent">
+              + New note here
+            </button>
+          </div>
+        )}
+        {current.folders.map((f) => (
+          <FolderRow key={f.path} folder={f} color={f.is_project ? projectColor(f.name, projects) : null} onOpen={() => onNavigate(f.path)} onActions={() => onActions({ kind: "folder", folder: f })} />
+        ))}
+        {current.notes.map((n) => (
+          <NoteRow key={n.path} note={n} project={project} projects={projects} gap={current.folders.length > 0} onOpen={() => onOpen(n)} onActions={() => onActions({ kind: "note", note: n })} />
+        ))}
+      </div>
     </>
   );
-  return <div role="tree">{level(root, null)}</div>;
 }
 
-function FolderRow({ folder, open, color, onToggle, onActions }: { folder: FolderNode; open: boolean; color: string | null; onToggle: () => void; onActions: () => void }) {
+function FolderRow({ folder, color, onOpen, onActions }: { folder: FolderNode; color: string | null; onOpen: () => void; onActions: () => void }) {
   const press = useLongPress(onActions);
   return (
-    <div className="chrome flex h-9 items-center" role="treeitem" aria-expanded={open}>
-      <button
-        type="button"
-        {...press}
-        onClick={press.guard(onToggle)}
-        className="flex h-9 min-w-0 flex-1 items-center gap-2 text-left"
-        aria-label={`${folder.name}, ${countNotes(folder)} notes`}
-      >
-        {open ? <ChevronDown size={16} className="flex-none text-text-muted" /> : <ChevronRight size={16} className="flex-none text-text-muted" />}
-        {color ? <ProjectDot color={color} /> : <Folder size={18} className="flex-none text-text-secondary" />}
+    <div className="chrome flex h-9 items-center" role="treeitem">
+      <button type="button" {...press} onClick={press.guard(onOpen)} className="flex h-9 min-w-0 flex-1 items-center gap-2 text-left" aria-label={`${folder.name}, ${countNotes(folder)} notes`}>
+        {color ? <ProjectDot color={color} /> : <Folder size={17} className="flex-none text-text-secondary" />}
         <span className={`min-w-0 truncate text-sm text-text-primary ${color ? "font-semibold" : "font-medium"}`}>{folder.name}</span>
         {color && (
           <span className="flex h-[22px] flex-none items-center rounded-full border px-2 text-xs" style={{ color, borderColor: color, background: tint(color) }}>
@@ -400,8 +431,9 @@ function FolderRow({ folder, open, color, onToggle, onActions }: { folder: Folde
           </span>
         )}
         <span className="ml-auto flex-none font-mono text-xs text-text-muted">{countNotes(folder)}</span>
+        <ChevronRight size={15} className="flex-none text-text-muted" />
       </button>
-      <button type="button" aria-label={`Actions for ${folder.name}`} onClick={onActions} className="flex h-9 w-9 flex-none items-center justify-center text-text-secondary">
+      <button type="button" aria-label={`Actions for ${folder.name}`} onClick={onActions} className="flex h-9 w-8 flex-none items-center justify-center text-text-secondary">
         <Dots size={16} />
       </button>
     </div>
@@ -412,12 +444,12 @@ function StateBadge({ state }: { state: NoteSummary["state"] }) {
   return state === "draft" ? <Pill tone="accent">draft</Pill> : <Pill tone="muted">published</Pill>;
 }
 
-function NoteRow({ note, project, projects, onOpen, onActions }: { note: NoteSummary; project: string | null; projects: ReturnType<typeof useSpace>["projects"]; onOpen: () => void; onActions: () => void }) {
+function NoteRow({ note, project, projects, gap, onOpen, onActions }: { note: NoteSummary; project: string | null; gap: boolean; projects: ReturnType<typeof useSpace>["projects"]; onOpen: () => void; onActions: () => void }) {
   const press = useLongPress(onActions);
   const color = project ? projectColor(project, projects) : null;
   return (
-    <div className="chrome flex min-h-[48px] items-center border-b border-border" role="treeitem">
-      <button type="button" {...press} onClick={press.guard(onOpen)} className="flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 py-1.5 text-left">
+    <div className={`chrome flex min-h-[46px] items-center rounded-lg active:bg-surface-active ${gap ? "mt-1" : ""}`} role="treeitem">
+      <button type="button" {...press} onClick={press.guard(onOpen)} className="flex min-h-[46px] min-w-0 flex-1 items-center gap-2.5 py-1.5 text-left">
         <Doc size={18} className="flex-none text-text-muted" />
         <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="truncate text-sm font-medium text-text-primary">{note.title}</span>

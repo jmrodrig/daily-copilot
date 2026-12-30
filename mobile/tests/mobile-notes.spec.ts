@@ -22,6 +22,7 @@ async function boot(page: Page, mock = new Mock()) {
 const row = (page: Page, name: string) => page.getByRole("treeitem").filter({ hasText: name }).first();
 
 async function openRudder(page: Page) {
+  await row(page, "C7801").getByRole("button").first().click();
   await row(page, "Design").getByRole("button").first().click();
   await row(page, "Rudder stock scantlings").getByRole("button").first().click();
   await expect(page.getByTestId("viewer-title")).toHaveText("Rudder stock scantlings");
@@ -30,24 +31,45 @@ async function openRudder(page: Page) {
 // ---- 1. Tree ----------------------------------------------------------------------------------------------------------
 
 test.describe("notes tree", () => {
-  test("project roots start open, rows toggle, and the choice persists", async ({ page }) => {
+  test("drill-down: folders open in place, breadcrumbs jump back, the folder persists, rows are flat", async ({ page }) => {
     const { errors } = await boot(page);
-    // Collapsed Design: only the folder row.
+    await shot(page, "r6-02-notes-root");
+    // Root: flat folder rows, nothing nested yet, no breadcrumb bar.
+    await expect(page.getByTestId("folder-breadcrumbs")).toHaveCount(0);
     await expect(page.getByText("Stability booklet — freeboard check")).toHaveCount(0);
-    await shot(page, "01a-tree-collapsed");
+    await row(page, "C7801").getByRole("button").first().click();
+    const crumbs = page.getByTestId("folder-breadcrumbs");
+    await expect(crumbs).toBeVisible();
+    await expect(crumbs.locator('[aria-current="location"]')).toHaveText("C7801");
     await row(page, "Design").getByRole("button").first().click();
+    await expect(crumbs.locator('[aria-current="location"]')).toHaveText("Design");
     await expect(page.getByText("Stability booklet — freeboard check")).toBeVisible();
     await expect(page.getByText("draft", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("published", { exact: true }).first()).toBeVisible();
     await shot(page, "01b-tree-expanded");
     await shot(page, "r5-02-notes-compact");
+    await shot(page, "r6-03-notes-drilldown-breadcrumbs");
+    // Flat: note rows sit flush left with no divider line.
+    const noteRow = row(page, "Stability booklet");
+    expect(await noteRow.evaluate((el) => getComputedStyle(el).borderBottomWidth)).toBe("0px");
+    const treeBox = (await page.getByRole("tree").boundingBox())!;
+    expect((await noteRow.boundingBox())!.x - treeBox.x).toBeLessThanOrEqual(1);
     // Persisted per space.
     await page.reload();
+    await expect(page.getByTestId("folder-breadcrumbs").locator('[aria-current="location"]')).toHaveText("Design");
     await expect(page.getByText("Stability booklet — freeboard check")).toBeVisible();
-    // Round 5: folder rows are a compact 36px.
+    // Breadcrumb back to C7801, then Up one folder / All.
+    await page.getByTestId("folder-breadcrumbs").getByRole("button", { name: "C7801" }).click();
+    await expect(page.getByTestId("folder-breadcrumbs").locator('[aria-current="location"]')).toHaveText("C7801");
     const box = await row(page, "Design").getByRole("button").first().boundingBox();
     expect(box!.height).toBeGreaterThanOrEqual(35.5);
     expect(box!.height).toBeLessThanOrEqual(37);
+    await row(page, "Design").getByRole("button").first().click();
+    await page.getByRole("button", { name: "Up one folder" }).click();
+    await expect(page.getByTestId("folder-breadcrumbs").locator('[aria-current="location"]')).toHaveText("C7801");
+    await page.getByRole("button", { name: "All folders" }).click();
+    await expect(page.getByTestId("folder-breadcrumbs")).toHaveCount(0);
+    await expect(row(page, "R5301")).toBeVisible();
     expect(errors).toEqual([]);
   });
 
@@ -125,6 +147,7 @@ test.describe("action sheets", () => {
     await expect(sheet).toHaveCount(0);
 
     // An ordinary folder has all of them.
+    await row(page, "C7801").getByRole("button").first().click();
     await page.getByRole("button", { name: "Actions for Meetings" }).click();
     await expect(page.getByRole("button", { name: "Rename" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Delete" })).toBeVisible();
@@ -132,7 +155,7 @@ test.describe("action sheets", () => {
     await page.goBack();
 
     // Note sheet.
-    await row(page, "Design").getByRole("button").first().click();
+        await row(page, "Design").getByRole("button").first().click();
     await page.getByRole("button", { name: "Actions for Rudder stock scantlings" }).click();
     const noteSheet = page.getByRole("dialog", { name: "Note actions" });
     await expect(noteSheet.getByRole("button", { name: "Duplicate" })).toBeVisible();
@@ -169,6 +192,7 @@ test.describe("action sheets", () => {
 
   test("move picker disables the folder itself and what is inside it", async ({ page }) => {
     const { mock } = await boot(page);
+    await row(page, "C7801").getByRole("button").first().click();
     await page.getByRole("button", { name: "Actions for Design" }).click();
     await page.getByRole("button", { name: "Move…" }).click();
     const sheet = page.getByRole("dialog", { name: "Move to folder" });
@@ -180,6 +204,7 @@ test.describe("action sheets", () => {
 
   test("Back closes the sheet before it leaves the screen", async ({ page }) => {
     await boot(page);
+    await row(page, "C7801").getByRole("button").first().click();
     await page.getByRole("button", { name: "Actions for Meetings" }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.goBack();
@@ -267,14 +292,14 @@ test.describe("viewer", () => {
     await openRudder(page);
     await shot(page, "08a-viewer-top");
 
-    // Linked tasks (44px rows) with status, title and due date, inside the collapsed-by-default References.
+    // Linked tasks: the same single-line pill a note shows (status + title, no due date), inside the collapsed-by-default References.
     await page.getByTestId("references-toggle").click();
     const tasks = page.getByRole("region", { name: "References" });
     await expect(tasks).toContainText("Order the steel");
-    await expect(tasks).toContainText("In progress");
-    await expect(tasks).toContainText("overdue 2026-12-01");
+    await expect(tasks.locator(".reference-pill.task", { hasText: "Order the steel" })).toContainText("IN PROGRESS");
+    await expect(tasks).not.toContainText(/overdue/i);
     const taskRow = tasks.getByRole("button", { name: /Order the steel/ });
-    expect((await taskRow.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await taskRow.boundingBox())!.height).toBeLessThanOrEqual(34);
     await expect(page.getByRole("button", { name: /Edit/ })).toBeVisible();
     expect((await page.getByRole("button", { name: "Edit", exact: true }).boundingBox())!.height).toBeCloseTo(32, 0);
 
@@ -610,6 +635,7 @@ test.describe("editor", () => {
 
   test("a title that another note already has: inline banner, edits kept, no data lost", async ({ page }) => {
     const { mock } = await boot(page);
+    await row(page, "C7801").getByRole("button").first().click();
     await row(page, "Design").getByRole("button").first().click();
     await page.getByRole("button", { name: /Stability booklet — freeboard check/ }).first().click();
     await expect(page.getByTestId("note-editor")).toBeVisible();
@@ -798,6 +824,7 @@ test.describe("phone feedback", () => {
   });
   test("(b) a draft opens straight in the editor (no save, no keyboard); published stays a viewer", async ({ page }) => {
     const { mock } = await boot(page);
+    await row(page, "C7801").getByRole("button").first().click();
     await row(page, "Design").getByRole("button").first().click();
     await page.getByRole("button", { name: /Stability booklet — freeboard check/ }).first().click();
     await expect(page.getByTestId("note-editor")).toBeVisible();
@@ -869,6 +896,7 @@ test.describe("phone feedback", () => {
     const mock = new Mock();
     mock.notes["C7801/Design/Long pill.md"] = { frontmatter: { title: "Long pill", state: "published" }, content: `Read [${long}](https://example.com/rules "ref:url") now.\n`, modified: new Date().toISOString() };
     await boot(page, mock);
+    await row(page, "C7801").getByRole("button").first().click();
     await row(page, "Design").getByRole("button").first().click();
     await page.getByRole("button", { name: /Long pill/ }).first().click();
     const vp = page.getByTestId("note-body").locator(".reference-pill.url");
@@ -896,6 +924,7 @@ test.describe("phone feedback", () => {
       modified: new Date().toISOString(),
     };
     await boot(page, mock);
+    await row(page, "C7801").getByRole("button").first().click();
     await row(page, "Design").getByRole("button").first().click();
     await page.getByRole("button", { name: /Wide table/ }).first().click();
     const body = page.getByTestId("note-body");
@@ -928,5 +957,13 @@ test.describe("phone feedback", () => {
     const boxes = page.getByRole("checkbox", { name: "Checklist item" });
     await boxes.nth(1).click({ force: true });
     await expect(boxes.nth(1)).not.toBeChecked();
+  });
+
+  test("round 6: a checklist item keeps the space between inline elements (**foo** *bar*)", async ({ page }) => {
+    const mock = new Mock();
+    mock.notes[RUDDER_PATH].content = "- [x] **foo** *bar*\n";
+    await boot(page, mock);
+    await openRudder(page);
+    await expect(page.locator("li.task-list-item .task-list-content")).toHaveText("foo bar");
   });
 });

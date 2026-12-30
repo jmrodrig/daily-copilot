@@ -296,10 +296,10 @@ export default function NoteScreen({
               </span>
             ))}
           </div>
-          <div className="mt-4">
+          <div className="mt-2.5">
             <NoteReferences key={`${entry.id}:${entry.path}`} notePath={entry.path} onOpenTask={setTaskId} onOpenNote={onOpenNote} onOpenChat={onOpenChat} refreshKey={note.content.length} />
           </div>
-          <div className="mt-5">
+          <div className="mt-3.5">
             <NoteMarkdown content={note.content} handlers={{ onOpenTask: setTaskId, onOpenNote, onOpenImage: (src, alt) => setImage({ src, alt }) }} />
           </div>
         </div>

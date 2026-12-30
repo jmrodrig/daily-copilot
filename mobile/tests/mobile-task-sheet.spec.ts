@@ -415,6 +415,7 @@ test.describe("notes and tasks together", () => {
   const BRIEF = "R5301/Brief.md";
   async function openBrief(page: Page, mock = new Mock()) {
     await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "R5301" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Brief" }).first().getByRole("button").first().click();
     await expect(page.getByTestId("viewer-title")).toHaveText("R5301 brief");
     return mock;
@@ -434,6 +435,7 @@ test.describe("notes and tasks together", () => {
 
   test("a task opened from a note opens its note on top of the stack (no Tasks return) and Back pops it", async ({ page }) => {
     await bootNotes(page);
+    await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Rudder stock scantlings" }).first().getByRole("button").first().click();
     await page.getByTestId("references-toggle").click();
@@ -470,6 +472,7 @@ test.describe("notes and tasks together", () => {
     const mock = new Mock();
     mock.notes["C7801/Meetings/Weekly sync.md"].content = 'See [Chase class approval](/tasks/backlog?taskId=23 "ref:task") today.\n';
     await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Meetings" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Weekly sync" }).first().getByRole("button").first().click();
     await page.getByTestId("note-body").getByRole("button", { name: "Chase class approval" }).click();

@@ -555,3 +555,80 @@ Per Jose's screenshots on 2026-12-30 (strictly `mobile/` UI-only — zero `backe
   - `r5-04-task-checklist-fixed.png` (Task detail description with Task #498-style loose checklist rendering inline checkboxes + strikethrough + trailing colored span)
 - Restore any unrelated regenerated screenshots (`git checkout -- mobile/screenshots/<unrelated>.png`).
 - Run `npm run typecheck`, `npm run build`, and full `npx playwright test` in `mobile/`.
+
+
+---
+
+## Feedback Round 6 — Compact References, Inline Task Pills & Drill-Down Notes Breadcrumbs
+
+Per Jose's screenshots on 2026-12-30 (strictly `mobile/` UI-only — zero `backend/` or `desktop/` changes). Jose approved **Option 1** for Item C: drill-down folder navigation with clickable breadcrumbs, `0px` indent, and zero horizontal note dividers.
+
+### Item A — Compact `References` collapsible & no horizontal dividers (`mobile/src/notes/NoteReferences.tsx`, `mobile/src/notes/MobileNoteEditor.tsx`, `mobile/src/notes/NoteScreen.tsx`)
+1. **`NoteReferences.tsx`:**
+   - Toggle button (`references-toggle`): slim from `min-h-11` (`44px`) to `min-h-8 py-1` (`32px`, `gap-1.5`).
+   - Expanded panel (`id={panelId}`): `mt-1 mb-1 overflow-hidden rounded-xl border border-border/80 bg-surface-panel/60 px-2.5 py-2 space-y-2.5`.
+   - `SubHeader`: replace `min-h-9 pt-1 px-3` with compact `pb-1 font-mono text-xs tracking-[0.08em] text-text-muted` (keep `text-xs` = `12px` floor).
+   - `None`: compact `text-xs text-text-muted` (zero `pb-2.5 px-3` bloat).
+   - **Remove `border-t border-border/60 first:border-t-0` horizontal divider lines** from ALL three lists (`TASKS`, `NOTES`, `CONVERSATIONS`).
+   - `NOTES` rows (`<ul className="space-y-0.5">`): `flex min-h-8 w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left active:bg-surface-active`, `<Doc size={15} />`.
+   - `CONVERSATIONS` rows (`<ul className="space-y-0.5">`): `flex min-h-8 w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left active:bg-surface-active`, `<Chat size={15} />`.
+   - Error fallback row: `flex min-h-8 items-center gap-2 text-sm text-text-secondary` with compact `h-8 px-2 font-medium text-accent` Retry button.
+2. **`MobileNoteEditor.tsx`:**
+   - Tighten `+ Add tag` button (`h-7 px-2 text-xs font-medium text-accent`, down from `h-11`), tags row `mt-1.5 gap-1.5`, `<NoteReferences>` wrapper `mt-2` (down from `mt-3`), `<EditorContent>` wrapper `mt-3` (down from `mt-4`).
+   - Keep existing tag chip `Remove tag` `×` button height (`-my-2 h-11 w-9`) untouched so `mobile-notes.spec.ts:639` stays green.
+3. **`NoteScreen.tsx` (viewer):**
+   - Tighten `<NoteReferences>` wrapper `mt-2.5` (down from `mt-4`) and `<NoteMarkdown>` wrapper `mt-3.5` (down from `mt-5`).
+
+### Item B — Render linked tasks inside `References` inline like a note's task pill (`mobile/src/notes/NoteReferences.tsx`)
+- Import `PillIcon` and `StatusTag` from `./RefPill` and `statusColor` from `../lib/types`; remove unused `DueDate` and `StatusChip` imports.
+- Use `const { space, spaceId } = useSpace();`.
+- Render `TASKS` as `<ul className="flex flex-col items-start gap-1.5">` where each item renders as the exact single-line `.reference-pill.task` button used inside notes (NO second line, NO due/overdue date, NO horizontal divider):
+  ```tsx
+  <li key={t.id} className="max-w-full">
+    <button type="button" onClick={() => onOpenTask(t.id)} className="reference-pill task max-w-full" title={t.title}>
+      <PillIcon kind="task" color={statusColor(space?.status_colors, t.status)} />
+      <StatusTag status={t.status} />
+      <span className="reference-pill-label">{t.title}</span>
+    </button>
+  </li>
+  ```
+
+### Item C — Drill-down Notes folder browser with clickable breadcrumbs, 0px indent & no horizontal note lines (`mobile/src/notes/useNotesData.ts`, `mobile/src/notes/NotesBrowser.tsx`)
+1. **`mobile/src/notes/useNotesData.ts`:**
+   - Add `useCurrentFolder(spaceId: number)` persisting the active folder path per space in `localStorage` under `copilot.mobile.folder.${spaceId}` (default `""`, reloads on `spaceId` change).
+   - Export pure helper `resolveFolder(root: FolderNode, path: string): { current: FolderNode; crumbs: FolderNode[]; project: string | null }` walking `path.split("/")` from `root`, falling back cleanly to the deepest surviving ancestor (or `root`) if a folder was deleted/renamed/moved, and returning `crumbs` (ancestor chain from depth 1 to `current`) plus enclosing `project` name (nearest `is_project` node in `crumbs`, else `null`).
+   - Remove unused `useExpanded`.
+2. **`mobile/src/notes/NotesBrowser.tsx`:**
+   - Replace `useExpanded` with `useCurrentFolder(spaceId)` and `resolveFolder(root, currentPath)` (**do NOT** hook `useLayerHistory` onto `currentPath` so it never collides with `NoteScreen`'s back-stack history layer).
+   - When `view === "tree"` and `!searching`:
+     - When `crumbs.length > 0`, render a compact breadcrumb bar `<nav aria-label="Folder path" data-testid="folder-breadcrumbs" className="chrome mb-1 flex h-8 items-center gap-1 border-b border-border/60 pb-1">`:
+       - Up-one-level button (`aria-label="Up one folder"`, `h-7 w-7 flex-none`, `<ChevronLeft size={16} />`, jumps to parent crumb or `""`).
+       - Horizontal scrolling crumb list (`no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto whitespace-nowrap text-xs`, auto-scrolled right on path change):
+         - Clickable `All` root button (`aria-label="All folders"`, sets `""`).
+         - For each crumb: `<ChevronRight size={12} className="flex-none text-text-muted/60" />`, clickable button for ancestors, and `<span aria-current="location" className="flex flex-none items-center gap-1.5 px-1 font-medium text-text-primary">` (with `<ProjectDot />` if `c.is_project`) for the current folder.
+       - Current folder actions button (`aria-label={`Actions for ${current.name}`}`, `h-7 w-7 flex-none`, `<Dots size={16} />`).
+     - Render flat `0px`-indented list (`role="tree"`):
+       - Empty root: `"No notes yet. Tap + to write the first one."`
+       - Empty subfolder (`crumbs.length > 0 && !current.folders.length && !current.notes.length`): quiet `"This folder is empty."` message + compact `+ New note here` button (`onClick={() => setOverlay({ k: "newNote", folder: current.path })}`).
+       - Subfolders (`current.folders`): flat `FolderRow` (`h-9`, `0px` indent, **NO left expand/collapse chevron**; flush-left `<ProjectDot />` or `<Folder size={17} />`, folder name, optional `Project` badge, `ml-auto` note count, right `<ChevronRight size={15} />`, `⋮` actions button `h-9 w-8`, tapping drills into `f.path`; keep `role="treeitem"`).
+       - Notes (`current.notes`): flat `NoteRow` (`min-h-[46px]`, `0px` indent, **REMOVE `border-b border-border` horizontal lines completely**, subtle `mt-1` top gap when `current.folders.length > 0`, `rounded-lg active:bg-surface-active`, keep `role="treeitem"`).
+   - When tapping FAB `+` → `New note`, pass `folder: current?.path || undefined` so creating a note while inside a folder defaults into that folder (and at root `""` keeps `undefined` → `defaultFolder(tree)` = `C7801/Notes-in`).
+
+### Bonus Polish (`mobile/src/notes/NoteMarkdown.tsx`)
+- In `normalizeTaskLists`, preserve internal whitespace-only text nodes between inline elements inside `own` (e.g. `- [x] **foo** *bar*`) and only strip leading/trailing blank text nodes from `own` (instead of filtering out every `isBlank` node in the middle).
+
+### Playwright Tests & Screenshots (`mobile/` only)
+- Update navigation in tests that assumed `C7801` / `R5301` were pre-expanded at root (click `C7801` before `Design`/`Meetings`, click `R5301` before `Brief`, and click `All` breadcrumb if switching between root folders within the same test):
+  - `mobile/tests/mobile-notes.spec.ts` (update `openRudder`, action sheet tests, tree navigation & reload persistence test to verify drill-down into `C7801` → `Design`, breadcrumb jumps back to `C7801` & `All`, reload stays in `C7801/Design`, `0px` indent, `borderBottomWidth === "0px"` on `NoteRow`, and `References` assertions checking inline `.reference-pill.task` with `[IN PROGRESS]` and NO overdue date).
+  - `mobile/tests/mobile-references.spec.ts` (update `openRudder` & `Brief` navigation; update `references-toggle` height expectation to compact `30–36px`; assert every `li` inside `References` has `borderTopWidth === "0px"`; assert linked tasks render as single-line `.reference-pill.task` with `[STATUS]` and title, height `<= 34px`, and no `overdue` text).
+  - `mobile/tests/mobile-chat.spec.ts` (click `C7801` before `Design`).
+  - `mobile/tests/mobile-m2-feedback.spec.ts` (click `C7801` before `Meetings`/`Design`).
+  - `mobile/tests/mobile-m2-feedback2.spec.ts` (click `C7801` before `Design`).
+  - `mobile/tests/mobile-task-sheet.spec.ts` (click `R5301` before `Brief`).
+  - `mobile/tests/mobile-fab-meeting.spec.ts` (verify `Minutes` → `Done`/`Empty`/`Pub` and `Inbox` navigation under drill-down, clicking `All` breadcrumb when moving from `Minutes` to `Inbox` in the same test).
+- Add a Playwright assertion covering `- [x] **foo** *bar*` keeping the space between bold and italic in a checklist item.
+- Capture 3 focused screenshots:
+  - `r6-01-references-compact.png` (expanded `References` with inline `.reference-pill.task` items, notes, and 2 conversations showing compact padding and zero horizontal lines)
+  - `r6-02-notes-root.png` (Notes drill-down at root level `C7801`, `Inbox`, `R5301`)
+  - `r6-03-notes-drilldown-breadcrumbs.png` (Notes drilled into `C7801 › Design` showing clickable breadcrumb bar, `0px` indent, and zero horizontal dividers between notes)
+- Restore any unrelated regenerated screenshots (`git checkout -- mobile/screenshots/<unrelated>.png`), run `npm run typecheck`, `npm run build`, and full `npx playwright test` in `mobile/`.
