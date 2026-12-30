@@ -647,11 +647,26 @@ class NoteReferencesResponse(BaseModel):
     linked_notes: list[NoteReference] = Field(default_factory=list)
 
 
+class NotePreviewItem(BaseModel):
+    """One piece of a note's card snapshot (`NoteRecent.preview`), in the note's natural document order.
+
+    `image` items only ever carry a `/api/notes/image/...` `src` (never a local path or an external URL)."""
+
+    kind: Literal["heading", "text", "check", "bullet", "image", "widget"]
+    text: str = ""
+    checked: bool = False
+    src: str = ""
+    alt: str = ""
+
+
 class NoteRecent(NoteSummary):
     """One note in the editor's link picker (`GET /api/notes/recent`): most recently modified first."""
 
     tags: list[str] = Field(default_factory=list)
     modified: datetime = Field(description="When the file was last written")
+    preview: list[NotePreviewItem] = Field(
+        default_factory=list, description="The top of the note, in order, for the mobile cards view"
+    )
 
 
 class NoteFile(BaseModel):

@@ -595,7 +595,7 @@ const MobileNoteEditor = forwardRef<EditorHandle, Props>(function MobileNoteEdit
 
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5" role="group" aria-label="Tags">
           {tags.map((t) => (
-            <span key={t} className="flex h-8 items-center rounded-full border border-border-light bg-surface-raised pl-3 font-mono text-xs text-text-secondary">
+            <span key={t} className="flex h-[26px] items-center rounded-full border border-border-light bg-surface-raised pl-2.5 font-mono text-xs text-text-secondary">
               #{t}
               <button
                 type="button"

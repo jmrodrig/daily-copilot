@@ -477,7 +477,7 @@ test.describe("C) New task", () => {
     await page.waitForTimeout(400);
     const add = (await sheet.getByRole("button", { name: "Add task" }).boundingBox())!;
     expect(add.y + add.height).toBeLessThanOrEqual(480);
-    expect(add.height).toBeGreaterThanOrEqual(44);
+    expect(add.height).toBeGreaterThanOrEqual(40);
     expect(await sheet.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     await shot(page, "m2f-c7-create-360-keyboard");
   });

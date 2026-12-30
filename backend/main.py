@@ -1069,10 +1069,18 @@ def recent_notes(root: Path = Depends(space_content)) -> list[NoteRecent]:
             continue
         try:
             modified = datetime.fromtimestamp((root / path).stat().st_mtime)
-            tags = schemas.clean_tags(file_layer.read_note(path, notes_dir=root)["frontmatter"].get("tags"))
+            note = file_layer.read_note(path, notes_dir=root)  # read once: summary, tags and card preview
         except (file_layer.FileLayerError, OSError, UnicodeDecodeError):
             continue
-        notes.append(NoteRecent(**spaces.note_summary(path, root).model_dump(), tags=tags, modified=modified))
+        summary = spaces.summary_from_note(path, note)
+        notes.append(
+            NoteRecent(
+                **summary.model_dump(),
+                tags=schemas.clean_tags(note["frontmatter"].get("tags")),
+                modified=modified,
+                preview=spaces.note_preview(note["content"], title=summary.title),
+            )
+        )
     return sorted(notes, key=lambda note: note.modified, reverse=True)
 
 

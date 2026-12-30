@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import date
 from types import SimpleNamespace
 
@@ -1254,3 +1255,163 @@ def test_note_summary_never_titles_a_note_after_its_widget(tmp_path):
 
     assert spaces.note_summary("Meetings/Standup.md", tmp_path).title == "Standup"
     assert spaces.note_summary("Meetings/Review.md", tmp_path).title == "Agenda first"
+
+
+# --- phase-25 round 7: card snapshot (`NoteRecent.preview`) ------------------------------------------------------
+
+RUDDER = "/api/notes/image/rudder.svg?space_id=1"
+
+
+def preview(content, title=""):
+    return [item.model_dump(exclude_defaults=True) for item in spaces.note_preview(content, title=title)]
+
+
+def test_preview_keeps_natural_document_order():
+    """The card shows the top of the note as written: an image is shown where it is, never hoisted."""
+    prose_first = preview(f"Hull lines are faired.\n\n![rudder]({RUDDER})\n")
+    assert prose_first == [
+        {"kind": "text", "text": "Hull lines are faired."},
+        {"kind": "image", "src": RUDDER, "alt": "rudder"},
+    ]
+    image_first = preview(f"![rudder]({RUDDER})\n\nHull lines are faired.\n")
+    assert [item["kind"] for item in image_first] == ["image", "text"]
+
+    buried = "\n".join(f"- step {n}" for n in range(1, 20)) + f"\n![rudder]({RUDDER})\n"
+    items = preview(buried)
+    assert [item["kind"] for item in items] == ["bullet"] * 6
+    assert all(item["kind"] != "image" for item in items)
+
+
+def test_preview_shows_at_most_one_image():
+    items = preview(f"![a]({RUDDER})\n\n![b](/api/notes/image/b.png)\n\nAfter\n")
+    assert [item["kind"] for item in items] == ["image", "text"]
+    assert items[0]["src"] == RUDDER
+
+
+def test_preview_images_only_from_the_notes_api():
+    """CLAUDE.md §3: local paths, file://, /api/local-files and external URLs never reach a card."""
+    html_double = f'<img src="{RUDDER}" alt="Rudder">'
+    html_single = f"<img alt='Rudder' src='{RUDDER}'>"
+    assert preview(html_double) == [{"kind": "image", "src": RUDDER, "alt": "Rudder"}]
+    assert preview(html_single) == [{"kind": "image", "src": RUDDER, "alt": "Rudder"}]
+    for src in (
+        r"Y:\Projects\C7801\rudder.png",
+        r"Y:\My Projects\C7801\rudder drawing.png",
+        "file:///C:/Users/designer/rudder.png",
+        "/api/local-files/rudder.png?space_id=1",
+        "https://example.com/rudder.png",
+        "smb://server/share/rudder.png",
+    ):
+        for markup in (f"![rudder]({src})", f"![rudder](<{src}>)", f'<img src="{src}" alt="rudder">', f"<img src='{src}'>"):
+            items = preview(f"Before\n\n{markup}\n\nAfter\n")
+            assert all(item["kind"] != "image" for item in items), markup
+            assert not any(src in str(item) for item in items), markup
+
+
+def test_preview_checklists_bullets_and_headings():
+    content = "# Keel plan\n\n## Steps\n\n- [x] Order bolts\n- [ ] Fit **keel**\n* loose item\n2) numbered item\n"
+    assert preview(content, title="Keel plan") == [
+        {"kind": "heading", "text": "Steps"},
+        {"kind": "check", "text": "Order bolts", "checked": True},
+        {"kind": "check", "text": "Fit keel"},
+        {"kind": "bullet", "text": "loose item"},
+        {"kind": "bullet", "text": "numbered item"},
+    ]
+    # Only a leading heading that repeats the title is skipped.
+    assert preview("# Other heading\n\nBody", title="Keel plan")[0] == {"kind": "heading", "text": "Other heading"}
+    assert preview("Body\n\n# Keel plan\n", title="keel PLAN")[1] == {"kind": "heading", "text": "Keel plan"}
+
+
+def test_preview_strips_inline_markdown_html_and_task_pills():
+    content = (
+        'Call **Ana** about __bolts__, ~~old~~ `code` and [Fit keel](/tasks/12 "ref:task") '
+        "<span style='color:red'>urgent</span><br>now &amp; $x^2$ costs $5 and $10\n"
+        "second line of the paragraph\n"
+    )
+    assert preview(content) == [
+        {
+            "kind": "text",
+            "text": "Call Ana about bolts, old code and Fit keel urgent now & x^2 costs $5 and $10 "
+            "second line of the paragraph",
+        }
+    ]
+
+
+def test_preview_tables_and_math():
+    content = "| Part | Qty |\n| --- | :---: |\n| Bolt | 12 |\n\n$$\nE = mc^2\n$$\n"
+    assert preview(content) == [
+        {"kind": "text", "text": "Part | Qty"},
+        {"kind": "text", "text": "Bolt | 12"},
+        {"kind": "text", "text": "E = mc^2"},
+    ]
+
+
+def test_preview_truncates_to_budget():
+    items = spaces.note_preview("word " * 200, max_chars=50)
+    assert len(items) == 1 and items[0].text.endswith("…") and len(items[0].text) == 50
+    assert len(spaces.note_preview("\n".join(f"- {n}" for n in range(20)), max_items=4)) == 4
+
+
+def _listen(**data):
+    return "```listen\n" + json.dumps(data) + "\n```"
+
+
+def test_preview_meeting_notes():
+    recording = _listen(
+        dialogue="[00:00:01 - 00:00:04] **Ana:** Keel bolts are late.\n[00:00:05 - 00:00:09] **Rui:** Chase the yard.",
+        full_text="ignored",
+    )
+    # Typed notes are kept, the recording is a compact chip in its place.
+    typed = preview(f"# Standup\n\n{recording}\n\n- [ ] Chase the yard\nBolts due Friday\n", title="Standup")
+    assert typed == [
+        {"kind": "widget", "text": "Meeting recording"},
+        {"kind": "check", "text": "Chase the yard"},
+        {"kind": "text", "text": "Bolts due Friday"},
+    ]
+    # Transcript only: a clean dialogue snippet (no timestamps or bold), never raw JSON.
+    assert preview(f"# Standup\n\n{recording}\n", title="Standup") == [
+        {"kind": "text", "text": "Ana: Keel bolts are late. Rui: Chase the yard."}
+    ]
+    assert preview(_listen(full_text="Plain transcript.")) == [{"kind": "text", "text": "Plain transcript."}]
+    # An idle (empty) recording.
+    assert preview(_listen(status="idle")) == [{"kind": "widget", "text": "Meeting recording"}]
+    assert preview("```listen\n\n```") == [{"kind": "widget", "text": "Meeting recording"}]
+
+
+def test_preview_desktop_widgets_never_show_json():
+    content = (
+        '```whiteboard\n{"title": "Hull sketch", "strokes": [[1, 2]]}\n```\n'
+        '```spreadsheet\n{"cells": {"A1": "secret"}}\n```\n'
+        "```pdf\n{}\n```\n"
+        "~~~illustration\nnot json\n~~~\n"
+        "```python\nimport os\n\nprint(1)\nprint(2)\n```\n"
+    )
+    assert preview(content) == [
+        {"kind": "widget", "text": "Hull sketch"},
+        {"kind": "widget", "text": "Spreadsheet"},
+        {"kind": "widget", "text": "PDF"},
+        {"kind": "widget", "text": "Illustration"},
+        {"kind": "text", "text": "import os"},
+        {"kind": "text", "text": "print(1)"},
+    ]
+
+
+def test_recent_notes_preview_newest_first_and_space_scoped(client):
+    other = client.post("/api/spaces", json={"name": "Private"}).json()["id"]
+    write(1, "Old.md", "# Old\n\n- [x] Done\n")
+    write(1, "New.md", f"---\ntags: [hull]\n---\n# New\n\n![rudder]({RUDDER})\nFresh text\n")
+    write(other, "Secret.md", "# Secret\n\nOther space only\n")
+    os.utime(spaces.content_dir(1) / "Old.md", (1_700_000_000, 1_700_000_000))
+    os.utime(spaces.content_dir(1) / "New.md", (1_800_000_000, 1_800_000_000))
+
+    recent = client.get("/api/notes/recent", params={"space_id": 1}).json()
+    assert [(n["path"], n["title"], n["tags"]) for n in recent] == [("New.md", "New", ["hull"]), ("Old.md", "Old", [])]
+    assert recent[0]["preview"] == [
+        {"kind": "image", "text": "", "checked": False, "src": RUDDER, "alt": "rudder"},
+        {"kind": "text", "text": "Fresh text", "checked": False, "src": "", "alt": ""},
+    ]
+    assert recent[1]["preview"] == [{"kind": "check", "text": "Done", "checked": True, "src": "", "alt": ""}]
+    assert "Other space only" not in json.dumps(recent)
+
+    secret = client.get("/api/notes/recent", params={"space_id": other}).json()
+    assert [(n["path"], [i["text"] for i in n["preview"]]) for n in secret] == [("Secret.md", ["Other space only"])]

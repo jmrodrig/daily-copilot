@@ -416,3 +416,21 @@ When generating UI designs and wireframes based on this brief, Claude Design sho
 5. **Screen 5 (Task Detail Sheet):** Slide-up sheet with 2-column grid, dynamic custom fields, linked note pill, description, and comments thread.
 6. **Screen 6 (Co-Pilot Chat):** Chat stream with context banner, model/effort selectors, tool call progress pills, proposed edit approval card, and `/` slash prompt menu.
 7. **Screen 7 (Share Sheet Receiver):** Modal overlay showing shared link pill with fetched `<title>` + image thumbnail preview + New Note vs. Append to Existing Note toggle.
+
+---
+
+## 8. Compact Mobile Density & Padding Standard
+
+All mobile PWA screens follow the numeric budgets defined in `shared/design-tokens.json` (`density.mobile`), enforced automatically by Playwright (`mobile/tests/mobile-density-audit.spec.ts` using `mobile/tests/density.ts`):
+
+| Element | Max Height | Max Padding | Font Rules |
+| :--- | :--- | :--- | :--- |
+| **Header (`<header>`)** | `48px` | `8px` vertical | `>= 12px` |
+| **Header button** | `36px` | `10px` vertical / `16px` horizontal | `>= 12px` |
+| **Standard button (`[data-ui-button]`)** | `40px` (`xs`: `32px`, `sm`: `36px`, `md`: `40px`) | `10px` vertical / `16px` horizontal | `>= 12px` |
+| **Single-line `<input>` / `<select>`** | `40px` | `8px` vertical / `14px` horizontal (`38px` left when icon-leading) | `>= 16px` (prevents iOS focus zoom) |
+| **`<textarea>`** | grows naturally | `10px` vertical / `14px` horizontal | `>= 16px` |
+| **Card (`[data-card]`)** | grows naturally | `12px` all sides (`8px` grid gap) | `>= 12px` |
+| **Pill / tag chip** | `26px` | `10px` horizontal | `>= 12px` |
+
+- **Notes Cards view (Google Keep–style):** 2-column balanced staggered masonry displaying a faithful, in-order snapshot of each note's content (no image hoisting/prioritization; at most 1 `/api/notes/image/` preview in its natural position), title, and compact tag chips.

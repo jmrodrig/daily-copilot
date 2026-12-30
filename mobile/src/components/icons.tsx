@@ -245,6 +245,15 @@ export const Clock = (p: P) => (
   </Icon>
 );
 
+export const LayoutGrid = (p: P) => (
+  <Icon {...p}>
+    <rect x="4" y="4" width="7" height="9" rx="1.5" />
+    <rect x="13" y="4" width="7" height="5" rx="1.5" />
+    <rect x="4" y="15" width="7" height="5" rx="1.5" />
+    <rect x="13" y="11" width="7" height="9" rx="1.5" />
+  </Icon>
+);
+
 export const Stop = (p: P) => (
   <Icon fill="currentColor" stroke="none" {...p}>
     <rect x="6" y="6" width="12" height="12" rx="2" />

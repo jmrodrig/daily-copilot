@@ -632,3 +632,89 @@ Per Jose's screenshots on 2026-12-30 (strictly `mobile/` UI-only — zero `backe
   - `r6-02-notes-root.png` (Notes drill-down at root level `C7801`, `Inbox`, `R5301`)
   - `r6-03-notes-drilldown-breadcrumbs.png` (Notes drilled into `C7801 › Design` showing clickable breadcrumb bar, `0px` indent, and zero horizontal dividers between notes)
 - Restore any unrelated regenerated screenshots (`git checkout -- mobile/screenshots/<unrelated>.png`), run `npm run typecheck`, `npm run build`, and full `npx playwright test` in `mobile/`.
+
+---
+
+## Feedback Round 7 — Google Keep–Style Snapshot Cards View & Standardized Padding/Density Guard
+
+Per Jose's request on 2026-12-30:
+- Add a Google Keep–style **2-column side-by-side Cards view** showing a faithful **in-order snapshot** of each note (no image hoisting/prioritization — if an image appears in the snapshot position, show 1 cropped image in place; otherwise show natural top text/checklists/bullets/widgets), title, and tags.
+- Establish a **standardized, automated padding & density check** anchored in `shared/design-tokens.json` (`density.mobile`) covering headers, buttons, inputs, textareas, cards, and pills.
+- Strictly `backend/` (Jibby) and `mobile/` (Iris) — zero `desktop/` changes.
+
+### Backend changes — Jibby (`backend/` only)
+1. **Typed in-order note snapshot schema (`backend/schemas.py`):**
+   - Add `NotePreviewItem(BaseModel)`:
+     ```python
+     class NotePreviewItem(BaseModel):
+         kind: Literal["heading", "text", "check", "bullet", "image", "widget"]
+         text: str = ""
+         checked: bool = False
+         src: str = ""
+         alt: str = ""
+     ```
+   - Extend `NoteRecent(NoteSummary)` with backwards-compatible field `preview: list[NotePreviewItem] = Field(default_factory=list)`.
+2. **Faithful in-order snapshot extractor (`backend/spaces.py`):**
+   - Add `note_preview(content: str, *, title: str = "", max_items: int = 6, max_chars: int = 300) -> list[NotePreviewItem]`:
+     - Walks `content.splitlines()` strictly from top to bottom in **natural document order** (never hoists/prioritizes images from later in the note).
+     - Tracks remaining budget (`max_items`, `max_chars`; an image counts as ~100 chars / 2 items of visual height; emit at most 1 image in the snapshot).
+     - Skips a leading heading (`# ...`) ONLY if its cleaned text matches `title` (case-insensitive).
+     - Fenced blocks (```` ``` ```` / `~~~`):
+       - `listen`: parses JSON payload. If the note has NO other non-widget prose/items outside the listen fence, emit `{kind: "text", text: <snippet of dialogue without timestamps/** or full_text>}` (or `{kind: "widget", text: "Meeting recording"}` if idle/empty). If the note DOES have typed notes/content, emit a compact `{kind: "widget", text: "Meeting recording"}` (if within budget) and continue scanning the user's typed notes right below.
+       - `whiteboard`, `spreadsheet`, `pdf`, `illustration`: parse optional JSON `title` and emit `{kind: "widget", text: <title or capitalized kind>}` — never raw JSON.
+       - Other code fences (e.g., ```` ```python ````): emit up to 1–2 short cleaned `{kind: "text"}` lines, skipping fence markers.
+     - Images in natural order: match Markdown `![alt](src)` AND HTML `<img ... src="..." ...>` (single or double quotes). **Strict privacy rule (`CLAUDE.md` §3):** ONLY emit `{kind: "image", src, alt}` when `src.startswith("/api/notes/image/")` (never local Windows paths, `file://`, `smb://`, `/api/local-files/*`, or external URLs). Stop emitting additional images after 1 image.
+     - Checklists: `^\s*[-*+]\s+\[([ xX])\]\s+(.+)$` → `{kind: "check", text: _clean_inline(body), checked: mark.lower() == "x"}`.
+     - Bullets / numbered lists: `^\s*(?:[-*+]|\d+[.)])\s+(.+)$` → `{kind: "bullet", text: _clean_inline(body)}`.
+     - Headings: `^\s*#{1,6}\s+(.+)$` → `{kind: "heading", text: _clean_inline(body)}`.
+     - Markdown tables: skip separator lines (`| --- | --- |`); convert header/data rows into compact readable `{kind: "text"}` (`" | ".join(cells)`).
+     - Display math `$$` delimiters: skip bare `$$` lines; strip `$` around inline math.
+     - Prose paragraphs: clean inline Markdown/HTML (`[label](href "ref:...")` → `label`, `**`/`__`/`*`/`~~`/`` ` `` stripped, `<tag ...>text</tag>` → `text`, collapse whitespace) → `{kind: "text", text}` (merging consecutive lines of the same paragraph up to remaining `max_chars`).
+     - Truncates cleanly with `"…"` if a single item overflows remaining `max_chars`.
+3. **Optimize `GET /api/notes/recent` (`backend/main.py`):**
+   - Call `file_layer.read_note(path, notes_dir=root)` **once** per note (fixing the current double read), deriving `title`, `state`, `tags`, `modified`, and `preview=spaces.note_preview(note["content"], title=title)` directly from the single read.
+4. **Backend tests (`backend/tests/test_spaces.py`):**
+   - Natural document order: prose before image vs. image at line 1 vs. buried image at line 20 (NOT hoisted).
+   - Image security filter: `/api/notes/image/rudder.svg?space_id=1` allowed (Markdown & HTML `<img>`), while `Y:\...`, `file:///...`, `/api/local-files/...`, and `https://...` are NEVER emitted as `image`.
+   - Checklists (`- [x]` / `- [ ]`), bullets, headings (duplicate H1 skipped), inline formatting/HTML/task-pill link stripping.
+   - Meeting (`listen`) notes: typed notes preserved; transcript-only meeting uses clean dialogue snippet; idle listen emits `"Meeting recording"`.
+   - Desktop widgets (`whiteboard`, `spreadsheet`, `pdf`, `illustration`) emit clean `widget` labels, never raw JSON.
+   - `GET /api/notes/recent` returns `preview` list sorted newest-first, strictly scoped to `space_id`.
+   - Run `cd backend && python -m pytest -q -p no:warnings` and confirm all pass.
+
+### Mobile UI changes — Iris (`mobile/` only)
+1. **Types & Icons (`mobile/src/lib/types.ts`, `mobile/src/components/icons.tsx`):**
+   - Add `NotePreviewItem` and optional `preview?: NotePreviewItem[]` on `NoteRecent` in `mobile/src/lib/types.ts`.
+   - Add a crisp `LayoutGrid` (staggered 2-column Keep-style cards) SVG icon in `mobile/src/components/icons.tsx`.
+2. **Standardized compact `Button` & input primitives (`mobile/src/components/ui.tsx`):**
+   - Add `size?: "xs" | "sm" | "md"` prop to `Button` (default `"md"` = `h-10 rounded-xl px-3.5 text-sm font-semibold`; `"sm"` = `h-9 rounded-lg px-3 text-sm font-semibold`; `"xs"` = `h-8 rounded-lg px-2.5 text-xs font-semibold`) + `data-ui-button=""` attribute so no button defaults to bloated `h-12` (`48px`).
+   - Export `INPUT_CLASS` (`h-9 rounded-lg border border-border-light bg-surface-panel px-2.5 text-[16px] leading-5 text-text-primary placeholder:text-text-muted/70`) for compact single-line inputs.
+   - Audit any remaining oversized (`> 40px` height or excessive padding) `<Button>` / `<input>` in `MeetingSetupSheet.tsx`, `NewNoteSheet.tsx`, `ContentSheets.tsx`, etc. so every audited screen passes `mobile-density-audit.spec.ts` cleanly without breaking existing tests.
+3. **Google Keep–style 2-column Snapshot Cards view (`mobile/src/notes/NotesBrowser.tsx`):**
+   - Add `"cards"` as the middle tab in the compact `Notes view` segmented toggle: **`Tree`** (`TreeIcon`) · **`Cards`** (`LayoutGrid`) · **`Recent`** (`Clock`). Compact sizing: each tab `h-8 w-9` (`32px × 36px`, `tablist` width `~110px`, `h-8`).
+   - Persist selected view per space in `localStorage` (`copilot.mobile.notesView.${spaceId}`, defaulting to `"tree"`).
+   - Extend search matching (`results`) to also match `n.preview` text so searching finds text visible inside cards.
+   - Implement `CardsView` + `KeepCard` (`data-testid="note-card"`, `data-card=""`):
+     - **2-column staggered masonry layout** (`-mx-1 flex items-start gap-2 pt-1` with two `min-w-0 flex-1 flex flex-col gap-2` columns — `12px` side margins, `8px` gutter, ~`179px` cards at `390px`).
+     - **Chronological balanced placement:** iterate `recent.slice(0, 60)` newest-first and append each card to whichever column has the lower estimated height (ties → left column).
+     - **Card anatomy (economic `p-2.5` = `10px` padding, faithful in-order snapshot):**
+       - Title: `text-sm font-semibold leading-[18px] text-text-primary line-clamp-2`.
+       - Snapshot body (`mt-1.5 relative max-h-[128px] overflow-hidden space-y-1`): renders `note.preview` items strictly in natural document order:
+         - `heading`: `text-xs font-semibold leading-[16px] text-text-primary line-clamp-1`
+         - `text`: `text-xs leading-[16px] text-text-secondary line-clamp-4 break-words`
+         - `check`: compact row with `12px` mini checkbox (`border-border-strong` unchecked / `bg-accent border-accent` checked) + `text-xs leading-[16px]` (`line-through text-text-muted` when checked)
+         - `bullet`: compact `•` + `text-xs leading-[16px] text-text-secondary line-clamp-2`
+         - `image`: `<img src={apiUrl(item.src)} alt={item.alt} loading="lazy" className="block max-h-[84px] w-full rounded-md bg-surface-panel object-cover" />` right in its natural position (never prioritized/hoisted)
+         - `widget`: compact mono chip (`inline-flex items-center rounded border border-border-light bg-surface-panel px-1.5 py-0.5 font-mono text-xs text-text-muted`)
+         - Subtle bottom fade (`bg-gradient-to-t from-surface-raised to-transparent h-5`) when content is long enough to clip.
+       - Footer (`mt-2 flex flex-wrap items-center gap-1`): project dot (when in a project), up to 3 compact tag chips (`h-5 rounded-full border border-border-light px-1.5 font-mono text-xs text-text-secondary`, `#{t}`), `+N` overflow badge if `> 3` tags, and subtle `draft` mono tag (`text-accent`) when draft.
+     - Tap opens note (`draft` → editor, `published` → viewer); long-press (`useLongPress`) opens `ContentSheets` actions; add `data-card=""` to `RecentCard` as well (keeping its compact `p-2.5` padding).
+4. **Automated Standardized Padding & Density Audit (`mobile/tests/density.ts`, `mobile/tests/mobile-density-audit.spec.ts`):**
+   - `mobile/tests/density.ts`: reads `../../shared/design-tokens.json` (`density.mobile`) and exports `assertCompactDensity(page, screen)` checking every visible `<header>`, `[data-card]`, `[data-ui-button]`, header `<button>`, single-line `<input>`/`<select>`, `<textarea>`, and `12px` font floor, returning detailed diagnostics with element label/testid and actual vs. allowed px values.
+   - `mobile/tests/mobile-density-audit.spec.ts`: runs `assertCompactDensity` across Notes **Cards**, Notes Tree, Notes Recent, Note Viewer, Note Draft Editor, Meeting Setup Sheet, New Note Sheet, Tasks List, and Co-Pilot Tab.
+5. **Mock fixtures, Cards tests & screenshots (`mobile/tests/fixtures.ts`, `mobile/tests/mobile-notes.spec.ts`):**
+   - Add `preview(content, title)` helper matching backend `spaces.note_preview` (used by `Mock.recent()`) plus seed/test notes covering: (a) text-only quick note, (b) checklist + prose note, (c) note starting with an image (`/api/notes/image/rudder.svg?space_id=1`), (d) note with buried image (NOT hoisted), (e) completed meeting note, and (f) whiteboard note.
+   - Update toggle width check (`<= 116px`) for 3 compact tabs (`Tree`, `Cards`, `Recent`).
+   - Add dedicated `Cards view (Google Keep layout)` tests verifying 2-column side-by-side layout, faithful in-order snapshots (image-first shows `<img>`; buried image is NOT hoisted; checklists render checkboxes; tags and title render; card padding `<= 12px`; zero `/api/local-files/*`), tap-to-open, long-press actions, and view persistence per space across reload.
+   - Capture screenshots: `mobile/screenshots/r7-01-notes-cards-view.png` and `mobile/screenshots/r7-02-notes-cards-360.png`.
+   - Restore any unrelated regenerated screenshots to `HEAD`, run `npm run typecheck`, `npm run build`, and full `npx playwright test` (including `mobile-density-audit.spec.ts`).
