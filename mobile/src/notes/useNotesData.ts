@@ -54,39 +54,47 @@ export function useNotesData(spaceId: number, version: number) {
   return { tree, recent, error, loading, reload };
 }
 
-/** Per-space expanded folders, persisted. Without a saved choice the project roots start open. */
-export function useExpanded(spaceId: number, projectRoots: string[]) {
-  const key = `copilot.mobile.expanded.${spaceId}`;
-  const [saved, setSaved] = useState<string[] | null>(() => {
+/** The folder the Notes tree is showing, per space, persisted. "" is the top level. */
+export function useCurrentFolder(spaceId: number) {
+  const key = `copilot.mobile.folder.${spaceId}`;
+  const read = () => {
     try {
-      const raw = localStorage.getItem(key);
-      return raw ? (JSON.parse(raw) as string[]) : null;
+      return localStorage.getItem(key) ?? "";
     } catch {
-      return null;
+      return "";
     }
-  });
+  };
+  const [path, setPath] = useState(read);
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(key);
-      setSaved(raw ? (JSON.parse(raw) as string[]) : null);
-    } catch {
-      setSaved(null);
-    }
+    setPath(read());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
-  const expanded = new Set(saved ?? projectRoots);
-  const toggle = (path: string) => {
-    const next = new Set(expanded);
-    if (next.has(path)) next.delete(path);
-    else next.add(path);
-    const list = [...next];
-    localStorage.setItem(key, JSON.stringify(list));
-    setSaved(list);
+  const set = (next: string) => {
+    try {
+      localStorage.setItem(key, next);
+    } catch {
+      /* private mode: the choice just lasts this session */
+    }
+    setPath(next);
   };
-  const expand = (path: string) => {
-    if (expanded.has(path)) return;
-    toggle(path);
-  };
-  return { expanded, toggle, expand };
+  return [path, set] as const;
+}
+
+/**
+ * Walks `path` down from `root`. A folder that was deleted, renamed or moved falls back to the deepest ancestor that
+ * still exists. `crumbs` runs from the first level down to `current`; `project` is the nearest project folder among them.
+ */
+export function resolveFolder(root: FolderNode, path: string): { current: FolderNode; crumbs: FolderNode[]; project: string | null } {
+  const crumbs: FolderNode[] = [];
+  let current = root;
+  for (const part of path.split("/").filter(Boolean)) {
+    const next = current.folders.find((f) => f.name === part);
+    if (!next) break;
+    crumbs.push(next);
+    current = next;
+  }
+  const project = [...crumbs].reverse().find((c) => c.is_project)?.name ?? null;
+  return { current, crumbs, project };
 }
 
 /** All notes under a folder (recursive). */

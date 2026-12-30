@@ -15,7 +15,8 @@ export type Overlay =
   | { k: "move"; target: Target }
   | { k: "delete"; target: Target }
   | { k: "newFolder"; parent: string }
-  | { k: "newNote"; folder?: string };
+  | { k: "newNote"; folder?: string }
+  | { k: "meeting" };
 
 const pathOf = (t: Target) => (t.kind === "folder" ? t.folder.path : t.note.path);
 const nameOf = (t: Target) => (t.kind === "folder" ? t.folder.name : t.note.title);

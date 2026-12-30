@@ -4,6 +4,7 @@ import CopilotTab, { type ChatCommand } from "./chat/CopilotTab";
 import { BottomNav, ConnectionBanner, TopBar, type Tab } from "./components/Shell";
 import { useToast } from "./components/ui";
 import { useLayerHistory, useVisualViewportHeight } from "./lib/platform";
+import { useVoiceActions } from "./lib/voiceContext";
 import { parseShareUrlParams, payloadFromParams, takeSharedPayload, withoutShareParams, type SharedPayload } from "./lib/shareInbox";
 import NoteScreen, { type NoteEntry, type NoteReturn } from "./notes/NoteScreen";
 import NotesBrowser, { type NotesBrowserHandle } from "./notes/NotesBrowser";
@@ -33,6 +34,30 @@ export default function App() {
   else if (vvh > maxVvh.current.height) maxVvh.current.height = vvh;
   const { spaceId, setSpaceId, spaces } = useSpace();
   const toast = useToast();
+  const voice = useVoiceActions();
+
+  // A recording finished: its note may have been renamed after the meeting's topic, so the open screen and the lists follow it.
+  const { onResult } = voice;
+  useEffect(
+    () =>
+      onResult((_id, result, session) => {
+        if (result.note_path && result.note_path !== session.notePath) {
+          const to = result.note_path;
+          setStack((s) => s.map((e) => (e.path === session.notePath ? { ...e, path: to } : e)));
+          setLastNotePath((cur) => (cur === session.notePath ? to : cur));
+        }
+        setVersion((v) => v + 1);
+      }),
+    [onResult],
+  );
+
+  /** The meeting indicator's tap: back to the meeting note, whether it's under other notes or not open at all. */
+  const showNote = (path: string) => {
+    setTab("notes");
+    const at = stackRef.current.findIndex((e) => e.path === path);
+    if (at >= 0) setStack((s) => s.slice(0, at + 1).map((e, i) => (i === at ? { ...e, edit: true } : e)));
+    else openNote(path, true);
+  };
 
   // Tasks and Co-Pilot sit one step off Notes: Back returns to Notes rather than leaving the app.
   useLayerHistory(tab !== "notes", () => setTab("notes"));
@@ -40,6 +65,11 @@ export default function App() {
   const openNote = useCallback((path: string, edit: boolean, focusBody = false, returnTo?: NoteReturn) => {
     setTab("notes");
     setStack((s) => [...s, { id: ++entryId, path, edit, focusBody, returnTo }]);
+  }, []);
+  // A Quick note opens at once, with no file: the first words create it (in `folder`).
+  const quickNote = useCallback((folder: string) => {
+    setTab("notes");
+    setStack((s) => [...s, { id: ++entryId, path: "", edit: true, focusBody: true, quickFolder: folder }]);
   }, []);
   const stackRef = useRef(stack);
   stackRef.current = stack;
@@ -60,8 +90,8 @@ export default function App() {
     setChatCommand({ kind: "open", threadId, n: ++chatN.current });
     setTab("copilot");
   }, []);
-  const newChat = useCallback((notePath: string) => {
-    setChatCommand({ kind: "new", notePath, n: ++chatN.current });
+  const newChat = useCallback((notePath: string, prompt?: string) => {
+    setChatCommand({ kind: "new", notePath, ...(prompt ? { prompt } : {}), n: ++chatN.current });
     setTab("copilot");
   }, []);
 
@@ -125,10 +155,10 @@ export default function App() {
 
   return (
     <div className="flex flex-col overflow-hidden" style={{ height: vvh, background: "#0F171C", paddingTop: "var(--sat)", paddingLeft: "var(--sal)", paddingRight: "var(--sar)" }}>
-      {!(top && onNotes) && <TopBar />}
+      {!(top && onNotes) && <TopBar onOpenRecording={showNote} />}
       <ConnectionBanner />
       <main className="relative flex min-h-0 flex-1 flex-col bg-background">
-        <NotesBrowser ref={browser} version={version} hidden={tab !== "notes"} inert={stack.length > 0} onOpenNote={openNote} />
+        <NotesBrowser ref={browser} version={version} hidden={tab !== "notes"} inert={stack.length > 0} onOpenNote={openNote} onQuickNote={quickNote} />
         <TasksTab hidden={tab !== "tasks"} reopen={reopen} onOpenNote={(path, returnTo) => openNote(path, false, false, returnTo)} />
         {/* Always mounted: a stream in flight carries on while another tab is up. A new space starts a fresh chat. */}
         <CopilotTab
@@ -149,6 +179,7 @@ export default function App() {
             onOpenNote={(path) => openNote(path, false)}
             onOpenChat={openChat}
             onNewChat={newChat}
+            onOpenRecording={showNote}
             onPath={(path) => setStack((s) => s.map((e) => (e.id === entry.id ? { ...e, path } : e)))}
             onChanged={() => setVersion((v) => v + 1)}
           />

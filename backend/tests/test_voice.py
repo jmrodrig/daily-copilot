@@ -944,3 +944,566 @@ def test_listen_block_round_trip():
     assert blocks[0] == {**data, "status": "completed"}
     assert blocks[1]["id"] == "lw_other"
     assert voice.update_listen_block(content, "lw_missing", lambda old: old) is None
+
+
+# --- Meeting titles (phase-25) -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("transcript", ["", "   ", "Hi there", "Yes ok right", "Okay sure.\n"])
+def test_meeting_title_needs_a_real_transcript(transcript, monkeypatch):
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda name: "claude")
+    assert voice.generate_meeting_title(transcript, SimpleNamespace(gemini_api_key=None)) is None
+
+
+@pytest.mark.parametrize(
+    ("reply", "title"),
+    [
+        ('"Hull Framing Review."', "Hull Framing Review"),
+        ("# Title: **Stability Review**\nSecond line", "Stability Review"),
+        ("\n\n  `Weekly   sync`;  \n", "Weekly sync"),
+        ("- 'Budget planning':", "Budget planning"),
+        ("\u201cKeel Design\u201d", "Keel Design"),
+        ("ok", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_clean_meeting_title(reply, title):
+    assert voice.clean_meeting_title(reply) == title
+
+
+def test_clean_meeting_title_caps_its_length():
+    assert len(voice.clean_meeting_title("word " * 40)) <= 80
+
+
+TRANSCRIPT = "We reviewed the hull framing and the stability calculations for the new yacht."
+
+
+class FakeSecret:
+    def get_secret_value(self):
+        return "secret-key"
+
+
+def gemini_settings():
+    return SimpleNamespace(gemini_api_key=FakeSecret())
+
+
+def test_meeting_title_from_the_gemini_api(monkeypatch):
+    import litellm
+
+    import model_catalog
+
+    calls = []
+
+    def completion(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='"Hull Framing Review."\n'))])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(
+        model_catalog,
+        "active_gemini_api_models",
+        lambda defaults, settings=None: {"pro": "gemini/gemini-pro", "fast": "gemini/gemini-4-hydrogen"},
+    )
+
+    assert voice.generate_meeting_title(TRANSCRIPT * 100, gemini_settings()) == "Hull Framing Review"
+    (call,) = calls
+    assert call["model"] == "gemini/gemini-4-hydrogen"
+    assert call["api_key"] == "secret-key"
+    assert (call["max_tokens"], call["temperature"], call["timeout"]) == (40, 0.2, 15)
+    prompt = call["messages"][0]["content"]
+    assert "3 to 7 words" in prompt
+    assert len(prompt) < 4000 + 400  # only the first 4,000 characters of the transcript
+
+
+def test_meeting_title_falls_back_to_the_claude_cli(monkeypatch):
+    import shutil
+    import subprocess
+
+    runs = []
+
+    def run(args, **kwargs):
+        runs.append((args, kwargs))
+        return SimpleNamespace(returncode=0, stdout="Stability Review\n", stderr="")
+
+    monkeypatch.setattr(shutil, "which", lambda name: "C:/bin/claude.cmd" if name == "claude" else None)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "should-not-leak")
+
+    assert voice.generate_meeting_title(TRANSCRIPT, SimpleNamespace(gemini_api_key=None)) == "Stability Review"
+    ((args, kwargs),) = runs
+    assert args == [
+        "C:/bin/claude.cmd", "-p", "--model", "haiku", "--output-format", "text", "--no-session-persistence", "--tools", ""
+    ]
+    assert TRANSCRIPT in kwargs["input"]  # the prompt goes on stdin, not the command line
+    assert not any(TRANSCRIPT in arg for arg in args)
+    assert kwargs["timeout"] == 20
+    assert "ANTHROPIC_API_KEY" not in kwargs["env"]
+
+
+def test_meeting_title_without_any_model_is_none(monkeypatch):
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert voice.generate_meeting_title(TRANSCRIPT, SimpleNamespace(gemini_api_key=None)) is None
+
+
+def test_meeting_title_failures_are_none(monkeypatch, caplog):
+    import shutil
+    import subprocess
+
+    import litellm
+
+    def boom(**kwargs):
+        raise RuntimeError("provider down secret-key")
+
+    monkeypatch.setattr(litellm, "completion", boom)
+    assert voice.generate_meeting_title(TRANSCRIPT, gemini_settings()) is None
+    assert "secret-key" not in caplog.text
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], 20)
+
+    monkeypatch.setattr(shutil, "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", timeout)
+    assert voice.generate_meeting_title(TRANSCRIPT, SimpleNamespace(gemini_api_key=None)) is None
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout="Some Title", stderr="x"))
+    assert voice.generate_meeting_title(TRANSCRIPT, SimpleNamespace(gemini_api_key=None)) is None
+
+
+def meeting(client, notes_dir, path="Meetings/Quick meeting.md", **data):
+    write_note(notes_dir, path, f"{IDLE_BLOCK}\n\nTyped during the meeting.\n")
+    return client.post(
+        "/api/voice/transcribe",
+        data={"note_path": path, "widget_id": "lw_abc", **data},
+        files={"file": ("recording.webm", b"fake webm", "audio/webm")},
+    )
+
+
+@pytest.fixture
+def titled(monkeypatch):
+    import datetime
+
+    seen = []
+
+    def generate(transcript, settings=None):
+        seen.append(transcript)
+        return "Frame 12 Review"
+
+    monkeypatch.setattr(voice, "generate_meeting_title", generate)
+    monkeypatch.setattr(main, "_today", lambda: datetime.date(2026, 12, 29))
+    return seen
+
+
+def test_transcribe_auto_title_renames_the_meeting_note(client, session, notes_dir, titled):
+    import database
+    from models import HistoryRecord
+    from sqlalchemy import select
+
+    write_note(notes_dir, "Meetings/Quick meeting.md", f"{IDLE_BLOCK}\n\nTyped during the meeting.\n")
+    task_id = client.post(
+        "/api/tasks", json={"space_id": 1, "title": "Follow up", "note_path": "Meetings/Quick meeting.md"}
+    ).json()["id"]
+    chat = {
+        "id": "t-1", "title": "t", "createdAt": 1, "updatedAt": 1, "entries": [],
+        "linkedNotes": ["Meetings/Quick meeting.md"],
+    }
+    assert client.put("/api/chat/history", json={"space_id": 1, "threads": [chat], "active_id": None}).status_code == 200
+
+    response = client.post(
+        "/api/voice/transcribe",
+        data={"note_path": "Meetings/Quick meeting.md", "widget_id": "lw_abc", "auto_title": "true"},
+        files={"file": ("recording.webm", b"fake webm", "audio/webm")},
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["note_path"] == "Meetings/Frame 12 Review.md"
+    assert result["note_title"] == "Frame 12 Review"
+    assert result["note_updated"] is True
+    assert titled == [FAKE_RESULT["dialogue"]]
+    assert not (notes_dir / "Meetings" / "Quick meeting.md").exists()
+    note = file_layer.read_note("Meetings/Frame 12 Review.md", notes_dir=notes_dir)
+    assert note["frontmatter"]["title"] == "Frame 12 Review"
+    assert "Typed during the meeting." in note["content"]
+    assert json.loads(voice.LISTEN_FENCE.search(note["content"]).group(1))["status"] == "completed"
+    assert client.get(f"/api/tasks/{task_id}").json()["note_path"] == "Meetings/Frame 12 Review.md"
+    threads = client.get("/api/chat/history?space_id=1").json()["threads"]
+    assert threads[0]["linkedNotes"] == ["Meetings/Frame 12 Review.md"]
+    with database.SessionLocal() as db:
+        records = list(
+            db.scalars(
+                select(HistoryRecord)
+                .where(HistoryRecord.entity_id == "Meetings/Frame 12 Review.md")
+                .order_by(HistoryRecord.id)
+            )
+        )
+    assert [(r.action, r.source) for r in records] == [("rename", "voice"), ("update", "voice")]
+    assert records[-1].snapshot["frontmatter"]["title"] == "Frame 12 Review"
+
+
+def test_transcribe_auto_title_avoids_taken_names(client, session, notes_dir, titled):
+    write_note(notes_dir, "Meetings/Frame 12 Review.md", "Earlier meeting")
+    write_note(notes_dir, "Meetings/Frame 12 Review (2026-12-29).md", "Earlier today")
+
+    first = meeting(client, notes_dir, "Meetings/A.md", auto_title="true").json()
+    second = meeting(client, notes_dir, "Meetings/B.md", auto_title="true").json()
+
+    assert first["note_path"] == "Meetings/Frame 12 Review (2026-12-29 2).md"
+    assert second["note_path"] == "Meetings/Frame 12 Review (2026-12-29 3).md"
+    assert file_layer.read_note("Meetings/Frame 12 Review.md", notes_dir=notes_dir)["content"] == "Earlier meeting"
+
+
+def test_transcribe_auto_title_keeps_a_note_already_so_named(client, session, notes_dir, titled):
+    result = meeting(client, notes_dir, "frame 12 review.md", auto_title="true").json()
+
+    assert result["note_path"] == "frame 12 review.md"
+    assert result["note_title"] == "Frame 12 Review"
+    assert file_layer.read_note("frame 12 review.md", notes_dir=notes_dir)["frontmatter"]["title"] == "Frame 12 Review"
+
+
+def test_transcribe_auto_title_without_a_title_keeps_the_note(client, session, notes_dir, monkeypatch):
+    monkeypatch.setattr(voice, "generate_meeting_title", lambda transcript, settings=None: None)
+
+    result = meeting(client, notes_dir, auto_title="true").json()
+
+    assert (result["note_path"], result["note_title"]) == ("Meetings/Quick meeting.md", None)
+    note = file_layer.read_note("Meetings/Quick meeting.md", notes_dir=notes_dir)
+    assert note["frontmatter"]["title"] == "Meeting"  # as write_note left it
+
+
+def test_transcribe_auto_title_skips_short_transcripts(client, session, notes_dir, titled, monkeypatch):
+    def short(path, progress=None):
+        return {**FAKE_RESULT, "full_text": "Hi.", "audio_file": path.name, "audio_url": voice.audio_url(path.name)}
+
+    monkeypatch.setattr(voice, "transcribe_audio", short)
+
+    result = meeting(client, notes_dir, auto_title="true").json()
+
+    assert titled == []
+    assert result["note_path"] == "Meetings/Quick meeting.md"
+
+
+def test_transcribe_without_auto_title_leaves_the_note_alone(client, session, notes_dir, titled):
+    result = meeting(client, notes_dir).json()
+    explicit = meeting(client, notes_dir, "Meetings/Other.md", auto_title="false").json()
+
+    assert titled == []
+    assert (result["note_path"], result["note_title"]) == ("Meetings/Quick meeting.md", None)
+    assert explicit["note_path"] == "Meetings/Other.md"
+    assert file_layer.read_note("Meetings/Quick meeting.md", notes_dir=notes_dir)["frontmatter"]["title"] == "Meeting"
+
+
+def test_transcribe_auto_title_ignored_when_the_widget_is_gone(client, session, notes_dir, titled):
+    write_note(notes_dir, "Other.md", "No widget here.")
+
+    result = client.post(
+        "/api/voice/transcribe",
+        data={"note_path": "Other.md", "widget_id": "lw_gone", "auto_title": "true"},
+        files={"file": ("recording.webm", b"fake webm", "audio/webm")},
+    ).json()
+
+    assert titled == []
+    assert (result["note_path"], result["note_updated"]) == ("Other.md", False)
+
+
+# --- Seekable browser recordings & fallback meeting titles (phase 25, feedback round 3) ---------------------------
+
+
+def live_webm(path: Path, seconds: float = 2.0) -> Path:
+    """A WebM/Opus file written as a browser's MediaRecorder writes it: no Duration, no Cues."""
+    import av
+
+    with av.open(str(path), "w", format="webm", options={"live": "1"}) as out:
+        stream = out.add_stream("libopus", rate=48000)
+        stream.layout = "mono"
+        for i in range(int(seconds * 50)):
+            frame = av.AudioFrame.from_ndarray(np.zeros((1, 960), dtype=np.int16), format="s16", layout="mono")
+            frame.sample_rate = 48000
+            frame.pts = i * 960
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode(None):
+            out.mux(packet)
+    return path
+
+
+def webm_duration(path: Path):
+    import av
+
+    with av.open(str(path)) as container:
+        return container.duration
+
+
+def test_ensure_seekable_audio_gives_a_browser_webm_its_duration(tmp_path):
+    tmp_path = tmp_path / "recordings"
+    tmp_path.mkdir()
+    path = live_webm(tmp_path / "voice_1.webm")
+    assert webm_duration(path) is None
+
+    assert voice.ensure_seekable_audio(path) is True
+
+    assert webm_duration(path) / 1_000_000 == pytest.approx(2.0, abs=0.1)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["voice_1.webm"]  # no temp file left behind
+    assert voice.ensure_seekable_audio(path) is False  # already seekable: left alone
+
+
+def test_ensure_seekable_audio_never_raises(tmp_path):
+    tmp_path = tmp_path / "recordings"
+    tmp_path.mkdir()
+    stub = tmp_path / "stub.webm"
+    stub.write_bytes(b"fake webm")
+    wav = tmp_path / "a.wav"
+    voice.save_wav(np.zeros(160, dtype=np.float32), 16000, wav)
+
+    assert voice.ensure_seekable_audio(stub) is False
+    assert stub.read_bytes() == b"fake webm"
+    assert voice.ensure_seekable_audio(wav) is False
+    assert voice.ensure_seekable_audio(tmp_path / "missing.webm") is False
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.wav", "stub.webm"]
+
+
+def test_audio_endpoint_makes_old_webm_recordings_seekable(client):
+    path = live_webm(voice.recordings_dir() / "voice_20261229_174706.webm")
+
+    response = client.get("/api/voice/audio/voice_20261229_174706.webm", headers={"Range": "bytes=0-99"})
+
+    assert response.status_code == 206
+    assert response.headers["accept-ranges"] == "bytes"
+    assert response.headers["content-type"] == "audio/webm"
+    assert len(response.content) == 100
+    assert webm_duration(path) / 1_000_000 == pytest.approx(2.0, abs=0.1)
+    assert client.get("/api/voice/audio/missing.webm").status_code == 404
+    assert client.get("/api/voice/audio/..%5Csecret.webm").status_code == 400
+
+
+def test_transcribe_upload_makes_the_webm_seekable(client, notes_dir, monkeypatch):
+    import io
+
+    source = live_webm(voice.recordings_dir() / "source.webm")
+    body = source.read_bytes()
+    source.unlink()
+    seen = {}
+
+    def fake_transcribe(path, progress=None):
+        seen["duration"] = webm_duration(path)
+        return {**FAKE_RESULT, "audio_file": path.name, "audio_url": voice.audio_url(path.name)}
+
+    monkeypatch.setattr(voice, "transcribe_audio", fake_transcribe)
+
+    response = client.post("/api/voice/transcribe", files={"file": ("recording.webm", io.BytesIO(body), "audio/webm")})
+
+    assert response.status_code == 200
+    assert seen["duration"] / 1_000_000 == pytest.approx(2.0, abs=0.1)
+
+
+def test_fallback_meeting_title():
+    import datetime
+
+    assert voice.fallback_meeting_title("2026-12-29T17:47:06") == "Untitled Meeting on 29 December 2026, 17:47"
+    assert voice.fallback_meeting_title(datetime.datetime(2027, 3, 5, 9, 4)) == "Untitled Meeting on 5 March 2027, 09:04"
+    assert voice.fallback_meeting_title(None).startswith("Untitled Meeting on ")
+    assert voice.fallback_meeting_title("not a date").startswith("Untitled Meeting on ")
+
+
+def untitled_meeting(client, notes_dir, path="Meetings/Untitled.md"):
+    file_layer.write_note(path, f"{IDLE_BLOCK}\n", {"state": "draft"}, "write_directly", notes_dir=notes_dir)
+    return client.post(
+        "/api/voice/transcribe",
+        data={"note_path": path, "widget_id": "lw_abc", "auto_title": "true"},
+        files={"file": ("recording.webm", b"fake webm", "audio/webm")},
+    )
+
+
+def test_transcribe_auto_title_falls_back_to_an_untitled_meeting_title(client, session, notes_dir, monkeypatch):
+    import datetime
+
+    monkeypatch.setattr(voice, "generate_meeting_title", lambda transcript, settings=None: None)
+    monkeypatch.setattr(main, "_today", lambda: datetime.date(2026, 12, 29))
+
+    result = untitled_meeting(client, notes_dir).json()
+
+    title = voice.fallback_meeting_title(result["recorded_at"])
+    assert title.startswith("Untitled Meeting on ")
+    assert result["note_title"] == title
+    assert result["note_path"] == f"Meetings/{main.sanitize_note_filename(title)}.md"
+    assert not (notes_dir / "Meetings" / "Untitled.md").exists()
+    note = file_layer.read_note(result["note_path"], notes_dir=notes_dir)
+    assert note["frontmatter"]["title"] == title
+    import spaces
+
+    assert spaces.note_summary(result["note_path"], notes_dir).title == title
+
+
+def test_transcribe_auto_title_short_transcript_falls_back_too(client, session, notes_dir, titled, monkeypatch):
+    def short(path, progress=None):
+        return {**FAKE_RESULT, "full_text": "Hi.", "audio_file": path.name, "audio_url": voice.audio_url(path.name)}
+
+    monkeypatch.setattr(voice, "transcribe_audio", short)
+
+    result = untitled_meeting(client, notes_dir).json()
+
+    assert titled == []  # too short to ask a model
+    assert result["note_title"].startswith("Untitled Meeting on ")
+    assert result["note_path"].startswith("Meetings/Untitled Meeting on ")
+
+
+# --- Suggested note titles (phase 25, feedback round 4) -----------------------------------------------------------
+
+
+def listen_block(**data):
+    return voice.listen_block_markdown({"id": "lw_abc", "status": "done", "source": "mic", **data})
+
+
+WIDGET_JSON = (
+    '```whiteboard\n{"elements":[{"type":"rect","label":"WHITEBOARDSECRET"}]}\n```\n\n'
+    '```spreadsheet\n{"sheet":"SPREADSHEETSECRET"}\n```\n\n'
+    '```pdf\n{"file":"PDFSECRET.pdf"}\n```\n\n'
+    '~~~illustration\n{"svg":"ILLUSTRATIONSECRET"}\n~~~\n'
+)
+
+
+def test_extract_title_source_keeps_prose():
+    content = "# Shelf plan\n\n- Measure   the rack\n-  Order brackets\n\n\nSome  closing words.\n"
+    assert voice.extract_title_source(content) == "# Shelf plan\n- Measure the rack\n- Order brackets\nSome closing words."
+
+
+def test_extract_title_source_adds_the_recording_transcript():
+    content = f"{listen_block(dialogue=FAKE_RESULT['dialogue'])}\n\nTyped during the meeting.\n"
+    source = voice.extract_title_source(content)
+    assert source.startswith("Typed during the meeting.")  # typed notes first, then the transcript
+    assert "Alice: Hello." in source and "Let's review `frame 12`." in source
+    assert "[00:00" not in source and "**" not in source and '"status"' not in source
+
+    content = f"Notes.\n\n{listen_block(full_text='We discussed the keel design at length.')}\n"
+    assert voice.extract_title_source(content) == "Notes.\nWe discussed the keel design at length."
+
+
+def test_extract_title_source_skips_opaque_widgets():
+    source = voice.extract_title_source(f"Rack layout\n\n{WIDGET_JSON}\nAfter the widgets.\n```python\nprint('x')\n```\n")
+    assert source == "Rack layout\nAfter the widgets.\nprint('x')"
+    assert "SECRET" not in source
+
+
+def test_extract_title_source_idle_recording_says_nothing():
+    assert voice.extract_title_source(IDLE_BLOCK) == ""
+    assert voice.extract_title_source(f"{IDLE_BLOCK}\n\n{WIDGET_JSON}") == ""
+    assert voice.extract_title_source("```listen\nnot json\n```") == ""
+    assert voice.extract_title_source("") == ""
+
+
+@pytest.mark.parametrize("content", ["", "Hi there", IDLE_BLOCK, WIDGET_JSON, f"{IDLE_BLOCK}\nOk."])
+def test_note_title_needs_enough_content(content, monkeypatch):
+    import shutil
+    import subprocess
+
+    monkeypatch.setattr(shutil, "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no model call for a short note"))
+    assert voice.generate_note_title(content, SimpleNamespace(gemini_api_key=None)) is None
+
+
+def test_note_title_from_the_gemini_api(monkeypatch):
+    import litellm
+
+    import model_catalog
+
+    calls = []
+
+    def completion(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="**Shelf and rack dimensions.**"))])
+
+    monkeypatch.setattr(litellm, "completion", completion)
+    monkeypatch.setattr(
+        model_catalog, "active_gemini_api_models", lambda defaults, settings=None: {"fast": "gemini/gemini-4-flash"}
+    )
+
+    content = f"Measure the shelf and the rack before ordering.\n\n{WIDGET_JSON}" + "More words here. " * 500
+    assert voice.generate_note_title(content, gemini_settings()) == "Shelf and rack dimensions"
+    (call,) = calls
+    assert call["model"] == "gemini/gemini-4-flash"
+    prompt = call["messages"][0]["content"]
+    assert prompt.startswith("Below is the content of a note")
+    assert "Measure the shelf and the rack" in prompt and "SECRET" not in prompt
+    assert len(prompt) < 4000 + 400
+
+
+def test_note_title_falls_back_to_the_claude_cli(monkeypatch):
+    import shutil
+    import subprocess
+
+    runs = []
+
+    def run(args, **kwargs):
+        runs.append((args, kwargs))
+        return SimpleNamespace(returncode=0, stdout="'Frame 12 Review'\n", stderr="")
+
+    monkeypatch.setattr(shutil, "which", lambda name: "claude" if name == "claude" else None)
+    monkeypatch.setattr(subprocess, "run", run)
+
+    content = f"{listen_block(dialogue=FAKE_RESULT['dialogue'])}\n\nTyped during the meeting.\n"
+    assert voice.generate_note_title(content, SimpleNamespace(gemini_api_key=None)) == "Frame 12 Review"
+    ((args, kwargs),) = runs
+    assert args[:4] == ["claude", "-p", "--model", "haiku"]
+    assert "Typed during the meeting." in kwargs["input"] and "review `frame 12`" in kwargs["input"]
+
+
+def test_note_title_failures_are_none(monkeypatch):
+    import shutil
+    import subprocess
+
+    import litellm
+
+    monkeypatch.setattr(litellm, "completion", lambda **k: (_ for _ in ()).throw(RuntimeError("down")))
+    assert voice.generate_note_title(TRANSCRIPT, gemini_settings()) is None
+
+    monkeypatch.setattr(shutil, "which", lambda name: "claude")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout="X Y Z", stderr=""))
+    assert voice.generate_note_title(TRANSCRIPT, SimpleNamespace(gemini_api_key=None)) is None
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert voice.generate_note_title(TRANSCRIPT, SimpleNamespace(gemini_api_key=None)) is None
+
+
+@pytest.fixture
+def suggested(monkeypatch):
+    """`voice._complete_title` answering "Suggested Title", with the prompts it was asked."""
+    prompts = []
+
+    def complete(prompt, settings=None):
+        prompts.append(prompt)
+        return "Suggested Title"
+
+    monkeypatch.setattr(voice, "_complete_title", complete)
+    return prompts
+
+
+def test_suggest_title_endpoint_for_a_prose_note(client, notes_dir, suggested):
+    response = client.post("/api/notes/suggest-title", json={"content": "Measure the shelf and the rack today."})
+    assert response.status_code == 200
+    assert response.json() == {"title": "Suggested Title"}
+    assert "Measure the shelf and the rack today." in suggested[0]
+    assert list(notes_dir.rglob("*.md")) == []  # read-only: nothing written
+
+
+def test_suggest_title_endpoint_for_a_meeting_note(client, suggested):
+    content = f"{listen_block(dialogue=FAKE_RESULT['dialogue'])}\n\n{WIDGET_JSON}\nOk.\n"
+    response = client.post("/api/notes/suggest-title", json={"content": content})
+    assert response.json() == {"title": "Suggested Title"}
+    assert "Alice: Hello." in suggested[0] and "SECRET" not in suggested[0]
+
+
+def test_suggest_title_endpoint_for_too_little_content(client, suggested):
+    for content in ["", "Hi there", IDLE_BLOCK]:
+        response = client.post("/api/notes/suggest-title", json={"content": content})
+        assert response.status_code == 200
+        assert response.json() == {"title": None}
+    assert suggested == []
+
+
+def test_suggest_title_endpoint_validates_its_body(client, suggested):
+    assert client.post("/api/notes/suggest-title", json={}).status_code == 422
+    assert client.post("/api/notes/suggest-title", json={"content": "x" * 200_001}).status_code == 422

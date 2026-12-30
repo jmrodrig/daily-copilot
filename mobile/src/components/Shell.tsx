@@ -3,7 +3,8 @@ import { useState } from "react";
 import { useConnection, type ConnectionState } from "../lib/connection";
 import { dismissTopLayer } from "../lib/platform";
 import { useSpace } from "../lib/space";
-import { AshlarMark, Chat, Check, ChevronDown, Notes, Tasks, Wifi } from "./icons";
+import { useVoice, type VoiceStatus } from "../lib/voiceContext";
+import { AshlarMark, Chat, Check, ChevronDown, Notes, Tasks, Users, Wifi } from "./icons";
 import Sheet, { SheetHeader } from "./Sheet";
 
 const STATUS: Record<ConnectionState, { label: string; color: string }> = {
@@ -26,16 +27,40 @@ function StatusDot({ state }: { state: ConnectionState }) {
   );
 }
 
-/** Top app bar (52px; the status-bar inset is the shell's padding above it): the mark with the connection status, and the space switcher. */
-export function TopBar() {
+const MEETING_STATE: Record<Exclude<VoiceStatus, "idle">, string> = {
+  recording: "Meeting in progress",
+  paused: "Meeting paused",
+  processing: "Transcribing the meeting",
+  failed: "The meeting couldn't be transcribed",
+};
+
+/** A compact two-people icon with a status dot: the app's one "meeting in progress" indicator (never a microphone). Tap goes to the meeting. */
+export function MeetingIndicator({ status, label, onClick, testId }: { status: Exclude<VoiceStatus, "idle">; label: string; onClick: () => void; testId: string }) {
+  const icon = status === "recording" ? "text-accent" : status === "failed" ? "text-danger" : "text-accent/70";
+  const dot = status === "recording" ? "bg-accent animate-pulse2 shadow-[0_0_6px_1px_rgba(242,181,68,0.7)]" : status === "failed" ? "bg-danger" : "bg-accent/70";
+  return (
+    <button type="button" aria-label={label} data-testid={testId} data-state={status} onClick={onClick} className={`relative flex h-9 w-9 flex-none items-center justify-center rounded-xl active:bg-surface-active ${icon}`}>
+      <Users size={19} />
+      <span className={`absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full ${dot}`} aria-hidden="true" />
+      <span className="sr-only" role="status" aria-live="polite">
+        {MEETING_STATE[status]}
+      </span>
+    </button>
+  );
+}
+
+/** Top app bar (44px; the status-bar inset is the shell's padding above it): the mark with the connection status, and the space switcher. */
+export function TopBar({ onOpenRecording }: { onOpenRecording?: (path: string) => void } = {}) {
   const { space, spaces } = useSpace();
   const state = useConnection();
   const [open, setOpen] = useState(false);
   const s = STATUS[state];
+  const voice = useVoice();
+  const meeting = voice.status !== "idle" && voice.session ? voice.session.notePath : null;
   return (
-    <header className="chrome flex flex-none items-center gap-2 border-b border-border bg-surface-panel pl-3.5 pr-3" style={{ minHeight: 52 }}>
+    <header className="chrome flex h-11 flex-none items-center gap-2 border-b border-border bg-surface-panel pl-3 pr-2.5">
       <div className="flex flex-none items-center gap-2" aria-label={`Connection: ${s.label}`} data-testid="connection-status" data-state={state}>
-        <AshlarMark size={28} />
+        <AshlarMark size={24} />
         <span className="flex items-center gap-1.5 font-mono text-xs" style={{ color: s.color }}>
           <StatusDot state={state} />
           {s.label}
@@ -46,12 +71,15 @@ export function TopBar() {
         aria-label="Switch space"
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
-        className="ml-2 flex h-11 min-w-0 flex-1 items-center gap-2 rounded-[10px] border border-border-light bg-surface-raised px-3 text-left text-sm font-medium text-text-primary"
+        className="ml-2 flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-light bg-surface-raised px-2.5 text-left text-sm font-medium text-text-primary"
       >
         <span className="min-w-0 flex-1 truncate">{space?.name ?? (spaces.length ? "Choose space" : "Loading…")}</span>
         <span className="font-mono text-xs text-text-muted">SPACE</span>
         <ChevronDown size={16} className="flex-none text-text-muted" />
       </button>
+      {meeting && voice.status !== "idle" && (
+        <MeetingIndicator status={voice.status} label={`${MEETING_STATE[voice.status]}. Go to the meeting note`} testId="meeting-indicator" onClick={() => onOpenRecording?.(meeting)} />
+      )}
       {open && <SpaceSheet onClose={() => setOpen(false)} />}
     </header>
   );

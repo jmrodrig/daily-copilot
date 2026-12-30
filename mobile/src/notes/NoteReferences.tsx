@@ -1,16 +1,13 @@
 import { useCallback, useEffect, useId, useState } from "react";
 
-import { Chat, ChevronRight, Doc, Plus } from "../components/icons";
-import { useToast } from "../components/ui";
+import { Chat, ChevronRight, Doc } from "../components/icons";
 import { message } from "../lib/api";
 import { useChatHistoryUpdated } from "../lib/chatApi";
 import { apiUrl } from "../lib/platform";
 import { useSpace } from "../lib/space";
-import { createTask, fetchTasks, patchTask, useTaskChanges } from "../lib/tasksApi";
-import type { TaskItem } from "../lib/types";
-import { DueDate, StatusChip } from "../tasks/bits";
-import { TaskPickerSheet } from "../tasks/TaskPicker";
-import NoteTaskCreate from "./NoteTaskCreate";
+import { fetchTasks, useTaskChanges } from "../lib/tasksApi";
+import { statusColor, type TaskItem } from "../lib/types";
+import { PillIcon, StatusTag } from "./RefPill";
 
 type LinkedNote = { path: string; title: string; direction: "incoming" | "outgoing" | "both" };
 type LinkedThread = { id: string; title: string; updatedAt: number; entries?: unknown[] };
@@ -38,17 +35,16 @@ async function quietJson<T>(path: string): Promise<T | null> {
 }
 
 const SubHeader = ({ label, children }: { label: string; children?: React.ReactNode }) => (
-  <div className="flex min-h-9 items-center justify-between px-3 pt-1 font-mono text-xs tracking-[0.08em] text-text-muted">
+  <div className="flex items-center justify-between pb-1 font-mono text-xs tracking-[0.08em] text-text-muted">
     <span>{label}</span>
     {children && <span className="flex items-center font-sans tracking-normal">{children}</span>}
   </div>
 );
-const None = () => <p className="px-3 pb-2.5 text-sm text-text-muted">None</p>;
-const linkBtn = "flex h-11 items-center gap-1 px-2 text-sm font-medium text-accent active:bg-surface-active";
+const None = () => <p className="text-xs text-text-muted">None</p>;
 
 /**
  * A note's References: a quiet collapsed row ("References · 2 tasks · 1 note · 1 chat") that opens to its linked tasks
- * (link an existing one or create one), the notes linking to or from it, and its Co-pilot conversations. Collapses again
+ * (read-only), the notes linking to or from it, and its Co-pilot conversations. Collapses again
  * for another note (mount with a `key`). The tasks and the lists load while collapsed, for the summary.
  */
 export default function NoteReferences({
@@ -56,30 +52,22 @@ export default function NoteReferences({
   onOpenTask,
   onOpenNote,
   refreshKey = 0,
-  onChanged,
   onOpenChat,
-  onNewChat,
 }: {
   notePath: string;
   onOpenTask: (id: number) => void;
   onOpenNote: (path: string) => void;
   refreshKey?: number;
-  onChanged?: () => void;
   /** Open a conversation in the Co-Pilot tab. */
   onOpenChat: (threadId: string) => void;
-  /** Start a new Co-Pilot conversation linked to this note. */
-  onNewChat: (notePath: string) => void;
 }) {
-  const { spaceId } = useSpace();
-  const toast = useToast();
+  const { space, spaceId } = useSpace();
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [tasks, setTasks] = useState<TaskItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notes, setNotes] = useState<LinkedNote[]>([]);
   const [threads, setThreads] = useState<LinkedThread[]>([]);
-  const [picking, setPicking] = useState(false);
-  const [creating, setCreating] = useState(false);
   const [nonce, setNonce] = useState(0);
   const [chatNonce, setChatNonce] = useState(0);
   // A conversation linked, renamed or saved in Co-Pilot shows here without reopening the note.
@@ -124,17 +112,6 @@ export default function NoteReferences({
     }
   });
 
-  const link = async (run: () => Promise<unknown>, done: string) => {
-    try {
-      await run();
-      toast(done);
-      setNonce((n) => n + 1);
-      onChanged?.();
-    } catch (err) {
-      toast(message(err), "error");
-    }
-  };
-
   const summary = [
     tasks && tasks.length > 0 && plural(tasks.length, "task", "tasks"),
     notes.length > 0 && plural(notes.length, "note", "notes"),
@@ -149,7 +126,7 @@ export default function NoteReferences({
         aria-expanded={open}
         aria-controls={panelId}
         data-testid="references-toggle"
-        className="-my-1 flex min-h-11 w-full items-center gap-2 text-left text-sm text-text-muted active:text-text-primary"
+        className="flex min-h-8 w-full items-center gap-1.5 py-1 text-left text-sm text-text-muted active:text-text-primary"
       >
         <ChevronRight size={14} className={`flex-none transition-transform ${open ? "rotate-90" : ""}`} />
         <span className="font-medium">References</span>
@@ -157,36 +134,25 @@ export default function NoteReferences({
       </button>
 
       {open && (
-        <div id={panelId} className="mb-1 overflow-hidden rounded-xl border border-border/80 bg-surface-panel/60 pb-1">
-          <SubHeader label="TASKS">
-            <button type="button" onClick={() => setPicking(true)} className={linkBtn}>
-              <Plus size={14} />
-              Link
-            </button>
-            <button type="button" onClick={() => setCreating(true)} className={linkBtn}>
-              <Plus size={14} />
-              New
-            </button>
-          </SubHeader>
+        <div id={panelId} className="mt-1 mb-1 space-y-2.5 overflow-hidden rounded-xl border border-border/80 bg-surface-panel/60 px-2.5 py-2">
+          <SubHeader label="TASKS" />
           {error ? (
-            <div role="alert" className="flex min-h-11 items-center gap-3 px-3 text-sm text-text-secondary">
+            <div role="alert" className="flex min-h-8 items-center gap-2 text-sm text-text-secondary">
               <span className="min-w-0 flex-1">Couldn't load linked tasks.</span>
-              <button type="button" onClick={load} className="h-11 flex-none px-2 font-medium text-accent">
+              <button type="button" onClick={load} className="h-8 flex-none px-2 font-medium text-accent">
                 Retry
               </button>
             </div>
           ) : !tasks ? null : tasks.length === 0 ? (
             <None />
           ) : (
-            <ul>
+            <ul className="flex flex-col items-start gap-1.5">
               {tasks.map((t) => (
-                <li key={t.id} className="border-t border-border/60 first:border-t-0">
-                  <button type="button" onClick={() => onOpenTask(t.id)} className="flex min-h-11 w-full flex-col gap-1 px-3 py-2 text-left active:bg-surface-active">
-                    <span className="text-sm text-text-primary">{t.title}</span>
-                    <span className="flex items-center gap-2">
-                      <StatusChip task={t} />
-                      <DueDate task={t} />
-                    </span>
+                <li key={t.id} className="max-w-full">
+                  <button type="button" onClick={() => onOpenTask(t.id)} className="reference-pill task max-w-full" title={t.title}>
+                    <PillIcon kind="task" color={statusColor(space?.status_colors, t.status)} />
+                    <StatusTag status={t.status} />
+                    <span className="reference-pill-label">{t.title}</span>
                   </button>
                 </li>
               ))}
@@ -197,13 +163,13 @@ export default function NoteReferences({
           {notes.length === 0 ? (
             <None />
           ) : (
-            <ul>
+            <ul className="space-y-0.5">
               {notes.map((n) => {
                 const folder = n.path.split("/").slice(0, -1).join(" / ");
                 return (
-                  <li key={n.path} className="border-t border-border/60 first:border-t-0">
-                    <button type="button" onClick={() => onOpenNote(n.path)} className="flex min-h-11 w-full items-center gap-2.5 px-3 py-2 text-left active:bg-surface-active">
-                      <Doc size={16} className="flex-none text-text-muted" />
+                  <li key={n.path}>
+                    <button type="button" onClick={() => onOpenNote(n.path)} className="flex min-h-8 w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left active:bg-surface-active">
+                      <Doc size={15} className="flex-none text-text-muted" />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm text-text-primary">{n.title}</span>
                         {folder && <span className="block truncate font-mono text-xs text-text-muted">{folder}</span>}
@@ -216,26 +182,21 @@ export default function NoteReferences({
             </ul>
           )}
 
-          <SubHeader label="CONVERSATIONS">
-            <button type="button" onClick={() => onNewChat(notePath)} className={linkBtn}>
-              <Plus size={14} />
-              New
-            </button>
-          </SubHeader>
+          <SubHeader label="CONVERSATIONS" />
           {threads.length === 0 ? (
             <None />
           ) : (
-            <ul>
+            <ul className="space-y-0.5">
               {threads.map((t) => {
                 const count = t.entries?.length ?? 0;
                 return (
-                  <li key={t.id} className="border-t border-border/60 first:border-t-0">
+                  <li key={t.id}>
                     <button
                       type="button"
                       onClick={() => onOpenChat(t.id)}
-                      className="flex min-h-11 w-full items-center gap-2.5 px-3 py-2 text-left active:bg-surface-active"
+                      className="flex min-h-8 w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left active:bg-surface-active"
                     >
-                      <Chat size={16} className="flex-none text-text-muted" />
+                      <Chat size={15} className="flex-none text-text-muted" />
                       <span className="min-w-0 flex-1 truncate text-sm text-text-primary">{t.title || "New chat"}</span>
                       <span className="flex-none font-mono text-xs text-text-muted">
                         {count} msg{count === 1 ? "" : "s"} · {ago(t.updatedAt)}
@@ -249,26 +210,6 @@ export default function NoteReferences({
         </div>
       )}
 
-      {creating && (
-        <NoteTaskCreate
-          notePath={notePath}
-          onCreated={() => {
-            setCreating(false);
-            setNonce((n) => n + 1);
-            onChanged?.();
-          }}
-          onClose={() => setCreating(false)}
-        />
-      )}
-      {picking && (
-        <TaskPickerSheet
-          title="Link a task"
-          exclude={(tasks ?? []).map((t) => t.id)}
-          onPick={(t) => void link(() => patchTask(t.id, { note_path: notePath }), `Linked “${t.title}”`)}
-          onCreate={(title) => void link(() => createTask({ space_id: spaceId, title, status: "todo", note_path: notePath }), `Created “${title}”`)}
-          onClose={() => setPicking(false)}
-        />
-      )}
     </section>
   );
 }

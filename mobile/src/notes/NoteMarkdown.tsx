@@ -13,6 +13,7 @@ import { BARE_SERVER_PATH, decodeServerPath, isServerPath, trimPath } from "../l
 import { apiUrl } from "../lib/platform";
 import { isHttpUrl, notePathFromHref, refKind, taskIdFromHref } from "../lib/refs";
 import { liftCellColors, NOTE_HTML_SCHEMA } from "./mobileNoteFormatting";
+import { MobileListenWidget, parseListen } from "./MobileListenWidget";
 import { PillContent } from "./RefPill";
 import { useLongPress } from "./useLongPress";
 
@@ -65,6 +66,73 @@ function inertBarePaths() {
         } else out.push(child);
       }
       node.children = out;
+    };
+    visit(tree);
+  };
+}
+
+
+type HChild = Element["children"][number];
+const isEl = (n: HChild | undefined, tag?: string): n is Element => !!n && n.type === "element" && (!tag || n.tagName === tag);
+const isCheckbox = (n: HChild | undefined): boolean => isEl(n, "input") && n.properties?.type === "checkbox";
+const isBlank = (n: HChild) => n.type === "text" && n.value.trim() === "";
+const hasClass = (n: Element, c: string) => Array.isArray(n.properties?.className) && (n.properties.className as unknown[]).includes(c);
+
+/** The leading checkbox of an item: a direct child, or the first child of its first paragraph (a loose list). */
+function takeCheckbox(li: Element): Element | null {
+  const firstIdx = li.children.findIndex((c) => !isBlank(c));
+  const first = li.children[firstIdx];
+  if (isCheckbox(first)) {
+    li.children.splice(firstIdx, 1);
+    return first as Element;
+  }
+  if (isEl(first, "p")) {
+    const i = first.children.findIndex((c) => !isBlank(c));
+    const cb = first.children[i];
+    if (isCheckbox(cb)) {
+      first.children.splice(i, 1);
+      if (first.children.every(isBlank)) li.children.splice(firstIdx, 1);
+      return cb as Element;
+    }
+  }
+  return null;
+}
+
+const takesCheckbox = (li: Element): boolean => {
+  const first = li.children.find((c) => !isBlank(c));
+  return isCheckbox(first) || (isEl(first, "p") && isCheckbox(first.children.find((c) => !isBlank(c))));
+};
+
+/** After sanitising: a task item becomes [checkbox, body > (content, nested lists)] so the box always sits beside its text. */
+function normalizeTaskLists() {
+  return (tree: Root) => {
+    const visit = (node: Root | Element) => {
+      for (const child of node.children) if (child.type === "element") visit(child);
+      if (node.type !== "element" || node.tagName !== "li") return;
+      if (!hasClass(node, "task-list-item") && !takesCheckbox(node)) return;
+      const input = takeCheckbox(node);
+      if (!input) return;
+      // Trim the whitespace left at the start of the text that followed the box.
+      const lead = node.children.find((c) => !isBlank(c)) ?? node.children[0];
+      const target = isEl(lead, "p") ? lead.children[0] : lead;
+      if (target && target.type === "text") target.value = target.value.replace(/^\s+/, "");
+      const nested = node.children.filter((c) => isEl(c, "ul") || isEl(c, "ol"));
+      const own = node.children.filter((c) => !(isEl(c, "ul") || isEl(c, "ol")));
+      // Only the blank text at either end goes: a space between inline elements (`**a** *b*`) is content.
+      while (own.length && isBlank(own[0])) own.shift();
+      while (own.length && isBlank(own[own.length - 1])) own.pop();
+      const checked = Boolean(input.properties?.checked);
+      const cls = Array.isArray(node.properties?.className) ? (node.properties.className as string[]) : [];
+      node.properties = { ...node.properties, className: cls.includes("task-list-item") ? cls : [...cls, "task-list-item"], "data-checked": checked ? "true" : "false" };
+      node.children = [
+        input,
+        {
+          type: "element",
+          tagName: "div",
+          properties: { className: ["task-list-body"] },
+          children: [{ type: "element", tagName: "div", properties: { className: ["task-list-content"] }, children: own }, ...nested],
+        },
+      ];
     };
     visit(tree);
   };
@@ -194,6 +262,10 @@ function makeComponents(h: NoteMarkdownHandlers): Components {
       const classes = code?.type === "element" && code.tagName === "code" ? code.properties.className : null;
       if (code?.type === "element" && Array.isArray(classes)) {
         const lang = String(classes.find((c) => String(c).startsWith("language-")) ?? "").slice(9);
+        if (lang === "listen") {
+          const text = code.children.map((c) => (c.type === "text" ? c.value : "")).join("").trim();
+          return <MobileListenWidget data={parseListen(text)} published />;
+        }
         if (isDesktopBlock(lang)) {
           const text = code.children.map((c) => (c.type === "text" ? c.value : "")).join("").trim();
           return <DesktopCard kind={lang} data={text} />;
@@ -250,7 +322,7 @@ function makeComponents(h: NoteMarkdownHandlers): Components {
 }
 
 /** A note's body (or a task description) as the companion shows it: read-only, math rendered, server paths inert. */
-export default function NoteMarkdown({ content, handlers }: { content: string; handlers: NoteMarkdownHandlers }) {
+export default function NoteMarkdown({ content, handlers, compact }: { content: string; handlers: NoteMarkdownHandlers; compact?: boolean }) {
   const components = useRef<Components | null>(null);
   const latest = useRef(handlers);
   latest.current = handlers;
@@ -263,10 +335,10 @@ export default function NoteMarkdown({ content, handlers }: { content: string; h
     });
   }
   return (
-    <article className="note-body" data-testid="note-body">
+    <article className={compact ? "note-body note-body-compact" : "note-body"} data-testid="note-body">
       <Markdown
         remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeRaw, [rehypeSanitize, NOTE_HTML_SCHEMA], liftCellColors, inertBarePaths, rehypeKatex]}
+        rehypePlugins={[rehypeRaw, [rehypeSanitize, NOTE_HTML_SCHEMA], liftCellColors, inertBarePaths, normalizeTaskLists, rehypeKatex]}
         components={components.current}
         urlTransform={noteUrlTransform}
       >

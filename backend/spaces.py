@@ -12,6 +12,7 @@ those flags live in the `folder_meta` table (see `models.FolderMeta`).
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import time
@@ -26,7 +27,7 @@ import file_layer
 from config import get_settings
 from history import set_source
 from models import FolderMeta, Project, Space, Task, TaskNoteLink
-from schemas import FolderNode, InventorVaultMcpSettings, NoteRoot, NoteState, NoteSummary, clean_mcp_settings
+from schemas import FolderNode, InventorVaultMcpSettings, NoteRoot, NoteState, NoteSummary, clean_default_folders, clean_mcp_settings
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +37,8 @@ MIGRATION_SOURCE = "phase9_migration"
 SPACES_SOURCE = "desktop"
 _CODE_MAX = 32  # `Project.code` length
 _TITLE_MAX = 100
+# A fenced code block's opening or closing line (CommonMark: up to 3 spaces, then 3+ backticks or tildes).
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 # Starter templates for a new space's templates/ folder.
 DEFAULT_TEMPLATES = {
@@ -204,13 +207,13 @@ def set_inventor_vault_settings(db: Session, space_id: int, settings: InventorVa
 
 
 def update_space(db: Session, space_id: int, **changes: Any) -> Space | None:
-    """Rename a space and/or set its `status_flow`, `custom_fields_schema`, `status_colors` and `rag_folders` (plain
-    JSON values); `None` if it doesn't exist (or is deleted)."""
+    """Rename a space and/or set its `status_flow`, `custom_fields_schema`, `status_colors`, `rag_folders`,
+    `mcp_settings` and `default_folders` (plain JSON values); `None` if it doesn't exist (or is deleted)."""
     space = get_space(db, space_id)
     if space is None:
         return None
     set_source(db, SPACES_SOURCE)
-    for key in ("name", "status_flow", "custom_fields_schema", "status_colors", "rag_folders", "mcp_settings"):
+    for key in ("name", "status_flow", "custom_fields_schema", "status_colors", "rag_folders", "mcp_settings", "default_folders"):
         if key in changes:
             setattr(space, key, changes[key])
     db.commit()
@@ -364,6 +367,7 @@ def relocate(db: Session, space_id: int, old: str, new: str) -> None:
     for task in _tasks_linked_under(db, space_id, old):
         task.note_path = new + task.note_path[len(old):]
     _relocate_rules_note(db, space_id, old, new)
+    _relocate_default_folders(db, space_id, old, new)
     db.commit()
     _update_chat_history_paths(space_id, lambda p: new + p[len(old):] if _under(p, old) else p)
 
@@ -378,6 +382,23 @@ def _relocate_rules_note(db: Session, space_id: int, old: str, new: str) -> None
     if _under(linked, old):
         mcp.inventor_vault.rules_note_path = new + linked[len(old):]
         space.mcp_settings = mcp.model_dump(mode="json")
+
+
+def _relocate_default_folders(db: Session, space_id: int, old: str, new: str) -> None:
+    """Keep the space's quick-note / meeting-minutes folders pointing at their folder when it (or a folder holding it)
+    is moved or renamed. The built-in defaults (`Inbox`, `Meetings`) count too: renaming `Inbox` stores the new name."""
+    space = db.get(Space, space_id)
+    if space is None or not old:
+        return
+    folders = clean_default_folders(space.default_folders)
+    changed = False
+    for key in ("quick_notes", "meeting_notes"):
+        folder = getattr(folders, key)
+        if folder and _under(folder, old):
+            setattr(folders, key, new + folder[len(old):])
+            changed = True
+    if changed:
+        space.default_folders = folders.model_dump(mode="json")
 
 
 def forget(db: Session, space_id: int, path: str) -> None:
@@ -403,8 +424,22 @@ def reference_folders(db: Session, space_id: int) -> list[str]:
 
 
 def note_title(content: str) -> str:
-    """The first non-blank line of a note, without heading marks."""
-    line = next((ln.strip() for ln in content.splitlines() if ln.strip()), "(empty note)")
+    """The first non-blank line of a note outside fenced code blocks (widgets such as ```listen), without heading
+    marks; "(empty note)" when there is none."""
+    line, fence = "(empty note)", None
+    for raw in content.splitlines():
+        opening = _FENCE_RE.match(raw)
+        if fence is not None:
+            marker = opening.group(1) if opening else ""
+            if marker[:1] == fence[0] and len(marker) >= len(fence) and not opening.group(2).strip():
+                fence = None  # its closing fence
+            continue
+        if opening:
+            fence = opening.group(1)
+            continue
+        if raw.strip():
+            line = raw.strip()
+            break
     line = line.lstrip("#").strip() or line
     return line if len(line) <= _TITLE_MAX else line[: _TITLE_MAX - 1] + "…"
 

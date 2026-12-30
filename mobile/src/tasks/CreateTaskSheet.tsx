@@ -8,7 +8,7 @@ import { useSpace } from "../lib/space";
 import { assigneesPatch, canCreateIn, fetchTags, PRIORITIES, STATUSES } from "../lib/tasksApi";
 import { PRIORITY_LABELS, STATUS_LABELS, type CustomFieldDef, type CustomFieldValue, type Person, type TaskCreate, type TaskPriority, type TaskStatus } from "../lib/types";
 import { prefillTaskFromFilters, type ViewFilters } from "../lib/views";
-import { AvatarCluster, cell, CustomField, Field, SwitchRow, TogglePill } from "./bits";
+import { AvatarCluster, cell, CustomField, Field, spanCustomFields, SwitchRow, TogglePill } from "./bits";
 import { OptionSheet } from "./Pickers";
 import { NotePickerSheet } from "./TaskPicker";
 
@@ -68,6 +68,7 @@ export default function CreateTaskSheet({
   const moreBox = useRef<HTMLDivElement>(null);
 
   const schema = space?.custom_fields_schema ?? [];
+  const fullSpans = spanCustomFields(schema);
   const project = projects.find((p) => p.id === projectId) ?? null;
   const startAfterDue = !!dates.start && !!dates.due && dates.start > dates.due;
   const creatable = STATUSES.filter((s) => s !== "archived" && canCreateIn(space?.status_flow, s));
@@ -182,10 +183,10 @@ export default function CreateTaskSheet({
                 void submit();
               }
             }}
-            className="h-14 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-[16px] text-text-primary"
+            className="h-10 w-full rounded-lg border border-border-light bg-surface-panel px-3 text-[16px] text-text-primary"
           />
 
-          <div className="mt-4 grid grid-cols-2 gap-3" data-testid="create-grid">
+          <div className="mt-3 grid grid-cols-2 gap-x-2.5 gap-y-2" data-testid="create-grid">
             <Field label="Assignees" span>
               <button type="button" className={cell} aria-label={`Assignees: ${assignees.join(", ") || "none"}`} aria-haspopup="dialog" onClick={() => setPicker({ kind: "assignees" })}>
                 {assignees.length ? (
@@ -199,13 +200,13 @@ export default function CreateTaskSheet({
                 <ChevronDown size={16} className="flex-none text-text-muted" />
               </button>
             </Field>
-            {schema.map((f) => (
-              <CustomField key={f.id} field={f} value={fields[f.id]} onSet={(v) => setField(f, v)} onPick={() => setPicker({ kind: "field", field: f })} />
+            {schema.map((f, i) => (
+              <CustomField key={f.id} fullSpan={fullSpans[i]} field={f} value={fields[f.id]} onSet={(v) => setField(f, v)} onPick={() => setPicker({ kind: "field", field: f })} />
             ))}
           </div>
 
           <div ref={moreBox} className="mt-4 scroll-mt-2 rounded-xl border border-border">
-            <button type="button" aria-expanded={more} onClick={() => setMore((m) => !m)} className="flex min-h-14 w-full items-center gap-2 px-3 text-left">
+            <button type="button" aria-expanded={more} onClick={() => setMore((m) => !m)} className="flex min-h-10 w-full items-center gap-2 px-3 text-left">
               <span className="flex-none text-[16px] font-medium text-text-primary">More fields</span>
               <span className="min-w-0 flex-1 truncate text-right font-mono text-xs text-text-secondary" data-testid="more-summary">
                 {summary.length ? summary.join(" · ") : "defaults"}
@@ -213,7 +214,7 @@ export default function CreateTaskSheet({
               <ChevronDown size={16} className={`flex-none text-text-muted transition-transform ${more ? "rotate-180" : ""}`} />
             </button>
             {more && (
-              <div className="grid grid-cols-2 gap-3 border-t border-border px-3 pb-3 pt-3" data-testid="more-fields">
+              <div className="grid grid-cols-2 gap-x-2.5 gap-y-2 border-t border-border px-3 pb-3 pt-3" data-testid="more-fields">
                 <Field label="Project" span>
                   <button type="button" className={cell} aria-label={`Project: ${project?.code ?? "none"}`} aria-haspopup="dialog" onClick={() => setPicker({ kind: "project" })}>
                     {project ? (
@@ -258,15 +259,15 @@ export default function CreateTaskSheet({
                   <span className="mb-1 block font-mono text-xs uppercase tracking-[0.06em] text-text-muted">Tags</span>
                   <div className="flex flex-wrap items-center gap-2" data-testid="new-tags">
                     {tags.map((t) => (
-                      <span key={t} className="inline-flex h-9 items-center rounded-full border border-border-light pl-3 font-mono text-xs text-text-secondary">
+                      <span key={t} className="inline-flex h-7 items-center rounded-full border border-border-light pl-3 font-mono text-xs text-text-secondary">
                         #{t}
-                        <button type="button" aria-label={`Remove tag ${t}`} onClick={() => setTags((l) => l.filter((x) => x !== t))} className="-my-1 flex h-11 w-10 items-center justify-center text-text-muted">
-                          <Close size={14} />
+                        <button type="button" aria-label={`Remove tag ${t}`} onClick={() => setTags((l) => l.filter((x) => x !== t))} className="flex h-7 w-7 items-center justify-center text-text-muted">
+                          <Close size={13} />
                         </button>
                       </span>
                     ))}
                     {tagInput === null ? (
-                      <button type="button" onClick={() => setTagInput("")} className="flex h-11 items-center gap-1 rounded-full px-3 font-mono text-xs text-accent">
+                      <button type="button" onClick={() => setTagInput("")} className="flex h-7 items-center gap-1 rounded-full px-2 font-mono text-xs text-accent">
                         <Plus size={14} /> Tag
                       </button>
                     ) : (
@@ -285,14 +286,14 @@ export default function CreateTaskSheet({
                           } else if (e.key === "Escape") setTagInput(null);
                         }}
                         onBlur={() => setTimeout(() => setTagInput((cur) => (cur !== null && cleanTag(cur) ? (addTag(cur), null) : null)), 120)}
-                        className="h-11 w-32 rounded-lg border border-border-light bg-surface-panel px-3 font-mono text-text-primary"
+                        className="h-8 w-32 rounded-lg border border-border-light bg-surface-panel px-2.5 font-mono !leading-5 text-text-primary"
                       />
                     )}
                   </div>
                   {tagInput !== null && tagSuggestions.length > 0 && (
                     <div className="no-scrollbar -mx-3 mt-1 flex gap-2 overflow-x-auto px-3" role="listbox" aria-label="Tag suggestions">
                       {tagSuggestions.map((t) => (
-                        <button key={t} type="button" role="option" aria-selected={false} onPointerDown={(e) => e.preventDefault()} onClick={() => addTag(t)} className="flex h-11 flex-none items-center rounded-full border border-border-light bg-surface-raised px-3 font-mono text-xs text-text-secondary">
+                        <button key={t} type="button" role="option" aria-selected={false} onPointerDown={(e) => e.preventDefault()} onClick={() => addTag(t)} className="flex h-7 flex-none items-center rounded-full border border-border-light bg-surface-raised px-3 font-mono text-xs text-text-secondary">
                           #{t}
                         </button>
                       ))}

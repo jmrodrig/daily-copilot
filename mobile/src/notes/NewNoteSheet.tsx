@@ -142,12 +142,12 @@ export default function NewNoteSheet({
             enterKeyHint="done"
             placeholder="Untitled note"
             autoCapitalize="sentences"
-            className="h-12 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-text-primary placeholder:text-text-muted/70"
+            className="h-10 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-text-primary placeholder:text-text-muted/70"
           />
         </div>
         <div>
           <span className="mb-1 block text-xs font-medium text-text-muted">Destination folder</span>
-          <button type="button" onClick={() => setPicker("folder")} className="flex h-12 w-full items-center gap-3 rounded-xl border border-border-light bg-surface-panel px-3 text-left">
+          <button type="button" onClick={() => setPicker("folder")} className="flex h-10 w-full items-center gap-3 rounded-xl border border-border-light bg-surface-panel px-3 text-left">
             <Folder size={18} className="flex-none text-text-muted" />
             <span className="min-w-0 flex-1 truncate font-mono text-sm text-text-primary">{folder || "Top level"}</span>
             <ChevronRight size={16} className="flex-none text-text-muted" />
@@ -155,7 +155,7 @@ export default function NewNoteSheet({
         </div>
         <div>
           <span className="mb-1 block text-xs font-medium text-text-muted">Template</span>
-          <button type="button" onClick={() => setPicker("template")} className="flex h-12 w-full items-center gap-3 rounded-xl border border-border-light bg-surface-panel px-3 text-left">
+          <button type="button" onClick={() => setPicker("template")} className="flex h-10 w-full items-center gap-3 rounded-xl border border-border-light bg-surface-panel px-3 text-left">
             <Doc size={18} className="flex-none text-text-muted" />
             <span className="min-w-0 flex-1 truncate text-[16px] text-text-primary">{templateName}</span>
             <ChevronRight size={16} className="flex-none text-text-muted" />

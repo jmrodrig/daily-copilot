@@ -632,6 +632,7 @@ test.describe("F) reference pills", () => {
     const mock = new Mock();
     mock.notes["C7801/Meetings/Weekly sync.md"].content = PILLS;
     const { errors } = await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Meetings" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Weekly sync" }).first().getByRole("button").first().click();
     const body = page.getByTestId("note-body");
@@ -671,6 +672,7 @@ test.describe("F) reference pills", () => {
     const mock = new Mock();
     mock.notes["C7801/Design/Stability booklet.md"].content = `${PILLS}\n[Review structural calculations for the keel plate thickness against classification society rules revision 2026 appendix C](/tasks/backlog?taskId=15 "ref:task")\n`;
     await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Stability booklet" }).first().getByRole("button").first().click();
     const editor = page.locator("[data-testid=note-editor]:visible").locator(".ProseMirror");

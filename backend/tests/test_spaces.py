@@ -105,6 +105,7 @@ def test_spaces_list_and_create(client):
                 "rules_note_path": "CAD Rules/Autodesk Inventor CAD Rules.md",
             }
         },
+        "default_folders": {"quick_notes": "Inbox", "meeting_notes": "Meetings"},
         "created_at": None,
     }
 
@@ -1088,3 +1089,168 @@ def test_view_references_must_exist(client):
     assert client.put(f"/api/views/{view_id}", json={"filters": {"project_id": 999}}).status_code == 400
     assert client.put(f"/api/views/{view_id}", json={"filters": {"project_id": [999]}}).status_code == 400
     assert client.put(f"/api/views/{view_id}", json={"name": " "}).status_code == 422
+
+
+# --- Default note folders and quick notes (phase-25) ---------------------------------------------------------------
+
+
+def space_history(space_id):
+    with database.SessionLocal() as db:
+        return [
+            r.snapshot
+            for r in db.scalars(
+                select(HistoryRecord)
+                .where(HistoryRecord.entity_type == "Space", HistoryRecord.entity_id == str(space_id))
+                .order_by(HistoryRecord.id)
+            )
+        ]
+
+
+def test_new_spaces_have_the_default_note_folders(client):
+    space = client.post("/api/spaces", json={"name": "Private"}).json()
+
+    assert space["default_folders"] == {"quick_notes": "Inbox", "meeting_notes": "Meetings"}
+    assert client.get("/api/spaces").json()[0]["default_folders"] == {"quick_notes": "Inbox", "meeting_notes": "Meetings"}
+
+
+def test_update_default_note_folders(client):
+    response = client.put(
+        "/api/spaces/1", json={"default_folders": {"quick_notes": "\\Capture\\Quick/", "meeting_notes": ""}}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["default_folders"] == {"quick_notes": "Capture/Quick", "meeting_notes": ""}
+    assert client.get("/api/spaces").json()[0]["default_folders"] == {"quick_notes": "Capture/Quick", "meeting_notes": ""}
+    snapshots = space_history(1)
+    assert snapshots and snapshots[-1]["default_folders"] == {"quick_notes": "Capture/Quick", "meeting_notes": ""}
+    # Other preferences are kept; a folder left out (or null) is its default.
+    assert client.put("/api/spaces/1", json={"name": "Work"}).json()["default_folders"]["quick_notes"] == "Capture/Quick"
+    partial = client.put("/api/spaces/1", json={"default_folders": {"meeting_notes": None}}).json()
+    assert partial["default_folders"] == {"quick_notes": "Inbox", "meeting_notes": "Meetings"}
+
+
+@pytest.mark.parametrize(
+    "folder",
+    ["..", "Notes/../Secrets", ".hidden", "Notes/.git", "./Notes", "A:B", "What?", "a|b", "x\x01", "a//b", "x" * 201],
+)
+def test_default_note_folders_are_validated(client, folder):
+    response = client.put("/api/spaces/1", json={"default_folders": {"quick_notes": folder}})
+
+    assert response.status_code == 422
+    assert client.get("/api/spaces").json()[0]["default_folders"]["quick_notes"] == "Inbox"
+
+
+def test_invalid_stored_default_folders_fall_back_to_the_defaults(client):
+    with database.SessionLocal() as db:
+        db.get(Space, 1).default_folders = {"quick_notes": "../escape", "meeting_notes": "Calls"}
+        db.commit()
+
+    assert client.get("/api/spaces").json()[0]["default_folders"] == {"quick_notes": "Inbox", "meeting_notes": "Calls"}
+
+
+def test_renaming_or_moving_a_default_folder_updates_the_space(client):
+    client.put("/api/spaces/1", json={"default_folders": {"quick_notes": "Work/Inbox", "meeting_notes": "Meetings"}})
+    write(1, "Work/Inbox/a.md", "a")
+    write(1, "Meetings/b.md", "b")
+    (spaces.content_dir(1) / "Archive").mkdir()
+
+    client.post("/api/content/rename", json={"space_id": 1, "path": "Work", "name": "Job"})
+    client.post("/api/content/move", json={"space_id": 1, "path": "Meetings", "destination": "Archive"})
+
+    folders = client.get("/api/spaces").json()[0]["default_folders"]
+    assert folders == {"quick_notes": "Job/Inbox", "meeting_notes": "Archive/Meetings"}
+    # A folder that only shares a prefix is left alone.
+    write(1, "Archive/MeetingsOld/c.md", "c")
+    client.post("/api/content/rename", json={"space_id": 1, "path": "Archive/MeetingsOld", "name": "Old"})
+    assert client.get("/api/spaces").json()[0]["default_folders"]["meeting_notes"] == "Archive/Meetings"
+
+
+def test_default_folders_are_per_space(client):
+    other = client.post("/api/spaces", json={"name": "Private"}).json()["id"]
+    client.put(f"/api/spaces/{other}", json={"default_folders": {"quick_notes": "Scratch"}})
+    write(1, "Inbox/a.md", "a")
+
+    client.post("/api/content/rename", json={"space_id": 1, "path": "Inbox", "name": "Capture"})
+
+    by_id = {s["id"]: s["default_folders"] for s in client.get("/api/spaces").json()}
+    assert by_id[1]["quick_notes"] == "Capture"
+    assert by_id[other]["quick_notes"] == "Scratch"
+
+
+def test_create_note_with_content_and_tags_in_a_new_folder(client, monkeypatch):
+    monkeypatch.setattr(main, "_today", lambda: date(2026, 12, 29))
+
+    response = client.post(
+        "/api/notes",
+        json={
+            "space_id": 1,
+            "path": "Meetings/Standup",
+            "content": "First line\n\nMore",
+            "tags": [" urgent ", "urgent", "", "hull"],
+        },
+    )
+
+    assert response.status_code == 201
+    note = response.json()
+    assert note["path"] == "Meetings/Standup.md"
+    assert note["content"] == "First line\n\nMore"
+    # No `title` added: the note is shown by its first line until it is given one.
+    assert note["frontmatter"] == {"tags": ["urgent", "hull"], "created": "2026-12-29", "state": "draft"}
+    assert (spaces.content_dir(1) / "Meetings").is_dir()
+    stored = file_layer.read_note("Meetings/Standup.md", notes_dir=spaces.content_dir(1))
+    assert stored["content"].strip() == "First line\n\nMore"
+    assert [action for action, _, _ in note_history("Meetings/Standup.md")] == ["create"]
+
+
+def test_create_note_tags_merge_with_template_and_project_tags(client, monkeypatch):
+    monkeypatch.setattr(main, "_today", lambda: date(2026, 12, 29))
+    (spaces.content_dir(1) / "C7801").mkdir(parents=True)
+    flag(1, "C7801", is_project=True)
+    (spaces.templates_dir(1) / "Tagged.md").write_text("---\ntags:\n- meeting\n---\n# {title}\n", encoding="utf-8")
+
+    note = client.post(
+        "/api/notes",
+        json={"space_id": 1, "path": "C7801/Sync", "template": "Tagged.md", "tags": ["meeting", "hull"], "content": "x"},
+    ).json()
+
+    assert note["frontmatter"]["tags"] == ["meeting", "hull", "C7801"]
+    assert note["content"].startswith("# Sync")  # a template wins over `content`
+
+
+def test_create_note_unique_suffixes_a_taken_path(client):
+    write(1, "Inbox/Quick note.md", "taken")
+
+    assert client.post("/api/notes", json={"space_id": 1, "path": "Inbox/Quick note"}).status_code == 409
+    first = client.post("/api/notes", json={"space_id": 1, "path": "Inbox/Quick note", "unique": True, "content": "a"})
+    second = client.post("/api/notes", json={"space_id": 1, "path": "Inbox/Quick note.md", "unique": True})
+    fresh = client.post("/api/notes", json={"space_id": 1, "path": "Inbox/Other", "unique": True})
+
+    assert first.status_code == 201
+    assert first.json()["path"] == "Inbox/Quick note_2.md"
+    assert second.json()["path"] == "Inbox/Quick note_3.md"
+    assert fresh.json()["path"] == "Inbox/Other.md"
+    assert (spaces.content_dir(1) / "Inbox" / "Quick note.md").read_text(encoding="utf-8") == "taken"
+
+
+def test_create_note_content_is_limited(client):
+    too_long = {"space_id": 1, "path": "Big", "content": "x" * 200_001}
+    assert client.post("/api/notes", json=too_long).status_code == 422
+
+
+def test_note_title_skips_fenced_widget_blocks():
+    listen = '```listen\n{"id":"lw_1","status":"completed"}\n```'
+    assert spaces.note_title(f"{listen}\n\n# Frame 12 review\n") == "Frame 12 review"
+    assert spaces.note_title(f"\n{listen}\n") == "(empty note)"
+    assert spaces.note_title("```whiteboard\n{}\n```\nSketch notes") == "Sketch notes"
+    assert spaces.note_title("~~~listen\n```\nnot closed by backticks\n~~~\nAfter tildes") == "After tildes"
+    assert spaces.note_title("````listen\n```\nstill inside\n````\nOutside") == "Outside"
+    assert spaces.note_title("Plain first line\n```listen\n{}\n```") == "Plain first line"
+
+
+def test_note_summary_never_titles_a_note_after_its_widget(tmp_path):
+    listen = '```listen\n{"id":"lw_1","status":"idle"}\n```'
+    file_layer.write_note("Meetings/Standup.md", f"{listen}\n", {}, "write_directly", notes_dir=tmp_path)
+    file_layer.write_note("Meetings/Review.md", f"{listen}\n\nAgenda first\n", {}, "write_directly", notes_dir=tmp_path)
+
+    assert spaces.note_summary("Meetings/Standup.md", tmp_path).title == "Standup"
+    assert spaces.note_summary("Meetings/Review.md", tmp_path).title == "Agenda first"

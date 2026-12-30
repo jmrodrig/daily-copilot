@@ -1,26 +1,28 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 
-import { ChevronDown, ChevronRight, Clock, Close, Doc, Dots, Folder, Plus, Search, TreeIcon } from "../components/icons";
+import { Bolt, ChevronLeft, ChevronRight, Clock, Close, Doc, Dots, Folder, Mic, NotePlus, Plus, Search, TreeIcon } from "../components/icons";
 import { Pill, ProjectDot, projectColor, projectOf, relativeTime, tint, useLongPress } from "../components/ui";
 import { getJson } from "../lib/api";
+import { dismissTopLayer, useLayerHistory, useVisualViewportHeight } from "../lib/platform";
 import { useSpace } from "../lib/space";
 import type { FolderNode, NoteRecent, NoteSummary } from "../lib/types";
 import { ContentSheets, type Overlay, type Target } from "./ContentSheets";
+import MeetingSetupSheet from "./MeetingSetupSheet";
 import NewNoteSheet from "./NewNoteSheet";
-import { countNotes, useExpanded, useNotesData } from "./useNotesData";
+import { countNotes, resolveFolder, useCurrentFolder, useNotesData } from "./useNotesData";
 
 export type NotesBrowserHandle = { scrollToTop: () => void };
 
 /** Notes tab: Tree and Recent views, search, and the content action sheets. */
-const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNote: (path: string, edit: boolean, focusBody?: boolean) => void; hidden: boolean; inert: boolean }>(function NotesBrowser(
-  { version, onOpenNote, hidden, inert },
-  ref,
-) {
-  const { spaceId, projects } = useSpace();
+const NotesBrowser = forwardRef<
+  NotesBrowserHandle,
+  { version: number; onOpenNote: (path: string, edit: boolean, focusBody?: boolean) => void; onQuickNote: (folder: string) => void; hidden: boolean; inert: boolean }
+>(function NotesBrowser({ version, onOpenNote, onQuickNote, hidden, inert }, ref) {
+  const { spaceId, projects, space } = useSpace();
   const { tree, recent, error, loading, reload } = useNotesData(spaceId, version);
   const root = tree?.content ?? null;
-  const projectRoots = useMemo(() => (root?.folders ?? []).filter((f) => f.is_project).map((f) => f.path), [root]);
-  const { expanded, toggle } = useExpanded(spaceId, projectRoots);
+  const [currentPath, setCurrentPath] = useCurrentFolder(spaceId);
+  const resolved = useMemo(() => (root ? resolveFolder(root, currentPath) : null), [root, currentPath]);
   const [view, setView] = useState<"tree" | "recent">("tree");
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -29,6 +31,28 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
   const [tags, setTags] = useState<string[]>([]);
   const [allTags, setAllTags] = useState<string[]>([]);
   const [tagError, setTagError] = useState(false);
+  // The create menu: a speed dial over the brass button. Back, Escape and a tap outside close it before anything else.
+  const [dialOpen, setDialOpen] = useState(false);
+  const fab = useRef<HTMLButtonElement>(null);
+  const firstItem = useRef<HTMLButtonElement>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const vvh = useVisualViewportHeight();
+  const closeDial = () => setDialOpen(false);
+  useLayerHistory(dialOpen, closeDial);
+  useEffect(() => {
+    if (dialOpen) firstItem.current?.focus({ preventScroll: true });
+    else if (document.activeElement === document.body || document.activeElement === firstItem.current) fab.current?.focus({ preventScroll: true });
+  }, [dialOpen]);
+  useEffect(() => {
+    if (hidden || inert) setDialOpen(false);
+  }, [hidden, inert]);
+  const pick = (action: () => void) => {
+    // Leave the menu's history entry first, then act: the sheet or note opened next owns the next entry.
+    setDialOpen(false);
+    action();
+  };
+  // A short viewport means the keyboard is up while searching: the button would ride over it.
+  const hideFab = searchFocused && vvh < 560;
 
   useImperativeHandle(ref, () => ({ scrollToTop: () => scroller.current?.scrollTo({ top: 0, behavior: "smooth" }) }));
 
@@ -95,12 +119,15 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
     openNote: onOpenNote,
   };
 
+  // Closes the dial the way Back would, so its history entry goes with it.
+  const dismissDial = () => dismissTopLayer();
+
   const openActions = (target: Target) => setOverlay({ k: "actions", target });
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" hidden={hidden} {...(inert ? ({ inert: "" } as object) : {})}>
       <div ref={scroller} className="scroll-y min-h-0 flex-1" data-testid="notes-scroll">
-        <div className="chrome flex items-end justify-between gap-3 px-4 pt-4">
+        <div className="chrome flex items-end justify-between gap-3 px-4 pt-3">
           <div>
             <div className="text-xs font-semibold tracking-[0.06em] text-text-muted">KNOWLEDGE BASE</div>
             <h1 className="text-[20px] font-semibold leading-[26px] text-text-primary">Notes</h1>
@@ -125,9 +152,9 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
           )}
         </div>
 
-        <div className="sticky top-0 z-10 space-y-2 bg-background px-4 pb-2 pt-3">
+        <div className="sticky top-0 z-10 space-y-2 bg-background px-4 pb-1.5 pt-2">
           <div className="relative">
-            <Search size={18} className="pointer-events-none absolute left-3 top-[13px] text-text-muted" />
+            <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
             <input
               type="search"
               value={rawQuery}
@@ -137,8 +164,10 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
               autoComplete="off"
               autoCorrect="off"
               aria-label="Search notes or tags"
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
               placeholder="Search notes or #tags…"
-              className="h-12 w-full appearance-none rounded-xl border border-border-light bg-surface-raised pl-10 pr-12 text-text-primary placeholder:text-text-muted [&::-webkit-search-cancel-button]:hidden"
+              className="h-9 w-full appearance-none rounded-[10px] border border-border-light bg-surface-raised pl-9 pr-10 !leading-[20px] text-text-primary placeholder:text-text-muted [&::-webkit-search-cancel-button]:hidden"
             />
             {(rawQuery || tags.length > 0) && (
               <button
@@ -149,9 +178,9 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
                   setQuery("");
                   setTags([]);
                 }}
-                className="absolute right-0 top-0 flex h-12 w-12 items-center justify-center text-text-muted"
+                className="absolute right-0 top-0 flex h-9 w-9 items-center justify-center text-text-muted"
               >
-                <Close size={18} />
+                <Close size={16} />
               </button>
             )}
           </div>
@@ -164,7 +193,7 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
                   type="button"
                   onClick={() => setTags((cur) => cur.filter((x) => x !== t))}
                   aria-label={`Remove tag ${t}`}
-                  className="flex h-8 items-center gap-1.5 rounded-full border border-accent/60 bg-accent/10 pl-3 pr-2 font-mono text-xs text-accent"
+                  className="flex h-7 items-center gap-1.5 rounded-full border border-accent/60 bg-accent/10 pl-3 pr-2 font-mono text-xs text-accent"
                 >
                   #{t}
                   <Close size={14} />
@@ -182,12 +211,12 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
                   role="option"
                   aria-selected={false}
                   onClick={() => addTag(t)}
-                  className="flex h-9 flex-none items-center rounded-full border border-border-light bg-surface-raised px-3 font-mono text-xs text-text-secondary"
+                  className="flex h-8 flex-none items-center rounded-full border border-border-light bg-surface-raised px-3 font-mono text-xs text-text-secondary"
                 >
                   #{t}
                 </button>
               ))}
-              {!suggestions.length && <span className="flex h-9 items-center text-sm text-text-muted">{tagError ? "Couldn't load tags" : allTags.length ? "No matching tags" : "Loading tags…"}</span>}
+              {!suggestions.length && <span className="flex h-8 items-center text-sm text-text-muted">{tagError ? "Couldn't load tags" : allTags.length ? "No matching tags" : "Loading tags…"}</span>}
             </div>
           )}
         </div>
@@ -200,7 +229,7 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
             loading && !tree ? (
               <Skeleton rows={7} />
             ) : root ? (
-              <TreeView root={root} expanded={expanded} toggle={toggle} onOpen={(n) => onOpenNote(n.path, n.state === "draft")} onActions={openActions} />
+              <TreeView resolved={resolved!} onNavigate={setCurrentPath} onNewNote={(folder) => setOverlay({ k: "newNote", folder })} onOpen={(n) => onOpenNote(n.path, n.state === "draft")} onActions={openActions} />
             ) : null
           ) : loading && !recent ? (
             <Skeleton rows={5} tall />
@@ -210,17 +239,61 @@ const NotesBrowser = forwardRef<NotesBrowserHandle, { version: number; onOpenNot
         </div>
       </div>
 
-      <button
-        type="button"
-        aria-label="New note"
-        onClick={() => setOverlay({ k: "newNote" })}
-        className="absolute right-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-accent text-text-onAccent shadow-[0_6px_20px_rgba(0,0,0,0.5)] active:brightness-90"
-        style={{ bottom: 16 }}
-      >
-        <Plus size={26} />
-      </button>
+      {dialOpen && <div className="absolute inset-0 z-20 animate-fade-in bg-background/70" data-testid="dial-scrim" onClick={() => dismissDial()} aria-hidden="true" />}
+      {!hideFab && (
+        <div className="absolute bottom-4 right-4 z-30 flex flex-col items-end gap-3" onKeyDown={(e) => e.key === "Escape" && dialOpen && (e.stopPropagation(), dismissDial())}>
+          {dialOpen && (
+            <div role="menu" aria-label="Create" className="flex flex-col items-end gap-3">
+              {[
+                { label: "Meeting minutes", Icon: Mic, run: () => setOverlay({ k: "meeting" }) },
+                { label: "New note", Icon: NotePlus, run: () => setOverlay({ k: "newNote", folder: resolved?.current.path || undefined }) },
+                { label: "Quick note", Icon: Bolt, run: () => onQuickNote(space?.default_folders?.quick_notes ?? "Inbox") },
+              ].map(({ label, Icon, run }, i, all) => (
+                <button
+                  key={label}
+                  ref={i === all.length - 1 ? firstItem : undefined}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => pick(run)}
+                  className="animate-dial-in flex h-10 items-center gap-2.5 rounded-full border border-border-light bg-surface-raised pl-1.5 pr-4 shadow-2xl active:bg-surface-active"
+                  style={{ animationDelay: `${(all.length - 1 - i) * 35}ms` }}
+                >
+                  <span className="flex h-7 w-7 flex-none items-center justify-center rounded-full bg-accent/15 text-accent">
+                    <Icon size={16} />
+                  </span>
+                  <span className="text-sm font-medium text-text-primary">{label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <button
+            ref={fab}
+            type="button"
+            aria-label={dialOpen ? "Close create menu" : "Create"}
+            aria-haspopup="menu"
+            aria-expanded={dialOpen}
+            onClick={() => (dialOpen ? dismissDial() : setDialOpen(true))}
+            className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent text-text-onAccent shadow-[0_6px_20px_rgba(0,0,0,0.5)] active:brightness-90"
+          >
+            <Plus size={22} className={`transition-transform duration-150 ${dialOpen ? "rotate-45" : ""}`} />
+          </button>
+        </div>
+      )}
 
       <ContentSheets overlay={overlay} ctx={ctx} />
+      {overlay?.k === "meeting" && (
+        <MeetingSetupSheet
+          spaceId={spaceId}
+          tree={tree}
+          defaultFolder={space?.default_folders?.meeting_notes ?? "Meetings"}
+          onClose={() => setOverlay(null)}
+          onCreated={(path) => {
+            setOverlay(null);
+            void reload();
+            onOpenNote(path, true, true);
+          }}
+        />
+      )}
       {overlay?.k === "newNote" && (
         <NewNoteSheet
           spaceId={spaceId}
@@ -271,55 +344,86 @@ function Skeleton({ rows, tall = false }: { rows: number; tall?: boolean }) {
 // ---- Tree -------------------------------------------------------------------------------------------------------------
 
 function TreeView({
-  root,
-  expanded,
-  toggle,
+  resolved,
+  onNavigate,
+  onNewNote,
   onOpen,
   onActions,
 }: {
-  root: FolderNode;
-  expanded: Set<string>;
-  toggle: (path: string) => void;
+  resolved: ReturnType<typeof resolveFolder>;
+  onNavigate: (path: string) => void;
+  onNewNote: (folder: string) => void;
   onOpen: (note: NoteSummary) => void;
   onActions: (t: Target) => void;
 }) {
   const { projects } = useSpace();
-  if (!root.folders.length && !root.notes.length) {
-    return <p className="mt-10 text-center text-text-muted">No notes yet. Tap + to write the first one.</p>;
-  }
-  const level = (folder: FolderNode, project: string | null): ReactNode => (
+  const { current, crumbs, project } = resolved;
+  const trail = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = trail.current;
+    if (el) el.scrollLeft = el.scrollWidth;
+  }, [current.path]);
+  const empty = !current.folders.length && !current.notes.length;
+  return (
     <>
-      {folder.folders.map((f) => {
-        const open = expanded.has(f.path);
-        const proj = f.is_project ? f.name : project;
-        return (
-          <div key={f.path}>
-            <FolderRow folder={f} open={open} color={f.is_project ? projectColor(f.name, projects) : null} onToggle={() => toggle(f.path)} onActions={() => onActions({ kind: "folder", folder: f })} />
-            {open && <div className="ml-[23px] border-l border-border pl-2">{level(f, proj)}</div>}
+      {crumbs.length > 0 && (
+        <nav aria-label="Folder path" data-testid="folder-breadcrumbs" className="chrome mb-1 flex h-8 items-center gap-1 border-b border-border/60 pb-1">
+          <button type="button" aria-label="Up one folder" onClick={() => onNavigate(crumbs.length > 1 ? crumbs[crumbs.length - 2].path : "")} className="flex h-7 w-7 flex-none items-center justify-center text-text-secondary">
+            <ChevronLeft size={16} />
+          </button>
+          <div ref={trail} className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto whitespace-nowrap text-xs">
+            <button type="button" aria-label="All folders" onClick={() => onNavigate("")} className="flex-none px-1 text-text-secondary">
+              All
+            </button>
+            {crumbs.map((c, i) => (
+              <span key={c.path} className="flex flex-none items-center gap-1">
+                <ChevronRight size={12} className="flex-none text-text-muted/60" />
+                {i === crumbs.length - 1 ? (
+                  <span aria-current="location" className="flex flex-none items-center gap-1.5 px-1 font-medium text-text-primary">
+                    {c.is_project && <ProjectDot color={projectColor(c.name, projects)} />}
+                    {c.name}
+                  </span>
+                ) : (
+                  <button type="button" onClick={() => onNavigate(c.path)} className="flex flex-none items-center gap-1.5 px-1 text-text-secondary">
+                    {c.is_project && <ProjectDot color={projectColor(c.name, projects)} />}
+                    {c.name}
+                  </button>
+                )}
+              </span>
+            ))}
           </div>
-        );
-      })}
-      {folder.notes.map((n) => (
-        <NoteRow key={n.path} note={n} project={project} projects={projects} onOpen={() => onOpen(n)} onActions={() => onActions({ kind: "note", note: n })} />
-      ))}
+          <button type="button" aria-label={`Actions for ${current.name}`} onClick={() => onActions({ kind: "folder", folder: current })} className="flex h-7 w-7 flex-none items-center justify-center text-text-secondary">
+            <Dots size={16} />
+          </button>
+        </nav>
+      )}
+      <div role="tree">
+        {empty && crumbs.length === 0 && <p className="mt-10 text-center text-text-muted">No notes yet. Tap + to write the first one.</p>}
+        {empty && crumbs.length > 0 && (
+          <div className="mt-8 flex flex-col items-center gap-2 text-center">
+            <p className="text-sm text-text-muted">This folder is empty.</p>
+            <button type="button" onClick={() => onNewNote(current.path)} className="h-9 rounded-lg border border-border-light px-3 text-sm font-medium text-accent">
+              + New note here
+            </button>
+          </div>
+        )}
+        {current.folders.map((f) => (
+          <FolderRow key={f.path} folder={f} color={f.is_project ? projectColor(f.name, projects) : null} onOpen={() => onNavigate(f.path)} onActions={() => onActions({ kind: "folder", folder: f })} />
+        ))}
+        {current.notes.map((n) => (
+          <NoteRow key={n.path} note={n} project={project} projects={projects} gap={current.folders.length > 0} onOpen={() => onOpen(n)} onActions={() => onActions({ kind: "note", note: n })} />
+        ))}
+      </div>
     </>
   );
-  return <div role="tree">{level(root, null)}</div>;
 }
 
-function FolderRow({ folder, open, color, onToggle, onActions }: { folder: FolderNode; open: boolean; color: string | null; onToggle: () => void; onActions: () => void }) {
+function FolderRow({ folder, color, onOpen, onActions }: { folder: FolderNode; color: string | null; onOpen: () => void; onActions: () => void }) {
   const press = useLongPress(onActions);
   return (
-    <div className="chrome flex h-12 items-center" role="treeitem" aria-expanded={open}>
-      <button
-        type="button"
-        {...press}
-        onClick={press.guard(onToggle)}
-        className="flex h-12 min-w-0 flex-1 items-center gap-2.5 text-left"
-        aria-label={`${folder.name}, ${countNotes(folder)} notes`}
-      >
-        {open ? <ChevronDown size={16} className="flex-none text-text-muted" /> : <ChevronRight size={16} className="flex-none text-text-muted" />}
-        {color ? <ProjectDot color={color} /> : <Folder size={18} className="flex-none text-text-secondary" />}
+    <div className="chrome flex h-9 items-center" role="treeitem">
+      <button type="button" {...press} onClick={press.guard(onOpen)} className="flex h-9 min-w-0 flex-1 items-center gap-2 text-left" aria-label={`${folder.name}, ${countNotes(folder)} notes`}>
+        {color ? <ProjectDot color={color} /> : <Folder size={17} className="flex-none text-text-secondary" />}
         <span className={`min-w-0 truncate text-sm text-text-primary ${color ? "font-semibold" : "font-medium"}`}>{folder.name}</span>
         {color && (
           <span className="flex h-[22px] flex-none items-center rounded-full border px-2 text-xs" style={{ color, borderColor: color, background: tint(color) }}>
@@ -327,9 +431,10 @@ function FolderRow({ folder, open, color, onToggle, onActions }: { folder: Folde
           </span>
         )}
         <span className="ml-auto flex-none font-mono text-xs text-text-muted">{countNotes(folder)}</span>
+        <ChevronRight size={15} className="flex-none text-text-muted" />
       </button>
-      <button type="button" aria-label={`Actions for ${folder.name}`} onClick={onActions} className="flex h-11 w-11 flex-none items-center justify-center text-text-secondary">
-        <Dots size={18} />
+      <button type="button" aria-label={`Actions for ${folder.name}`} onClick={onActions} className="flex h-9 w-8 flex-none items-center justify-center text-text-secondary">
+        <Dots size={16} />
       </button>
     </div>
   );
@@ -339,14 +444,14 @@ function StateBadge({ state }: { state: NoteSummary["state"] }) {
   return state === "draft" ? <Pill tone="accent">draft</Pill> : <Pill tone="muted">published</Pill>;
 }
 
-function NoteRow({ note, project, projects, onOpen, onActions }: { note: NoteSummary; project: string | null; projects: ReturnType<typeof useSpace>["projects"]; onOpen: () => void; onActions: () => void }) {
+function NoteRow({ note, project, projects, gap, onOpen, onActions }: { note: NoteSummary; project: string | null; gap: boolean; projects: ReturnType<typeof useSpace>["projects"]; onOpen: () => void; onActions: () => void }) {
   const press = useLongPress(onActions);
   const color = project ? projectColor(project, projects) : null;
   return (
-    <div className="chrome flex min-h-[60px] items-center border-b border-border" role="treeitem">
-      <button type="button" {...press} onClick={press.guard(onOpen)} className="flex min-h-[60px] min-w-0 flex-1 items-center gap-2.5 py-2 text-left">
+    <div className={`chrome flex min-h-[46px] items-center rounded-lg active:bg-surface-active ${gap ? "mt-1" : ""}`} role="treeitem">
+      <button type="button" {...press} onClick={press.guard(onOpen)} className="flex min-h-[46px] min-w-0 flex-1 items-center gap-2.5 py-1.5 text-left">
         <Doc size={18} className="flex-none text-text-muted" />
-        <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="truncate text-sm font-medium text-text-primary">{note.title}</span>
           <span className="flex gap-1.5">
             {project && color && <Pill color={color}>{project}</Pill>}
@@ -355,8 +460,8 @@ function NoteRow({ note, project, projects, onOpen, onActions }: { note: NoteSum
         </span>
         <ChevronRight size={16} className="flex-none text-text-muted" />
       </button>
-      <button type="button" aria-label={`Actions for ${note.title}`} onClick={onActions} className="flex h-11 w-11 flex-none items-center justify-center text-text-secondary">
-        <Dots size={18} />
+      <button type="button" aria-label={`Actions for ${note.title}`} onClick={onActions} className="flex h-9 w-9 flex-none items-center justify-center text-text-secondary">
+        <Dots size={16} />
       </button>
     </div>
   );
@@ -495,7 +600,7 @@ function SearchResults({
 function SearchRow({ note, folder, color, needle, onOpen, onLong }: { note: NoteRecent; folder: string; color: string | null; needle: string; onOpen: () => void; onLong: () => void }) {
   const press = useLongPress(onLong);
   return (
-    <button type="button" {...press} onClick={press.guard(onOpen)} className="chrome flex min-h-[60px] w-full items-center gap-2.5 py-2 text-left">
+    <button type="button" {...press} onClick={press.guard(onOpen)} className="chrome flex min-h-[48px] w-full items-center gap-2.5 py-1.5 text-left">
       <Doc size={18} className="flex-none text-text-muted" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-sm font-medium text-text-primary">

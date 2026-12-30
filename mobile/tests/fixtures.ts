@@ -4,6 +4,15 @@ import { handleTaskApi, TaskState } from "./taskRoutes";
 
 /** A fake backend: the routes the companion calls, over an in-memory set of notes. */
 
+/** A multipart form's text field (the browser sends FormData as multipart; the mock only needs its plain fields). */
+export const formField = (body: string, name: string): string | null => new RegExp(`name="${name}"\\r?\\n\\r?\\n([^\\r\\n]*)`).exec(body)?.[1] ?? null;
+
+export const VOICE_PARTICIPANTS = [
+  { speaker_id: "Participant 1", display_name: "Participant 1", is_tagged: false, email: "", cluster_id: 0, audio_stem: "rec_1", snippet_url: "/api/voice/snippets/rec_1_0.wav", sample_text: "We should check the hull framing before the survey." },
+  { speaker_id: "Participant 2", display_name: "Ana Marques", is_tagged: true, email: "ana@example.com", cluster_id: 1, audio_stem: "rec_1", snippet_url: "/api/voice/snippets/rec_1_1.wav", sample_text: "Agreed, stability first." },
+];
+export const VOICE_DIALOGUE = "[00:00 - 00:09] **Participant 1:** We should check the hull framing before the survey.\n\n[00:09 - 00:15] **Ana Marques:** Agreed, stability first.";
+
 export type MockNote = { frontmatter: Record<string, unknown>; content: string; modified: string };
 export type Req = { method: string; url: string; body?: unknown };
 
@@ -88,6 +97,14 @@ export class Mock {
   puts: Record<string, unknown>[] = [];
   healthy = true;
   failTasks = false;
+  /** POST /api/voice/transcribe: the title the backend "generates" (null: too short to name), and what was uploaded. */
+  voiceTitle: string | null = "Hull framing and stability review";
+  transcribed: { noteField: string | null; widgetId: string | null; autoTitle: string | null; noteContentAtUpload: string | null }[] = [];
+  /** POST /api/notes/suggest-title: the title the backend "suggests" (null: nothing to name), the delay, and what it was sent. */
+  suggestedTitle: string | null = "Shelf and rack dimensions";
+  suggestTitleDelay = 0;
+  titleSuggestions: { content: string }[] = [];
+  voiceTags: { kind: "tag" | "untag"; body: Record<string, unknown> }[] = [];
   recentDelay = 0;
   /** GET /api/notes/references, by note path. */
   references: Record<string, { path: string; title: string; state: string; direction: "incoming" | "outgoing" | "both" }[]> = {
@@ -112,7 +129,23 @@ export class Mock {
 
   title(path: string) {
     const n = this.notes[path];
-    return String(n?.frontmatter.title ?? path.split("/").pop()!.replace(/\.md$/, ""));
+    const stem = path.split("/").pop()!.replace(/\.md$/, "");
+    if (n?.frontmatter.title) return String(n.frontmatter.title);
+    // As backend spaces.note_title: fenced blocks (```listen, ```whiteboard ...) never become the title.
+    let fence: string | null = null;
+    for (const raw of String(n?.content ?? "").split(String.fromCharCode(10))) {
+      const m = /^ {0,3}(`{3,}|~{3,})/.exec(raw);
+      if (fence) {
+        if (m && m[1][0] === fence[0] && m[1].length >= fence.length) fence = null;
+        continue;
+      }
+      if (m) {
+        fence = m[1];
+        continue;
+      }
+      if (raw.trim()) return raw.trim().replace(/^#+\s*/, "") || stem;
+    }
+    return stem;
   }
 
   tree(): FolderOut {
@@ -152,6 +185,26 @@ export class Mock {
       .map(([path, n]) => ({ path, title: this.title(path), state: n.frontmatter.state ?? "published", tags: n.frontmatter.tags ?? [], modified: n.modified }))
       .sort((a, b) => (a.modified < b.modified ? 1 : -1));
   }
+}
+
+/** A real, valid silent 8-bit mono 8 kHz PCM WAV, so <audio> loads and plays in Chromium. */
+function silentWav(seconds: number): Buffer {
+  const rate = 8000;
+  const n = rate * seconds;
+  const b = Buffer.alloc(44 + n, 128);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + n, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate, 28);
+  b.writeUInt16LE(1, 32);
+  b.writeUInt16LE(8, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(n, 40);
+  return b;
 }
 
 const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -219,11 +272,62 @@ export async function mockApi(page: Page, mock = new Mock()): Promise<Mock> {
       return json(route, { path, frontmatter: n.frontmatter, content: n.content });
     }
     if (p === "/api/notes" && method === "POST") {
-      const b = body as { path: string; title?: string };
-      const path = b.path.endsWith(".md") ? b.path : `${b.path}.md`;
-      if (mock.notes[path]) return json(route, { detail: `${path} already exists` }, 409);
-      mock.notes[path] = { frontmatter: { title: b.title ?? path, state: "draft", created: "2026-12-28" }, content: "", modified: new Date().toISOString() };
-      return json(route, { path, frontmatter: mock.notes[path].frontmatter, content: "" }, 201);
+      const b = body as { path: string; title?: string; content?: string; tags?: string[]; unique?: boolean };
+      let path = b.path.endsWith(".md") ? b.path : `${b.path}.md`;
+      if (mock.notes[path] && !b.unique) return json(route, { detail: `${path} already exists` }, 409);
+      for (let n = 2; mock.notes[path]; n++) path = `${b.path.replace(/\.md$/, "")}_${n}.md`;
+      mock.notes[path] = {
+        frontmatter: { ...(b.title ? { title: b.title } : {}), state: "draft", created: "2026-12-28", ...(b.tags?.length ? { tags: b.tags } : {}) },
+        content: b.content ?? "",
+        modified: new Date().toISOString(),
+      };
+      return json(route, { path, frontmatter: mock.notes[path].frontmatter, content: mock.notes[path].content }, 201);
+    }
+    if (p === "/api/notes/suggest-title" && method === "POST") {
+      const content = String((body as { content?: string }).content ?? "");
+      mock.titleSuggestions.push({ content });
+      if (mock.suggestTitleDelay) await new Promise((r) => setTimeout(r, mock.suggestTitleDelay));
+      const prose = content.replace(/```(?!listen)[\s\S]*?```/g, " ").replace(/```listen[\s\S]*?```/g, "  transcript words from the recording ").replace(/\s+/g, " ").trim();
+      return json(route, { title: prose.length >= 15 && prose.split(" ").length >= 3 ? mock.suggestedTitle : null });
+    }
+    if (p === "/api/voice/transcribe" && method === "POST") {
+      const raw = req.postData() ?? "";
+      const notePath = formField(raw, "note_path");
+      const widgetId = formField(raw, "widget_id");
+      const autoTitle = formField(raw, "auto_title");
+      mock.transcribed.push({ noteField: notePath, widgetId, autoTitle, noteContentAtUpload: notePath ? (mock.notes[notePath]?.content ?? null) : null });
+      const block = { id: widgetId, status: "completed", source: "mic", recorded_at: "2026-12-29T10:00:00", duration: 15, audio_file: "rec_1.webm", audio_url: "/api/voice/audio/rec_1.webm", participants: VOICE_PARTICIPANTS, dialogue: VOICE_DIALOGUE, full_text: "We should check the hull framing before the survey. Agreed, stability first." };
+      let finalPath = notePath;
+      let finalTitle: string | null = null;
+      const note = notePath ? mock.notes[notePath] : undefined;
+      if (note && notePath) {
+        note.content = note.content.replace(new RegExp("```listen\\n[^\\n]*\\n```"), "```listen\n" + JSON.stringify(block) + "\n```");
+        if (autoTitle === "true" && mock.voiceTitle) {
+          finalTitle = mock.voiceTitle;
+          finalPath = `${notePath.split("/").slice(0, -1).join("/")}/${finalTitle}.md`;
+          mock.notes[finalPath] = note;
+          delete mock.notes[notePath];
+          note.frontmatter.title = finalTitle;
+        }
+      }
+      return json(route, { ...block, note_updated: !!note, note_path: finalPath, note_title: finalTitle });
+    }
+    if ((p === "/api/voice/tag-participant" || p === "/api/voice/untag-participant") && method === "POST") {
+      const b = body as { speaker_id: string; alias?: string; block: { participants: typeof VOICE_PARTICIPANTS } };
+      const tag = p.includes("untag") ? "untag" : "tag";
+      mock.voiceTags.push({ kind: tag, body: b });
+      const participants = b.block.participants.map((x) => (x.speaker_id === b.speaker_id ? (tag === "tag" ? { ...x, display_name: b.alias!, is_tagged: true } : { ...x, display_name: x.speaker_id, is_tagged: false }) : x));
+      return json(route, { block: { ...b.block, participants }, note_updated: true, has_untagged: participants.some((x) => !x.is_tagged), contact: {} });
+    }
+    if (p.startsWith("/api/voice/audio/") || p.startsWith("/api/voice/snippets/")) {
+      // Honour Range requests like the real FileResponse, so Chromium can seek.
+      const wav = silentWav(15);
+      const m = /bytes=(\d*)-(\d*)/.exec(req.headers()["range"] ?? "");
+      const headers = { "Accept-Ranges": "bytes" };
+      if (!m) return route.fulfill({ status: 200, contentType: "audio/wav", headers, body: wav });
+      const start = m[1] ? Number(m[1]) : 0;
+      const end = m[2] ? Math.min(Number(m[2]), wav.length - 1) : wav.length - 1;
+      return route.fulfill({ status: 206, contentType: "audio/wav", headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${wav.length}` }, body: wav.subarray(start, end + 1) });
     }
     if (p === "/api/folders" && method === "POST") {
       mock.emptyFolders.add((body as { path: string }).path);

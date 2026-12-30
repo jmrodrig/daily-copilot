@@ -13,6 +13,7 @@ const slashMenu = (page: Page) => page.getByTestId("slash-menu");
 /** Opens the Stability booklet draft in the editor (Notes tab → Design → note). */
 async function openDraft(page: Page, mock: Mock) {
   const out = await bootNotes(page, mock);
+  await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
   await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
   await page.getByRole("treeitem").filter({ hasText: "Stability booklet" }).first().getByRole("button").first().click();
   await expect(editor(page)).toBeVisible();
@@ -162,30 +163,18 @@ test.describe("round 2 · A) create a task from a note", () => {
     expect(sent.note_path).toBe(DRAFT);
   });
 
-  test("References: + New sits beside + Link in the Tasks section, in the viewer and in the editor, and creates a task linked to the note", async ({ page }) => {
+  test("References is read-only: no Link or New buttons (tasks are created with /task or Attach)", async ({ page }) => {
     const mock = new Mock();
     await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Rudder stock scantlings" }).first().getByRole("button").first().click();
     await page.getByTestId("references-toggle").click();
     const linked = page.getByRole("region", { name: "References" });
     await expect(linked).toBeVisible();
-    const link = linked.getByRole("button", { name: "Link", exact: true });
-    // The first New is the Tasks section's (CONVERSATIONS has its own, for Co-Pilot).
-    const add = linked.getByRole("button", { name: "New", exact: true }).first();
-    const lb = (await link.boundingBox())!;
-    const ab = (await add.boundingBox())!;
-    expect(Math.abs(lb.y - ab.y)).toBeLessThan(2);
-    expect(ab.height).toBeGreaterThanOrEqual(44);
+    await expect(linked.getByRole("button", { name: "Link", exact: true })).toHaveCount(0);
+    await expect(linked.getByRole("button", { name: "New", exact: true })).toHaveCount(0);
     await shot(page, "m2f2-a5-linked-tasks-new");
-    await add.click();
-    const sheet = dialog(page, "New task");
-    await expect(sheet.getByTestId("more-summary")).toContainText("Note linked");
-    await sheet.getByLabel("Title").fill("Close the rudder stock review");
-    await sheet.getByRole("button", { name: "Add task" }).click();
-    await expect(linked).toContainText("Close the rudder stock review");
-    const sent = calls(mock, "POST", /^\/api\/tasks$/).at(-1)!.body as { note_path: string };
-    expect(sent.note_path).toBe("C7801/Design/Rudder stock scantlings.md");
   });
 });
 
@@ -246,6 +235,7 @@ test.describe("round 2 · B) long-press opens the task in place", () => {
   test("in a published note a tap opens the task and so does a long-press (once)", async ({ page }) => {
     const mock = new Mock();
     await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Rudder stock scantlings" }).first().getByRole("button").first().click();
     const pill = page.getByTestId("note-body").locator(".reference-pill.task").first();

@@ -26,8 +26,8 @@ test.describe("task detail sheet", () => {
     const h = (await sheet.boundingBox())!.height;
     expect(h).toBeGreaterThan(844 * 0.85);
     expect(h).toBeLessThan(844 * 0.95);
-    // Every field opens at 56px or more.
-    for (const b of await sheet.getByTestId("task-grid").locator("button, select, input[type=date]").all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    // Round 5: every field cell is a compact 36px.
+    for (const b of await sheet.getByTestId("task-grid").locator("button, select, input[type=date]").all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(35.5);
     await shot(page, "m2-14a-detail-top");
     await sheet.getByRole("region", { name: "Linked note" }).scrollIntoViewIfNeeded();
     await sheet.getByRole("button", { name: /Dependencies/ }).click();
@@ -128,7 +128,7 @@ test.describe("task detail sheet", () => {
     await expect(sheet.getByTestId("task-tags")).toContainText("#sea-trials");
     expect(patches(mock, 20).at(-1)).toEqual({ tags: ["trials", "sea-trials"] });
     const x = sheet.getByRole("button", { name: "Remove tag trials" });
-    expect((await x.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await x.boundingBox())!.height).toBeGreaterThanOrEqual(27.5);
     await x.click();
     await expect(sheet.getByTestId("task-tags")).not.toContainText("#trials");
     expect(patches(mock, 20).at(-1)).toEqual({ tags: ["sea-trials"] });
@@ -415,41 +415,27 @@ test.describe("notes and tasks together", () => {
   const BRIEF = "R5301/Brief.md";
   async function openBrief(page: Page, mock = new Mock()) {
     await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "R5301" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Brief" }).first().getByRole("button").first().click();
     await expect(page.getByTestId("viewer-title")).toHaveText("R5301 brief");
     return mock;
   }
 
-  test("an empty note still shows References with + Link; link an existing task, or create a new one", async ({ page }) => {
-    const mock = await openBrief(page);
+  test("an empty note still shows read-only References: TASKS with None, no Link or New", async ({ page }) => {
+    await openBrief(page);
     const card = page.getByRole("region", { name: "References" });
     await page.getByTestId("references-toggle").click();
     await expect(card).toContainText("TASKS");
+    await expect(card).toContainText("None");
     await expect(card).not.toContainText("Hydrostatics report");
-    const add = card.getByRole("button", { name: "Link", exact: true });
-    expect((await add.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(card.getByRole("button", { name: "Link", exact: true })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "New", exact: true })).toHaveCount(0);
     await shot(page, "m2-17a-linked-tasks-empty");
-    await add.click();
-    const picker = dialog(page, "Link a task");
-    await picker.getByLabel("Find a task").fill("hydro");
-    await shot(page, "m2-17b-task-picker");
-    await picker.getByRole("option", { name: /Hydrostatics report/ }).click();
-    await expect(card.getByTestId("references-toggle")).toContainText("1 task");
-    await expect(card).toContainText("Hydrostatics report");
-    expect(patches(mock, 22).at(-1)).toEqual({ note_path: BRIEF });
-
-    await card.getByRole("button", { name: "Link", exact: true }).click();
-    await picker.getByLabel("Find a task").fill("Brand new brief task");
-    await picker.getByRole("button", { name: /Create “Brand new brief task” as a new task/ }).click();
-    await expect(card.getByTestId("references-toggle")).toContainText("2 tasks");
-    expect(calls(mock, "POST", /^\/api\/tasks$/).at(-1)!.body).toMatchObject({ title: "Brand new brief task", note_path: BRIEF, space_id: 1 });
-    // Opening a linked task here gives the editable sheet.
-    await card.getByRole("button", { name: /Hydrostatics report/ }).click();
-    await expect(dialog(page, "Task 22").getByLabel("Title")).toHaveValue("Hydrostatics report");
   });
 
   test("a task opened from a note opens its note on top of the stack (no Tasks return) and Back pops it", async ({ page }) => {
     await bootNotes(page);
+    await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Design" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Rudder stock scantlings" }).first().getByRole("button").first().click();
     await page.getByTestId("references-toggle").click();
@@ -486,10 +472,59 @@ test.describe("notes and tasks together", () => {
     const mock = new Mock();
     mock.notes["C7801/Meetings/Weekly sync.md"].content = 'See [Chase class approval](/tasks/backlog?taskId=23 "ref:task") today.\n';
     await bootNotes(page, mock);
+    await page.getByRole("treeitem").filter({ hasText: "C7801" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Meetings" }).first().getByRole("button").first().click();
     await page.getByRole("treeitem").filter({ hasText: "Weekly sync" }).first().getByRole("button").first().click();
     await page.getByTestId("note-body").getByRole("button", { name: "Chase class approval" }).click();
     await expect(dialog(page, "Task 23").getByLabel("Title")).toHaveValue("Chase class approval of the fire plan");
     await expect(dialog(page, "Task 23").getByLabel("Priority")).toBeEnabled();
+  });
+
+  test("round 5: a Task #498-style loose checklist renders inline checkboxes with muted strikethrough only on checked items", async ({ page }) => {
+    const mock = new Mock();
+    mock.state.get(13)!.description = [
+      "- [x] Confirm **scantlings** with [the surveyor](https://example.com/s)",
+      "",
+      "- [x] Check the <span style=\"color: #ef6461\">red cells</span> in the sheet",
+      "  - [ ] Nested open item",
+      "",
+      "- [ ] Send the pack",
+    ].join("\n");
+    const { errors } = await bootTasks(page, mock);
+    const sheet = await openTask(page, "Confirm rudder bearing size", "Task 13");
+    const desc = sheet.getByTestId("task-description");
+    await desc.scrollIntoViewIfNeeded();
+    const items = desc.locator("li.task-list-item");
+    await expect(items).toHaveCount(4);
+    for (let n = 0; n < 4; n++) {
+      const li = items.nth(n);
+      const cb = (await li.locator(":scope > input[type=checkbox]").boundingBox())!;
+      const text = (await li.locator(":scope > .task-list-body > .task-list-content").boundingBox())!;
+      expect(Math.abs(cb.y - text.y), `item ${n}`).toBeLessThan(12);
+      expect(cb.x + cb.width, `item ${n}`).toBeLessThanOrEqual(text.x + 2);
+    }
+    const deco = (n: number) => items.nth(n).locator(":scope > .task-list-body > .task-list-content").evaluate((el) => getComputedStyle(el).textDecorationLine);
+    expect(await deco(0)).toContain("line-through");
+    expect(await deco(1)).toContain("line-through");
+    expect(await deco(2)).not.toContain("line-through"); // the nested open item
+    expect(await deco(3)).not.toContain("line-through");
+    await shot(page, "r5-04-task-checklist-fixed");
+    expect(errors).toEqual([]);
+  });
+
+  test("round 5: a half-width custom field with no partner takes the full row (Job Type before Owner)", async ({ page }) => {
+    const mock = new Mock();
+    mock.state.spaces[0].custom_fields_schema = [
+      { id: "jobtype", name: "Job Type", type: "dropdown", options: ["Design", "Survey"], colors: {}, show_inline: false },
+      { id: "owner", name: "Owner", type: "person", options: [], colors: {}, show_inline: false },
+    ] as typeof mock.state.spaces[0]["custom_fields_schema"];
+    await bootTasks(page, mock);
+    const sheet = await openTask(page, "Confirm rudder bearing size", "Task 13");
+    const grid = (await sheet.getByTestId("task-grid").boundingBox())!;
+    const job = (await sheet.getByRole("button", { name: /^Job Type:/ }).boundingBox())!;
+    const owner = (await sheet.getByRole("button", { name: /^Owner:/ }).boundingBox())!;
+    expect(job.width).toBeGreaterThan(grid.width * 0.8);
+    expect(owner.width).toBeGreaterThan(grid.width * 0.8);
+    await shot(page, "r5-03-task-detail-compact");
   });
 });

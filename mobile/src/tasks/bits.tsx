@@ -141,13 +141,13 @@ export function SwitchRow({ label, checked, onChange, disabled }: { label: strin
 
 /** The mono caption above a field. */
 export const FieldLabel = ({ children, htmlFor }: { children: ReactNode; htmlFor?: string }) => (
-  <label htmlFor={htmlFor} className="mb-1 block font-mono text-xs uppercase tracking-[0.06em] text-text-muted">
+  <label htmlFor={htmlFor} className="mb-0.5 block font-mono text-xs uppercase tracking-[0.06em] text-text-muted">
     {children}
   </label>
 );
 
 // ---- Field cells shared by the task sheet and the new-task sheet ----------------------------------------------------------------
-export const cell = "flex h-14 w-full min-w-0 items-center gap-2 rounded-xl border border-border-light bg-surface-panel px-3 text-left text-[16px] text-text-primary disabled:opacity-60";
+export const cell = "flex h-9 w-full min-w-0 items-center gap-2 rounded-lg border border-border-light bg-surface-panel px-2.5 text-left text-sm text-text-primary disabled:opacity-60";
 
 export function Field({ label, span = false, children, htmlFor }: { label: string; span?: boolean; children: ReactNode; htmlFor?: string }) {
   return (
@@ -160,12 +160,12 @@ export function Field({ label, span = false, children, htmlFor }: { label: strin
 
 
 /** One of the space's custom fields as an editable cell: a picker button, a switch, or an input. */
-export function CustomField({ field, value, onSet, onFlush, onPick }: { field: CustomFieldDef; value: CustomFieldValue | undefined; onSet: (v: CustomFieldValue | null, now: boolean) => void; onFlush?: () => void; onPick: () => void }) {
+export function CustomField({ field, value, onSet, onFlush, onPick, fullSpan = false }: { fullSpan?: boolean; field: CustomFieldDef; value: CustomFieldValue | undefined; onSet: (v: CustomFieldValue | null, now: boolean) => void; onFlush?: () => void; onPick: () => void }) {
   const id = `cf-${field.id}`;
   if (field.type === "dropdown" || field.type === "person") {
     const color = field.type === "dropdown" && value !== undefined ? field.colors?.[String(value)] : undefined;
     return (
-      <Field label={field.name} span={field.type === "person"}>
+      <Field label={field.name} span={fullSpan || field.type === "person"}>
         <button type="button" className={cell} aria-label={`${field.name}: ${value ?? "none"}`} aria-haspopup="dialog" onClick={onPick} style={color ? { boxShadow: `inset 3px 0 0 ${color}`, background: tint(color, 0.1) } : undefined}>
           <span className={`min-w-0 flex-1 truncate ${value === undefined ? "text-text-muted" : ""}`}>{value === undefined ? "None" : String(value)}</span>
           <ChevronDown size={16} className="flex-none text-text-muted" />
@@ -186,7 +186,7 @@ export function CustomField({ field, value, onSet, onFlush, onPick }: { field: C
     );
   if (field.type === "number" || field.type === "text" || field.type === "date")
     return (
-      <Field label={field.name} htmlFor={id} span={field.type === "text"}>
+      <Field label={field.name} htmlFor={id} span={fullSpan || field.type === "text"}>
         <input
           id={id}
           type={field.type === "date" ? "date" : "text"}
@@ -199,7 +199,7 @@ export function CustomField({ field, value, onSet, onFlush, onPick }: { field: C
             onSet(raw, field.type === "date");
           }}
           onBlur={onFlush}
-          className={`${cell} ${field.type !== "text" ? "font-mono" : ""}`}
+          className={`${cell} !leading-5 ${field.type !== "text" ? "font-mono" : ""}`}
         />
       </Field>
     );
@@ -211,3 +211,27 @@ export function CustomField({ field, value, onSet, onFlush, onPick }: { field: C
   );
 }
 
+
+/**
+ * Which custom fields should span the full row. Half-width fields (dropdown, number, date) pair up two to a row; one left
+ * alone at the start of a row (the last field, or followed by a full-width one) takes the whole row instead.
+ */
+export function spanCustomFields(schema: CustomFieldDef[]): boolean[] {
+  const half = (f: CustomFieldDef | undefined) => !!f && (f.type === "dropdown" || f.type === "number" || f.type === "date");
+  const out: boolean[] = [];
+  let col = 0;
+  schema.forEach((f, i) => {
+    if (!half(f)) {
+      out.push(false);
+      col = 0;
+      return;
+    }
+    if (col === 0 && !half(schema[i + 1])) {
+      out.push(true);
+      return;
+    }
+    out.push(false);
+    col = col === 0 ? 1 : 0;
+  });
+  return out;
+}

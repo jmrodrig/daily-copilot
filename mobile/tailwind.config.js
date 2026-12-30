@@ -24,12 +24,14 @@ export default {
       keyframes: {
         "sheet-in": { from: { transform: "translateY(24px)", opacity: "0" } },
         "fade-in": { from: { opacity: "0" } },
+        "dial-in": { from: { opacity: "0", transform: "translateY(10px) scale(0.96)" } },
         pulse2: { "0%,100%": { opacity: "1" }, "50%": { opacity: "0.35" } },
         shimmer: { "0%": { opacity: "0.5" }, "50%": { opacity: "0.9" }, "100%": { opacity: "0.5" } },
       },
       animation: {
         "sheet-in": "sheet-in 180ms ease-out",
         "fade-in": "fade-in 150ms ease-out",
+        "dial-in": "dial-in 160ms ease-out backwards",
         pulse2: "pulse2 1.4s ease-in-out infinite",
         shimmer: "shimmer 1.4s ease-in-out infinite",
       },

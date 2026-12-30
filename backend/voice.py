@@ -140,6 +140,43 @@ def new_recording_path(suffix: str = ".wav") -> Path:
     return path
 
 
+# Browsers' MediaRecorder writes WebM without a Duration or Cues, so <audio> can't show its length or seek in it.
+_REMUX_LOCK = threading.Lock()
+
+
+def ensure_seekable_audio(path: Path) -> bool:
+    """Give the WebM recording at `path` a Duration and Cues (a lossless stream-copy remux, then an atomic replace)
+    when it has none; True if it was rewritten. False for anything else (not WebM, already seekable, unreadable):
+    never raises."""
+    if path.suffix.lower() != ".webm" or not path.is_file():
+        return False
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.remux.webm")
+    with _REMUX_LOCK:
+        try:
+            import av  # noqa: PLC0415 - only needed for browser recordings
+
+            with av.open(str(path)) as source:
+                if source.duration is not None and source.duration > 0:
+                    return False
+                in_stream = next(s for s in source.streams if s.type == "audio")
+                with av.open(str(tmp), mode="w", format="webm") as out:
+                    out_stream = out.add_stream_from_template(in_stream)
+                    for packet in source.demux(in_stream):
+                        if packet.dts is None:
+                            continue
+                        packet.stream = out_stream
+                        out.mux(packet)
+            if tmp.stat().st_size <= 0:
+                raise VoiceError("the remuxed file is empty")
+            os.replace(tmp, path)
+            return True
+        except Exception as exc:  # noqa: BLE001 - a corrupt upload or a locked file must not break upload or playback
+            logger.warning("Could not make %s seekable: %s", path.name, exc)
+            return False
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
 # --- Audio devices and capture ---------------------------------------------------------------------------------
 
 
@@ -1187,3 +1224,204 @@ def completed_block(widget_id: str, source: str, result: dict[str, Any]) -> dict
         "recorded_at": datetime.datetime.now().replace(microsecond=0).isoformat(),
         **result,
     }
+
+
+# --- Meeting titles -----------------------------------------------------------------------------------------------
+# A meeting note made with "auto-title" is renamed after its topic once its recording is transcribed.
+
+MEETING_TITLE_MIN_CHARS = 15
+MEETING_TITLE_MIN_WORDS = 3
+MEETING_TITLE_EXCERPT_CHARS = 4000
+MEETING_TITLE_MAX_CHARS = 80
+MEETING_TITLE_GEMINI_TIMEOUT = 15
+MEETING_TITLE_CLAUDE_TIMEOUT = 20
+MEETING_TITLE_PROMPT = (
+    "Below is the transcript of a meeting. Reply with a concise title of 3 to 7 words describing its main topic. "
+    "Plain text only: no quotes, no trailing punctuation, no markdown, nothing else.\n\n"
+    "Transcript:\n{transcript}\n"
+)
+
+
+_MONTHS = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def fallback_meeting_title(recorded_at: str | datetime.datetime | None = None) -> str:
+    """A meeting note's title when none can be generated: "Untitled Meeting on 29 December 2026, 17:47" (English month
+    names whatever the system locale). `recorded_at` is an ISO date-time or a datetime; now when missing or invalid."""
+    dt = recorded_at if isinstance(recorded_at, datetime.datetime) else None
+    if isinstance(recorded_at, str):
+        try:
+            dt = datetime.datetime.fromisoformat(recorded_at)
+        except ValueError:
+            dt = None
+    dt = dt or datetime.datetime.now()
+    return f"Untitled Meeting on {dt.day} {_MONTHS[dt.month - 1]} {dt.year}, {dt:%H:%M}"
+
+
+def transcript_long_enough(transcript: str | None) -> bool:
+    """Whether a transcript says enough (at least 3 words, 15 characters) to name its meeting after."""
+    text = re.sub(r"\s+", " ", transcript or "").strip()
+    return len(text) >= MEETING_TITLE_MIN_CHARS and len(text.split()) >= MEETING_TITLE_MIN_WORDS
+
+
+def clean_meeting_title(reply: str | None) -> str | None:
+    """A model's reply as a title: its first non-blank line without quotes, markdown or trailing punctuation, at most
+    80 characters; None when less than 3 characters are left."""
+    line = next((line.strip() for line in (reply or "").splitlines() if line.strip()), "")
+    previous = None
+    while line != previous:
+        previous = line
+        line = line.strip().strip("\"'`“”‘’").lstrip("#*:- ").rstrip("*.,;: ")
+        line = re.sub(r"^title\s*:\s*", "", line, flags=re.IGNORECASE)
+    line = re.sub(r"\s+", " ", line).strip()
+    line = line[:MEETING_TITLE_MAX_CHARS].rstrip(" .,;:")
+    return line if len(line) >= 3 else None
+
+
+def _fast_gemini_model(models: dict[str, str]) -> str | None:
+    """The quickest of the Gemini API models: a `hydrogen` or `flash` one, else the first."""
+    values = list(models.values())
+    for hint in ("hydrogen", "flash"):
+        for model in values:
+            if hint in model.lower():
+                return model
+    return values[0] if values else None
+
+
+def _complete_title(prompt: str, settings: Any = None) -> str | None:
+    """A title from `prompt`: the Gemini API (when its key is set) or else the Claude CLI's `haiku`, its reply passed
+    through `clean_meeting_title`; None if neither is available or the model fails. Never raises."""
+    try:
+        settings = settings or get_settings()
+        if settings.gemini_api_key is not None:
+            import agent  # noqa: PLC0415 - heavy, and imported lazily so voice stays light
+            import litellm  # noqa: PLC0415
+            import model_catalog  # noqa: PLC0415
+
+            model = _fast_gemini_model(model_catalog.active_gemini_api_models(agent.GEMINI_API_MODELS, settings))
+            if model is None:
+                return None
+            response = litellm.completion(
+                model=model,
+                api_key=settings.gemini_api_key.get_secret_value(),
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=40,
+                temperature=0.2,
+                timeout=MEETING_TITLE_GEMINI_TIMEOUT,
+            )
+            return clean_meeting_title(response.choices[0].message.content)
+        import shutil  # noqa: PLC0415
+        import subprocess  # noqa: PLC0415
+
+        claude_bin = shutil.which("claude")
+        if not claude_bin:
+            return None
+        import agent  # noqa: PLC0415
+
+        # The prompt goes on stdin: a `claude.cmd` shim on Windows mangles long or multi-line arguments.
+        completed = subprocess.run(
+            [claude_bin, "-p", "--model", "haiku", "--output-format", "text", "--no-session-persistence", "--tools", ""],
+            input=prompt,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=agent._claude_env(),
+            timeout=MEETING_TITLE_CLAUDE_TIMEOUT,
+        )
+        if completed.returncode != 0:
+            logger.warning("The Claude CLI could not suggest a title (exit code %s)", completed.returncode)
+            return None
+        return clean_meeting_title(completed.stdout)
+    except Exception as exc:  # noqa: BLE001 - best effort: a provider error, a timeout, a missing CLI...
+        logger.warning("Could not suggest a title: %s", type(exc).__name__)
+        return None
+
+
+def generate_meeting_title(transcript: str, settings: Any = None) -> str | None:
+    """A 3-7 word title for the meeting `transcript` is about, from the Gemini API (when its key is set) or else the
+    Claude CLI; None if the transcript is too short, neither is available, or the model fails. Never raises."""
+    if not transcript_long_enough(transcript):
+        return None
+    prompt = MEETING_TITLE_PROMPT.format(transcript=transcript.strip()[:MEETING_TITLE_EXCERPT_CHARS])
+    return _complete_title(prompt, settings=settings)
+
+
+# --- Suggested note titles (phase-25, feedback round 4) -------------------------------------------------------------
+# The "suggest title" button beside a note's title names the note after what it says: its prose, plus the transcript
+# of any recording in it. Widgets whose block is opaque JSON (a whiteboard, a spreadsheet...) say nothing to a model.
+
+NOTE_TITLE_PROMPT = (
+    "Below is the content of a note (which may include meeting notes or a transcript). "
+    "Reply with a concise title of 3 to 7 words describing its main subject. "
+    "Plain text only: no quotes, no trailing punctuation, no markdown, nothing else.\n\n"
+    "Note:\n{content}\n"
+)
+OPAQUE_WIDGET_FENCES = frozenset({"whiteboard", "spreadsheet", "pdf", "illustration"})
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)")
+_DIALOGUE_STAMP = re.compile(r"\[\d{1,2}(?::\d{2}){1,2}\s*-\s*\d{1,2}(?::\d{2}){1,2}\]\s*")
+
+
+def _listen_text(payload: str) -> str:
+    """The transcript in a listen block's JSON: its dialogue (without timestamps or bold), else its full text."""
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    dialogue = data.get("dialogue")
+    if isinstance(dialogue, str) and dialogue.strip():
+        return _DIALOGUE_STAMP.sub("", dialogue).replace("**", "")
+    full_text = data.get("full_text")
+    return full_text if isinstance(full_text, str) else ""
+
+
+def _normalized(text: str) -> str:
+    """`text` with each line's whitespace collapsed and blank lines dropped."""
+    lines = (re.sub(r"\s+", " ", line).strip() for line in text.splitlines())
+    return "\n".join(line for line in lines if line)
+
+
+def extract_title_source(content: str) -> str:
+    """What a note says, to title it after: its prose, then the transcript of each recording (```listen block) in it.
+    The JSON of whiteboard, spreadsheet, PDF and illustration blocks is left out; other fenced blocks (code) are kept."""
+    prose: list[str] = []
+    transcripts: list[str] = []
+    lines = (content or "").splitlines()
+    i = 0
+    while i < len(lines):
+        match = _FENCE_OPEN.match(lines[i])
+        if not match:
+            prose.append(lines[i])
+            i += 1
+            continue
+        fence, info = match.group(1), match.group(2).lower()
+        closing = re.compile(rf"^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
+        body: list[str] = []
+        i += 1
+        while i < len(lines) and not closing.match(lines[i]):
+            body.append(lines[i])
+            i += 1
+        i += 1  # past the closing fence (or the end of an unclosed block)
+        if info == "listen":
+            transcripts.append(_listen_text("\n".join(body)))
+        elif info not in OPAQUE_WIDGET_FENCES:
+            prose.extend(body)
+    return _normalized("\n".join([*prose, *transcripts]))
+
+
+def generate_note_title(content: str, settings: Any = None) -> str | None:
+    """A 3-7 word title for what the note `content` is about (see `extract_title_source`), from the Gemini API or the
+    Claude CLI like a meeting's; None if the note says too little, no model is available, or it fails. Never raises."""
+    try:
+        source = extract_title_source(content)
+    except Exception as exc:  # noqa: BLE001 - never raise to the caller
+        logger.warning("Could not read a note to title it: %s", type(exc).__name__)
+        return None
+    if not transcript_long_enough(source):
+        return None
+    return _complete_title(NOTE_TITLE_PROMPT.format(content=source[:MEETING_TITLE_EXCERPT_CHARS]), settings=settings)

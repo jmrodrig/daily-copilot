@@ -13,6 +13,7 @@ import {
   type CustomFieldType,
   type InventorVaultMcpSettings,
   type Space,
+  type SpaceDefaultFolders,
   type SpaceMcpSettings,
 } from "../lib/space";
 import { DEFAULT_STATUS_COLORS, statusColor, STATUS_LABELS, STATUSES, type ProjectOption, type ProjectUpdate, type StatusFlow, type TaskStatus } from "../lib/tasks";
@@ -97,6 +98,7 @@ export default function SpacePreferences() {
         )}
       </section>
 
+      {space && <DefaultFoldersEditor key={`folders-${space.id}`} space={space} onSave={(default_folders) => updateSpace(space.id, { default_folders })} />}
       {space && <StatusFlowEditor key={`flow-${space.id}`} space={space} onSave={(status_flow) => updateSpace(space.id, { status_flow })} />}
       {space && (
         <StatusColorsEditor
@@ -147,6 +149,123 @@ function useSaver<T>(onSave: (value: T) => Promise<unknown>) {
     </>
   );
   return { save, saving, status, touched: () => setSaved(false) };
+}
+
+// --- Default note folders -----------------------------------------------------------
+
+const FOLDER_DEFAULTS: SpaceDefaultFolders = { quick_notes: "Inbox", meeting_notes: "Meetings" };
+type FolderTreeNode = { path: string; folders: FolderTreeNode[] };
+const flattenFolders = (node: FolderTreeNode): string[] => node.folders.flatMap((f) => [f.path, ...flattenFolders(f)]);
+const TOP_LEVEL = "__top__";
+const CUSTOM = "__custom__";
+
+/** One folder choice: the space's folders in a select, the built-in default, the top level, or a typed path. */
+function FolderChoice({ label, hint, value, fallback, folders, onChange }: { label: string; hint: string; value: string; fallback: string; folders: string[] | null; onChange: (value: string) => void }) {
+  const known = value === "" || value === fallback || (folders ?? []).includes(value);
+  // Typing a path is the user's choice, or what a saved folder that isn't in the tree needs (judged once the tree has loaded).
+  const [chosenCustom, setCustom] = useState(false);
+  const custom = chosenCustom || (folders !== null && !known);
+  const selected = custom ? CUSTOM : value === "" ? TOP_LEVEL : value;
+  const options = [...new Set([fallback, ...(folders ?? []), ...(custom ? [] : [value])])].filter(Boolean);
+  const missing = value !== "" && folders !== null && !folders.includes(value);
+  return (
+    <div className="flex flex-col gap-1.5" data-testid={`folder-choice-${label}`}>
+      <span className="text-[13px] font-semibold tracking-[0.08em] text-text-muted">{label.toUpperCase()}</span>
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label={label}
+          className="field !w-72 font-mono text-[13px]"
+          value={selected}
+          onChange={(e) => {
+            const next = e.target.value;
+            if (next === CUSTOM) {
+              setCustom(true);
+              return;
+            }
+            setCustom(false);
+            onChange(next === TOP_LEVEL ? "" : next);
+          }}
+        >
+          <option value={TOP_LEVEL}>Top level (content/)</option>
+          {options.map((path) => (
+            <option key={path} value={path}>
+              {path}
+              {path === fallback ? " (default)" : ""}
+            </option>
+          ))}
+          <option value={CUSTOM}>Custom folder…</option>
+        </select>
+        {custom && (
+          <input
+            aria-label={`${label} custom path`}
+            className="field w-64 font-mono text-[13px]"
+            value={value}
+            placeholder="Projects/Notes-in"
+            maxLength={200}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        )}
+        {value !== fallback && (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setCustom(false);
+              onChange(fallback);
+            }}
+          >
+            Reset
+          </button>
+        )}
+      </div>
+      <p className="text-[13px] text-text-muted">
+        {hint}
+        {missing && <span className="ml-1 text-text-secondary">Will be created automatically on first note.</span>}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Where the mobile companion puts new notes: Quick notes (the brass create button's first choice) and Meeting minutes.
+ * Each is a folder of the space's content tree, made when its first note is written.
+ */
+function DefaultFoldersEditor({ space, onSave }: { space: Space; onSave: (folders: SpaceDefaultFolders) => Promise<unknown> }) {
+  const saved = { ...FOLDER_DEFAULTS, ...space.default_folders };
+  const [folders, setFolders] = useState<SpaceDefaultFolders>(saved);
+  const [tree, setTree] = useState<string[] | null>(null);
+  const { save, saving, status, touched } = useSaver(onSave);
+  const dirty = folders.quick_notes !== saved.quick_notes || folders.meeting_notes !== saved.meeting_notes;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getJson<{ content: FolderTreeNode }>(`/api/tree?space_id=${space.id}`, controller.signal)
+      .then((t) => setTree(flattenFolders(t.content)))
+      .catch(() => setTree([]));
+    return () => controller.abort();
+  }, [space.id]);
+
+  const set = (key: keyof SpaceDefaultFolders) => (value: string) => {
+    touched();
+    setFolders((cur) => ({ ...cur, [key]: value }));
+  };
+
+  return (
+    <section id="default-folders" className="panel flex flex-col gap-3" aria-label="Default note folders">
+      <div>
+        <h2 className="text-base font-semibold">Default Note Folders</h2>
+        <p className="mt-1 text-[15px] text-text-muted">Where notes made from the mobile companion go. A folder that doesn’t exist yet is created with its first note.</p>
+      </div>
+      <FolderChoice label="Quick notes folder" hint="Quick notes start blank and are saved here." value={folders.quick_notes} fallback={FOLDER_DEFAULTS.quick_notes} folders={tree} onChange={set("quick_notes")} />
+      <FolderChoice label="Meeting minutes folder" hint="Meeting minutes with a recording are saved here." value={folders.meeting_notes} fallback={FOLDER_DEFAULTS.meeting_notes} folders={tree} onChange={set("meeting_notes")} />
+      {status}
+      <div className="flex gap-2">
+        <button type="button" className="btn-primary" disabled={!dirty || saving} onClick={() => save({ quick_notes: folders.quick_notes.trim().replace(/^\/+|\/+$/g, ""), meeting_notes: folders.meeting_notes.trim().replace(/^\/+|\/+$/g, "") })}>
+          {saving ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </section>
+  );
 }
 
 // --- RAG local folders --------------------------------------------------------------
