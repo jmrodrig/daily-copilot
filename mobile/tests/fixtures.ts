@@ -83,6 +83,105 @@ export function seedNotes(): Record<string, MockNote> {
   };
 }
 
+export type PreviewItem = { kind: "heading" | "text" | "check" | "bullet" | "image" | "widget"; text?: string; checked?: boolean; src?: string; alt?: string };
+
+const clean = (t: string) =>
+  t
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/<[^>]+>/g, "")
+    .replace(/(\*\*|__|~~|`|\*)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** As backend spaces.note_preview: an in-order snapshot (no image hoisting; one /api/notes/image/ image at most; widgets as labels). */
+export function preview(content: string, title = "", maxItems = 6, maxChars = 300): PreviewItem[] {
+  const out: PreviewItem[] = [];
+  let chars = 0;
+  let images = 0;
+  let fence: { mark: string; kind: string; body: string[] } | null = null;
+  let first = true;
+  for (const raw of content.split("\n")) {
+    if (out.length >= maxItems || chars >= maxChars) break;
+    const f = /^ {0,3}(`{3,}|~{3,})\s*(\w*)/.exec(raw);
+    if (fence) {
+      if (f && f[1][0] === fence.mark[0]) {
+        const kind = fence.kind;
+        if (["whiteboard", "spreadsheet", "pdf", "illustration", "listen"].includes(kind)) {
+          let label = kind === "listen" ? "Meeting recording" : kind[0].toUpperCase() + kind.slice(1);
+          try {
+            const t = JSON.parse(fence.body.join("\n")).title;
+            if (kind !== "listen" && typeof t === "string" && t) label = t;
+          } catch {
+            /* the generic label stays */
+          }
+          out.push({ kind: "widget", text: label });
+          chars += label.length;
+        }
+        fence = null;
+      } else fence.body.push(raw);
+      continue;
+    }
+    if (f) {
+      fence = { mark: f[1], kind: f[2], body: [] };
+      continue;
+    }
+    const line = raw.trim();
+    if (!line) continue;
+    const img = /!\[([^\]]*)\]\(([^)\s]+)\)/.exec(line);
+    if (img) {
+      if (img[2].startsWith("/api/notes/image/") && images === 0) {
+        images++;
+        out.push({ kind: "image", src: img[2], alt: img[1] });
+        chars += 100;
+      }
+      first = false;
+      continue;
+    }
+    const chk = /^[-*+]\s+\[([ xX])\]\s+(.+)$/.exec(line);
+    const bul = /^(?:[-*+]|\d+[.)])\s+(.+)$/.exec(line);
+    const head = /^#{1,6}\s+(.+)$/.exec(line);
+    if (head) {
+      const t = clean(head[1]);
+      if (first && t.toLowerCase() === title.toLowerCase()) {
+        first = false;
+        continue;
+      }
+      out.push({ kind: "heading", text: t });
+      chars += t.length;
+    } else if (chk) {
+      const t = clean(chk[2]);
+      out.push({ kind: "check", text: t, checked: chk[1].toLowerCase() === "x" });
+      chars += t.length;
+    } else if (bul) {
+      const t = clean(bul[1]);
+      out.push({ kind: "bullet", text: t });
+      chars += t.length;
+    } else if (/^\|?\s*:?-{3,}/.test(line) || line === "$$") {
+      continue;
+    } else {
+      const t = clean(line).slice(0, Math.max(0, maxChars - chars));
+      if (t) out.push({ kind: "text", text: t });
+      chars += t.length;
+    }
+    first = false;
+  }
+  return out;
+}
+
+const FENCE = "```";
+
+/** Extra notes for the Cards tests: (a) text-only, (b) checklist + prose, (c) image first, (d) buried image, (e) completed meeting, (f) whiteboard. */
+export function cardNotes(): Record<string, MockNote> {
+  return {
+    "Inbox/Card text only.md": { frontmatter: { title: "Card text only", state: "published", tags: ["quick"] }, content: "Order extra gaskets for the pump overhaul before the Friday yard call.\n", modified: hoursAgo(0.1) },
+    "Inbox/Card checklist.md": { frontmatter: { title: "Card checklist", state: "draft", tags: ["a", "b", "c", "d", "e"] }, content: "Before the survey:\n\n- [x] Book the crane\n- [ ] Print the drawings\n- [ ] Confirm the surveyor\n", modified: hoursAgo(0.3) },
+    "Inbox/Card image first.md": { frontmatter: { title: "Card image first", state: "published" }, content: "![Rudder section](/api/notes/image/rudder.svg?space_id=1)\n\nSection A-A looks right.\n", modified: hoursAgo(0.4) },
+    "Inbox/Card buried image.md": { frontmatter: { title: "Card buried image", state: "published" }, content: "First paragraph of prose that comes before any picture.\n\nSecond paragraph about framing.\n\n![Buried](/api/notes/image/rudder.svg?space_id=1)\n", modified: hoursAgo(0.5) },
+    "Inbox/Card meeting.md": { frontmatter: { title: "Card meeting", state: "published", tags: ["meeting"] }, content: `Action: send the stability booklet.\n\n${FENCE}listen\n${LISTEN}\n${FENCE}\n`, modified: hoursAgo(0.6) },
+    "Inbox/Card whiteboard.md": { frontmatter: { title: "Card whiteboard", state: "published" }, content: `${FENCE}whiteboard\n${WHITEBOARD}\n${FENCE}\n`, modified: hoursAgo(0.7) },
+  };
+}
+
 export const PROJECTS = [
   { id: 1, code: "C7801", name: "Corvette 78", color: "#6CB6EA", folder_path: "C7801" },
   { id: 2, code: "R5301", name: "Refit 53", color: "#B7A3F2", folder_path: "R5301" },
@@ -182,7 +281,7 @@ export class Mock {
 
   recent() {
     return Object.entries(this.notes)
-      .map(([path, n]) => ({ path, title: this.title(path), state: n.frontmatter.state ?? "published", tags: n.frontmatter.tags ?? [], modified: n.modified }))
+      .map(([path, n]) => ({ path, title: this.title(path), state: n.frontmatter.state ?? "published", tags: n.frontmatter.tags ?? [], modified: n.modified, preview: preview(n.content, this.title(path)) }))
       .sort((a, b) => (a.modified < b.modified ? 1 : -1));
   }
 }

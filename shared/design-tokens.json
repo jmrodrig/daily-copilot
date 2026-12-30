@@ -35,5 +35,36 @@
       "ui": "IBM Plex Sans, sans-serif",
       "mono": "IBM Plex Mono, monospace"
     }
+  },
+  "density": {
+    "mobile": {
+      "fontMinPx": 12,
+      "header": { "maxHeightPx": 48, "maxPaddingYPx": 8 },
+      "button": {
+        "headerMaxHeightPx": 36,
+        "defaultMaxHeightPx": 40,
+        "maxPaddingYPx": 10,
+        "maxPaddingXPx": 16
+      },
+      "input": {
+        "maxHeightPx": 40,
+        "maxPaddingYPx": 8,
+        "maxPaddingXPx": 14,
+        "iconLeadMaxPaddingLeftPx": 38,
+        "minFontPx": 16
+      },
+      "textarea": {
+        "maxPaddingYPx": 10,
+        "maxPaddingXPx": 14
+      },
+      "card": {
+        "maxPaddingPx": 12,
+        "gapPx": 8
+      },
+      "pill": {
+        "maxHeightPx": 26,
+        "maxPaddingXPx": 10
+      }
+    }
   }
 }

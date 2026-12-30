@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 
 import { ChevronRight, Folder, Mic } from "../components/icons";
 import Sheet, { SheetHeader } from "../components/Sheet";
-import { Button } from "../components/ui";
+import { Button, INPUT_CLASS } from "../components/ui";
 import { ApiError, message, sendJson } from "../lib/api";
 import { dismissTopLayer } from "../lib/platform";
 import type { NoteFile, TreeResponse } from "../lib/types";
@@ -145,7 +145,7 @@ export default function MeetingSetupSheet({
             enterKeyHint="go"
             placeholder="Meeting title (optional)"
             autoCapitalize="sentences"
-            className="h-10 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-text-primary placeholder:text-text-muted/70"
+            className={`${INPUT_CLASS} w-full`}
           />
         </div>
         <div>

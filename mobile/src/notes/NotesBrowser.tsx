@@ -1,17 +1,19 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 
-import { Bolt, ChevronLeft, ChevronRight, Clock, Close, Doc, Dots, Folder, Mic, NotePlus, Plus, Search, TreeIcon } from "../components/icons";
+import { Bolt, ChevronLeft, ChevronRight, Clock, Close, Doc, Dots, Folder, LayoutGrid, Mic, NotePlus, Plus, Search, TreeIcon } from "../components/icons";
 import { Pill, ProjectDot, projectColor, projectOf, relativeTime, tint, useLongPress } from "../components/ui";
 import { getJson } from "../lib/api";
+import { apiUrl } from "../lib/platform";
 import { dismissTopLayer, useLayerHistory, useVisualViewportHeight } from "../lib/platform";
 import { useSpace } from "../lib/space";
-import type { FolderNode, NoteRecent, NoteSummary } from "../lib/types";
+import type { FolderNode, NotePreviewItem, NoteRecent, NoteSummary } from "../lib/types";
 import { ContentSheets, type Overlay, type Target } from "./ContentSheets";
 import MeetingSetupSheet from "./MeetingSetupSheet";
 import NewNoteSheet from "./NewNoteSheet";
 import { countNotes, resolveFolder, useCurrentFolder, useNotesData } from "./useNotesData";
 
 export type NotesBrowserHandle = { scrollToTop: () => void };
+type NotesView = "tree" | "cards" | "recent";
 
 /** Notes tab: Tree and Recent views, search, and the content action sheets. */
 const NotesBrowser = forwardRef<
@@ -23,7 +25,25 @@ const NotesBrowser = forwardRef<
   const root = tree?.content ?? null;
   const [currentPath, setCurrentPath] = useCurrentFolder(spaceId);
   const resolved = useMemo(() => (root ? resolveFolder(root, currentPath) : null), [root, currentPath]);
-  const [view, setView] = useState<"tree" | "recent">("tree");
+  const viewKey = `copilot.mobile.notesView.${spaceId}`;
+  const readView = (): NotesView => {
+    try {
+      const v = localStorage.getItem(viewKey);
+      return v === "cards" || v === "recent" ? v : "tree";
+    } catch {
+      return "tree";
+    }
+  };
+  const [view, setViewState] = useState<NotesView>(readView);
+  useEffect(() => setViewState(readView()), [viewKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const setView = (v: NotesView) => {
+    setViewState(v);
+    try {
+      localStorage.setItem(viewKey, v);
+    } catch {
+      /* private mode: the choice just doesn't persist */
+    }
+  };
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [rawQuery, setRawQuery] = useState("");
@@ -97,7 +117,13 @@ const NotesBrowser = forwardRef<
     return recent.filter((n) => {
       const noteTags = n.tags.map((t) => t.toLowerCase());
       if (!wanted.every((w) => noteTags.some((t) => t.includes(w)))) return false;
-      return !needle || n.title.toLowerCase().includes(needle) || n.path.toLowerCase().includes(needle) || noteTags.some((t) => t.includes(needle));
+      return (
+        !needle ||
+        n.title.toLowerCase().includes(needle) ||
+        n.path.toLowerCase().includes(needle) ||
+        noteTags.some((t) => t.includes(needle)) ||
+        (n.preview ?? []).some((p) => `${p.text ?? ""} ${p.alt ?? ""}`.toLowerCase().includes(needle))
+      );
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searching, recent, tags, query]);
@@ -133,21 +159,24 @@ const NotesBrowser = forwardRef<
             <h1 className="text-[20px] font-semibold leading-[26px] text-text-primary">Notes</h1>
           </div>
           {!searching && (
-            <div role="tablist" aria-label="Notes view" className="flex h-9 flex-none overflow-hidden rounded-lg border border-border-light bg-surface-panel">
-              {(["tree", "recent"] as const).map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  role="tab"
-                  aria-label={v === "tree" ? "Tree" : "Recent"}
-                  title={v === "tree" ? "Tree" : "Recent"}
-                  aria-selected={view === v}
-                  onClick={() => setView(v)}
-                  className={`flex h-9 w-11 items-center justify-center ${v === "recent" ? "border-l border-border-light" : ""} ${view === v ? "bg-accent/15 text-accent" : "text-text-secondary"}`}
-                >
-                  {v === "tree" ? <TreeIcon size={18} /> : <Clock size={18} />}
-                </button>
-              ))}
+            <div role="tablist" aria-label="Notes view" className="flex h-8 flex-none overflow-hidden rounded-lg border border-border-light bg-surface-panel">
+              {(["tree", "cards", "recent"] as const).map((v) => {
+                const label = v === "tree" ? "Tree" : v === "cards" ? "Cards" : "Recent";
+                return (
+                  <button
+                    key={v}
+                    type="button"
+                    role="tab"
+                    aria-label={label}
+                    title={label}
+                    aria-selected={view === v}
+                    onClick={() => setView(v)}
+                    className={`flex h-8 w-9 items-center justify-center ${v !== "tree" ? "border-l border-border-light" : ""} ${view === v ? "bg-accent/15 text-accent" : "text-text-secondary"}`}
+                  >
+                    {v === "tree" ? <TreeIcon size={18} /> : v === "cards" ? <LayoutGrid size={18} /> : <Clock size={18} />}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -167,7 +196,7 @@ const NotesBrowser = forwardRef<
               onFocus={() => setSearchFocused(true)}
               onBlur={() => setSearchFocused(false)}
               placeholder="Search notes or #tags…"
-              className="h-9 w-full appearance-none rounded-[10px] border border-border-light bg-surface-raised pl-9 pr-10 !leading-[20px] text-text-primary placeholder:text-text-muted [&::-webkit-search-cancel-button]:hidden"
+              className="h-9 w-full appearance-none rounded-[10px] border border-border-light bg-surface-raised pl-9 pr-9 !leading-[20px] text-text-primary placeholder:text-text-muted [&::-webkit-search-cancel-button]:hidden"
             />
             {(rawQuery || tags.length > 0) && (
               <button
@@ -233,6 +262,8 @@ const NotesBrowser = forwardRef<
             ) : null
           ) : loading && !recent ? (
             <Skeleton rows={5} tall />
+          ) : view === "cards" ? (
+            <CardsView recent={recent ?? []} root={root} onOpen={(n) => onOpenNote(n.path, n.state === "draft")} onLong={(n) => openActions({ kind: "note", note: n })} />
           ) : recent ? (
             <RecentView recent={recent} root={root} onOpen={(n) => onOpenNote(n.path, n.state === "draft")} onLong={(n) => openActions({ kind: "note", note: n })} />
           ) : null}
@@ -485,7 +516,7 @@ function RecentCard({ note, root, onOpen, onLong }: { note: NoteRecent; root: Fo
   const color = project ? projectColor(project, projects) : "#6B7A84";
   const folder = note.path.split("/").slice(0, -1).join("/");
   return (
-    <button type="button" {...press} onClick={press.guard(onOpen)} className="chrome block w-full rounded-xl border border-border bg-surface-raised p-3 text-left active:bg-surface-active">
+    <button type="button" {...press} onClick={press.guard(onOpen)} data-card="" className="chrome block w-full rounded-xl border border-border bg-surface-raised p-2.5 text-left active:bg-surface-active">
       <span className="flex items-start gap-2">
         <span className="min-w-0 flex-1 text-[16px] font-medium leading-6 text-text-primary">{note.title}</span>
         {note.state === "draft" && <Pill tone="accent">draft</Pill>}
@@ -505,6 +536,98 @@ function RecentCard({ note, root, onOpen, onLong }: { note: NoteRecent; root: Fo
         </span>
       )}
     </button>
+  );
+}
+
+// ---- Cards (Google Keep style) ---------------------------------------------------------------------------------------
+
+/** A rough height (px) used only to balance the two columns before layout. */
+function estimateHeight(n: NoteRecent): number {
+  let h = 20 + 18 + (n.tags.length || n.state === "draft" ? 28 : 0);
+  for (const p of n.preview ?? []) h += p.kind === "image" ? 84 : p.kind === "text" ? 16 * Math.min(4, Math.ceil((p.text?.length ?? 0) / 28)) : 20;
+  return Math.min(h, 220);
+}
+
+function SnapshotItem({ item }: { item: NotePreviewItem }) {
+  switch (item.kind) {
+    case "heading":
+      return <span className="line-clamp-1 block text-xs font-semibold leading-[16px] text-text-primary">{item.text}</span>;
+    case "text":
+      return <span className="line-clamp-4 block break-words text-xs leading-[16px] text-text-secondary">{item.text}</span>;
+    case "check":
+      return (
+        <span className="flex items-start gap-1.5 text-xs leading-[16px]" data-check={item.checked ? "done" : "open"}>
+          <span aria-hidden="true" className={`mt-0.5 block h-3 w-3 flex-none rounded-[3px] border ${item.checked ? "border-accent bg-accent" : "border-border-strong"}`} />
+          <span className={`min-w-0 break-words ${item.checked ? "text-text-muted line-through" : "text-text-secondary"}`}>{item.text}</span>
+        </span>
+      );
+    case "bullet":
+      return (
+        <span className="flex gap-1.5 text-xs leading-[16px] text-text-secondary">
+          <span aria-hidden="true">•</span>
+          <span className="line-clamp-2 min-w-0 break-words">{item.text}</span>
+        </span>
+      );
+    case "image":
+      return item.src ? <img src={apiUrl(item.src)} alt={item.alt ?? ""} loading="lazy" className="block max-h-[84px] w-full rounded-md bg-surface-panel object-cover" /> : null;
+    case "widget":
+      return <span className="inline-flex items-center rounded border border-border-light bg-surface-panel px-1.5 py-0.5 font-mono text-xs text-text-muted">{item.text}</span>;
+  }
+}
+
+function KeepCard({ note, root, onOpen, onLong }: { note: NoteRecent; root: FolderNode | null; onOpen: () => void; onLong: () => void }) {
+  const { projects } = useSpace();
+  const press = useLongPress(onLong);
+  const project = projectOf(note.path, root);
+  const preview = note.preview ?? [];
+  const long = estimateHeight(note) >= 168 || preview.length >= 5;
+  return (
+    <button type="button" {...press} onClick={press.guard(onOpen)} data-testid="note-card" data-card="" className="chrome block w-full min-w-0 rounded-xl border border-border bg-surface-raised p-2.5 text-left active:bg-surface-active">
+      <span className="line-clamp-2 block text-sm font-semibold leading-[18px] text-text-primary">{note.title}</span>
+      {preview.length > 0 && (
+        <span className="relative mt-1.5 block max-h-[128px] space-y-1 overflow-hidden">
+          {preview.map((p, i) => (
+            <SnapshotItem key={i} item={p} />
+          ))}
+          {long && <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 block h-5 bg-gradient-to-t from-surface-raised to-transparent" />}
+        </span>
+      )}
+      {(project || note.tags.length > 0 || note.state === "draft") && (
+        <span className="mt-2 flex flex-wrap items-center gap-1">
+          {project && <ProjectDot color={projectColor(project, projects)} />}
+          {note.tags.slice(0, 3).map((t) => (
+            <span key={t} className="inline-flex h-5 max-w-full items-center truncate rounded-full border border-border-light px-1.5 font-mono text-xs text-text-secondary">
+              #{t}
+            </span>
+          ))}
+          {note.tags.length > 3 && <span className="font-mono text-xs text-text-muted">+{note.tags.length - 3}</span>}
+          {note.state === "draft" && <span className="font-mono text-xs text-accent">draft</span>}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function CardsView({ recent, root, onOpen, onLong }: { recent: NoteRecent[]; root: FolderNode | null; onOpen: (note: NoteSummary) => void; onLong: (n: NoteSummary) => void }) {
+  if (!recent.length) return <p className="mt-10 text-center text-text-muted">No notes yet. Tap + to write the first one.</p>;
+  // Newest first; each card goes to the shorter column (ties: left).
+  const cols: NoteRecent[][] = [[], []];
+  const heights = [0, 0];
+  recent.slice(0, 60).forEach((n) => {
+    const c = heights[1] < heights[0] ? 1 : 0;
+    cols[c].push(n);
+    heights[c] += estimateHeight(n) + 8;
+  });
+  return (
+    <div className="-mx-1 flex items-start gap-2 pt-1" data-testid="cards-view">
+      {cols.map((list, i) => (
+        <div key={i} className="flex min-w-0 flex-1 flex-col gap-2">
+          {list.map((n) => (
+            <KeepCard key={n.path} note={n} root={root} onOpen={() => onOpen(n)} onLong={() => onLong(n)} />
+          ))}
+        </div>
+      ))}
+    </div>
   );
 }
 

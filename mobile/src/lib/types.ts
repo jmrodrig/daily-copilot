@@ -1,6 +1,7 @@
 export type NoteState = "draft" | "published";
 export type NoteSummary = { path: string; title: string; state: NoteState };
-export type NoteRecent = NoteSummary & { tags: string[]; modified: string };
+export type NotePreviewItem = { kind: "heading" | "text" | "check" | "bullet" | "image" | "widget"; text?: string; checked?: boolean; src?: string; alt?: string };
+export type NoteRecent = NoteSummary & { tags: string[]; modified: string; preview?: NotePreviewItem[] };
 export type FolderNode = {
   name: string;
   path: string;

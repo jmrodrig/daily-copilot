@@ -89,7 +89,7 @@ test.describe("Share target: a link", () => {
     await expect(s.getByRole("button", { name: "Remove tag iso" })).toBeVisible();
     await s.getByRole("textbox", { name: "Comment" }).fill("Check the freeboard clause.");
     for (const el of [s.getByRole("button", { name: "Cancel" }), s.getByRole("tab", { name: "Create new note" }), s.getByRole("button", { name: /Folder:/ }), s.getByRole("button", { name: "Create Note & Save" })]) {
-      expect((await el.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+      expect((await el.boundingBox())!.height).toBeGreaterThanOrEqual(39.5);
     }
     expect(await s.getByRole("textbox", { name: "Comment" }).evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
     await shot(page, "m3-07-share-link-new-note");

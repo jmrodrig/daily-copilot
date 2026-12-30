@@ -55,7 +55,11 @@ export function Spinner({ size = 16 }: { size?: number }) {
   );
 }
 
-/** A primary (brass) or secondary full-height button. */
+/** Compact single-line input (density.mobile.input: <= 40px tall, >= 16px font so iOS never zooms). */
+export const INPUT_CLASS =
+  "h-9 rounded-lg border border-border-light bg-surface-panel px-2.5 text-[16px] leading-5 text-text-primary placeholder:text-text-muted/70";
+
+/** A primary (brass) or secondary compact button (xs 32px / sm 36px / md 40px). */
 export function Button({
   children,
   onClick,
@@ -63,6 +67,7 @@ export function Button({
   busy,
   tone = "primary",
   type = "button",
+  size = "md",
   className = "",
 }: {
   children: ReactNode;
@@ -71,6 +76,7 @@ export function Button({
   busy?: boolean;
   tone?: "primary" | "secondary" | "danger";
   type?: "button" | "submit";
+  size?: "xs" | "sm" | "md";
   className?: string;
 }) {
   const tones = {
@@ -78,12 +84,18 @@ export function Button({
     secondary: "border border-border-light bg-surface-raised text-text-primary disabled:text-text-muted",
     danger: "bg-danger text-text-onAccent disabled:bg-surface-active disabled:text-text-muted",
   };
+  const sizes = {
+    md: "h-10 rounded-xl px-3.5 text-sm font-semibold",
+    sm: "h-9 rounded-lg px-3 text-sm font-semibold",
+    xs: "h-8 rounded-lg px-2.5 text-xs font-semibold",
+  };
   return (
     <button
       type={type}
+      data-ui-button=""
       disabled={disabled || busy}
       onClick={onClick}
-      className={`flex h-12 items-center justify-center gap-2 rounded-xl px-4 text-[16px] font-semibold ${tones[tone]} ${className}`}
+      className={`flex items-center justify-center gap-2 ${sizes[size]} ${tones[tone]} ${className}`}
     >
       {busy && <Spinner />}
       {children}

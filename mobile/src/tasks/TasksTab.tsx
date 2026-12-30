@@ -473,10 +473,10 @@ function TasksInner({ spaceId, hidden, reopen, onOpenNote }: { spaceId: number; 
         )}
         {mode === "list" && selecting && (
           <div className="chrome flex h-14 flex-none items-center gap-3 border-t border-border bg-surface-panel px-3" data-testid="bulk-bar">
-            <Button tone="secondary" className="!h-11 flex-1" disabled={offline} onClick={() => setSheet({ kind: "bulk" })}>
+            <Button tone="secondary" className="flex-1" disabled={offline} onClick={() => setSheet({ kind: "bulk" })}>
               Bulk edit…
             </Button>
-            <Button tone="secondary" className="!h-11 flex-1" disabled={offline} onClick={() => setSheet({ kind: "archive" })}>
+            <Button tone="secondary" className="flex-1" disabled={offline} onClick={() => setSheet({ kind: "archive" })}>
               <Archive size={18} /> Archive
             </Button>
           </div>
@@ -630,7 +630,7 @@ function TasksInner({ spaceId, hidden, reopen, onOpenNote }: { spaceId: number; 
 function Chip({ children, on, onClick, caret, outline }: { children: ReactNode; on: boolean; onClick: () => void; caret?: boolean; outline?: boolean }) {
   return (
     <button type="button" onClick={onClick} className="flex h-11 flex-none items-center px-1">
-      <span className={`flex h-8 items-center gap-1 whitespace-nowrap rounded-full border px-3 text-sm font-medium ${on ? "border-accent text-accent" : "border-border-light text-text-secondary"} ${on && !outline ? "bg-accent/15" : ""}`}>
+      <span className={`flex h-[26px] items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-sm font-medium ${on ? "border-accent text-accent" : "border-border-light text-text-secondary"} ${on && !outline ? "bg-accent/15" : ""}`}>
         {children}
         {caret && <ChevronDown size={14} className="flex-none" />}
       </span>

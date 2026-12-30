@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Muta
 import { createPortal } from "react-dom";
 
 import { BulletList, Camera, Checklist, NumberedList, Image as ImageIcon, Link as LinkIcon, Notes, Paperclip, Plus, Redo, Send, Tasks as TasksIcon, Undo } from "../components/icons";
-import { Button, Spinner } from "../components/ui";
+import { Button, INPUT_CLASS, Spinner } from "../components/ui";
 import { fetchUrlMetadata, getJson } from "../lib/api";
 import { isServerPath } from "../lib/localPaths";
 import { noteHref, type RefPillAttrs } from "../lib/refs";
@@ -446,7 +446,7 @@ function WebLinkForm({ editor, onDone }: { editor: Editor; onDone: () => void })
         autoCapitalize="none"
         value={url}
         onChange={(e) => setUrl(e.target.value)}
-        className="h-12 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-text-primary"
+        className={`${INPUT_CLASS} w-full`}
       />
       <Button type="submit" busy={busy} disabled={!normalized} className="mt-2 w-full">
         Insert link
@@ -475,7 +475,7 @@ function NotePicker({ editor, spaceId, currentPath, onDone }: { editor: Editor; 
         autoFocus
         value={q}
         onChange={(e) => setQ(e.target.value)}
-        className="h-12 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-text-primary"
+        className={`${INPUT_CLASS} w-full`}
       />
       <div className="scroll-y mt-1 max-h-52">
         {!notes && !error && (
@@ -520,7 +520,7 @@ function TaskRefPicker({ editor, spaceId, onDone }: { editor: Editor; spaceId: n
     .slice(0, 30);
   return (
     <div className="p-1">
-      <input type="search" aria-label="Find a task" placeholder="Find a task…" data-autofocus autoFocus value={q} onChange={(e) => setQ(e.target.value)} className="h-12 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-text-primary" />
+      <input type="search" aria-label="Find a task" placeholder="Find a task…" data-autofocus autoFocus value={q} onChange={(e) => setQ(e.target.value)} className={`${INPUT_CLASS} w-full`} />
       <div className="scroll-y mt-1 max-h-52">
         {!tasks && !error && (
           <div className="flex justify-center p-4 text-text-muted">

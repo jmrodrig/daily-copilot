@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
-import { Button, useToast } from "../components/ui";
+import { Button, INPUT_CLASS, useToast } from "../components/ui";
 import { Copy, Edit, Folder, FolderPlus, MoveTo, NotePlus, Trash } from "../components/icons";
 import Sheet, { SheetHeader, SheetRow } from "../components/Sheet";
 import { ApiError, message, sendJson } from "../lib/api";
@@ -160,7 +160,7 @@ function RenameSheet({ target, ctx, onClose }: { target: Target; ctx: SheetConte
           onChange={(e) => setName(e.target.value)}
           enterKeyHint="done"
           autoCapitalize="sentences"
-          className="h-12 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-text-primary"
+          className={`${INPUT_CLASS} w-full`}
         />
         {error && (
           <p role="alert" className="mt-2 text-sm text-danger">
@@ -204,7 +204,7 @@ function NewFolderSheet({ parent, ctx, onClose }: { parent: string; ctx: SheetCo
           value={name}
           onChange={(e) => setName(e.target.value)}
           enterKeyHint="done"
-          className="h-12 w-full rounded-xl border border-border-light bg-surface-panel px-3 text-text-primary"
+          className={`${INPUT_CLASS} w-full`}
         />
         {error && (
           <p role="alert" className="mt-2 text-sm text-danger">

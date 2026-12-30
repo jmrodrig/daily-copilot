@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { ILLUSTRATION, LISTEN, localFileCalls, mockApi, Mock, PDF, RUDDER, SPREADSHEET, WHITEBOARD } from "./fixtures";
+import { cardNotes, ILLUSTRATION, LISTEN, localFileCalls, mockApi, Mock, PDF, RUDDER, SPREADSHEET, WHITEBOARD } from "./fixtures";
 
 const RUDDER_PATH = "C7801/Design/Rudder stock scantlings.md";
 // Sheets and popovers slide in over ~180ms: shoot them at rest.
@@ -93,13 +93,13 @@ test.describe("notes tree", () => {
     await expect(page.getByRole("tab", { name: "Tree" })).toBeVisible();
   });
 
-  test("compact Tree/Recent toggle sits in the header, right of the title, above search", async ({ page }) => {
+  test("compact Tree/Cards/Recent toggle sits in the header, right of the title, above search", async ({ page }) => {
     await boot(page);
     const tabs = page.getByRole("tablist", { name: "Notes view" });
     const tb = (await tabs.boundingBox())!;
     const h1 = (await page.getByRole("heading", { name: "Notes", level: 1 }).boundingBox())!;
     const search = (await page.getByRole("searchbox", { name: "Search notes or tags" }).boundingBox())!;
-    expect(tb.width).toBeLessThanOrEqual(100);
+    expect(tb.width).toBeLessThanOrEqual(116);
     expect(tb.height).toBeLessThanOrEqual(40);
     expect(tb.x).toBeGreaterThan(h1.x + h1.width);
     expect(tb.y + tb.height).toBeLessThanOrEqual(search.y);
@@ -965,5 +965,71 @@ test.describe("phone feedback", () => {
     await boot(page, mock);
     await openRudder(page);
     await expect(page.locator("li.task-list-item .task-list-content")).toHaveText("foo bar");
+  });
+});
+
+test.describe("Cards view (Google Keep layout)", () => {
+  async function bootCards(page: Page) {
+    const mock = new Mock();
+    Object.assign(mock.notes, cardNotes());
+    await boot(page, mock);
+    await page.getByRole("tab", { name: "Cards" }).click();
+    await expect(page.getByTestId("note-card").first()).toBeVisible();
+    return mock;
+  }
+  const card = (page: Page, title: string) => page.getByTestId("note-card").filter({ hasText: title });
+
+  test("two side-by-side columns with faithful in-order snapshots", async ({ page }) => {
+    const mock = await bootCards(page);
+    const cards = page.getByTestId("note-card");
+    const cols = page.getByTestId("cards-view").locator("> div");
+    const a = (await cols.nth(0).getByTestId("note-card").first().boundingBox())!;
+    const b = (await cols.nth(1).getByTestId("note-card").first().boundingBox())!;
+    expect(b.x).toBeGreaterThan(a.x + a.width - 1);
+    expect(Math.abs(a.y - b.y)).toBeLessThan(2);
+    expect(a.width).toBeGreaterThan(160);
+    for (const c of await cards.all()) {
+      const pad = await c.evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
+      expect(pad).toBeLessThanOrEqual(12);
+    }
+    await expect(card(page, "Card image first").locator("img")).toHaveCount(1);
+    // A buried image stays below the prose that precedes it (never hoisted).
+    const buried = card(page, "Card buried image");
+    const prose = (await buried.getByText("First paragraph").boundingBox())!;
+    const img = buried.locator("img");
+    if (await img.count()) expect((await img.boundingBox())!.y).toBeGreaterThan(prose.y);
+    const list = card(page, "Card checklist");
+    await expect(list.locator('[data-check="done"]')).toHaveCount(1);
+    await expect(list.locator('[data-check="open"]')).toHaveCount(2);
+    await expect(list.getByText("+2")).toBeVisible();
+    await expect(list.getByText("draft")).toBeVisible();
+    await expect(card(page, "Card whiteboard").getByText("Whiteboard", { exact: true }).last()).toBeVisible();
+    await expect(page.getByText('"elements"')).toHaveCount(0);
+    expect(mock.requests.filter((r) => r.url.includes("/api/local-files/"))).toEqual([]);
+    await shot(page, "r7-01-notes-cards-view");
+  });
+
+  test("tap opens a note; long-press opens its actions; the view persists per space", async ({ page }) => {
+    await bootCards(page);
+    await card(page, "Card text only").click();
+    await expect(page.getByTestId("note-viewer")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByTestId("note-card").first()).toBeVisible();
+    await card(page, "Card text only").dispatchEvent("contextmenu");
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.goBack();
+    await page.reload();
+    await expect(page.getByRole("tab", { name: "Cards" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("note-card").first()).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem("copilot.mobile.notesView.1"))).toBe("cards");
+  });
+
+  test("search matches text visible in cards; 360px layout", async ({ page }) => {
+    await bootCards(page);
+    await page.setViewportSize({ width: 360, height: 760 });
+    await expect(page.getByTestId("note-card").first()).toBeVisible();
+    await shot(page, "r7-02-notes-cards-360");
+    await page.getByRole("searchbox", { name: "Search notes or tags" }).fill("gaskets");
+    await expect(page.getByText("1 result")).toBeVisible();
   });
 });

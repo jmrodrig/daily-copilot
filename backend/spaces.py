@@ -9,6 +9,7 @@ Folders under `content/` can be marked as a Project (Epic) and/or Reference Data
 those flags live in the `folder_meta` table (see `models.FolderMeta`).
 """
 
+import html
 import json
 import logging
 import os
@@ -27,7 +28,7 @@ import file_layer
 from config import get_settings
 from history import set_source
 from models import FolderMeta, Project, Space, Task, TaskNoteLink
-from schemas import FolderNode, InventorVaultMcpSettings, NoteRoot, NoteState, NoteSummary, clean_default_folders, clean_mcp_settings
+from schemas import FolderNode, InventorVaultMcpSettings, NotePreviewItem, NoteRoot, NoteState, NoteSummary, clean_default_folders, clean_mcp_settings
 
 log = logging.getLogger(__name__)
 
@@ -446,17 +447,231 @@ def note_title(content: str) -> str:
 
 def note_summary(path: str, root: Path) -> NoteSummary:
     """Display title: front-matter `title`, else the first line, else the file name."""
-    state = NoteState.PUBLISHED
     try:
         note = file_layer.read_note(path, notes_dir=root)
-        title = str(note["frontmatter"].get("title") or "").strip() or note_title(note["content"])
-        raw_state = str(note["frontmatter"].get("state") or "").strip().lower()
-        state = NoteState.DRAFT if raw_state == NoteState.DRAFT.value else NoteState.PUBLISHED
     except (file_layer.FileLayerError, OSError, UnicodeDecodeError):
-        title = ""
+        note = {"frontmatter": {}, "content": ""}
+    return summary_from_note(path, note)
+
+
+def summary_from_note(path: str, note: dict[str, Any]) -> NoteSummary:
+    """`note_summary` for a note already read with `file_layer.read_note` (no second read of the file)."""
+    title = str(note["frontmatter"].get("title") or "").strip() or note_title(note["content"])
+    raw_state = str(note["frontmatter"].get("state") or "").strip().lower()
+    state = NoteState.DRAFT if raw_state == NoteState.DRAFT.value else NoteState.PUBLISHED
     if not title or title == "(empty note)":
         title = path.rsplit("/", 1)[-1].removesuffix(file_layer.NOTE_SUFFIX)
     return NoteSummary(path=path, title=title, state=state)
+
+
+# --- Card snapshot (`NoteRecent.preview`) ---------------------------------------
+
+# Desktop widgets stored as a fenced block of JSON: shown as a labelled chip, never as raw JSON.
+_PREVIEW_WIDGET_FENCES = {
+    "whiteboard": "Whiteboard",
+    "spreadsheet": "Spreadsheet",
+    "pdf": "PDF",
+    "illustration": "Illustration",
+}
+_MEETING_LABEL = "Meeting recording"
+# Only images served by the notes API may reach a card (CLAUDE.md §3): never local paths, file:// or external URLs.
+_PREVIEW_IMAGE_PREFIX = "/api/notes/image/"
+_IMAGE_COST_CHARS = 100  # an image takes about this much text's height on a card...
+_IMAGE_COST_ITEMS = 2  # ...and about two lines' worth of items
+_CODE_PREVIEW_LINES = 2
+_MD_IMAGE = r'!\[([^\]\n]*)\]\(\s*(?:<([^>\n]*)>|([^\s()<>]+))(?:\s+"[^"\n]*")?\s*\)'
+_HTML_IMAGE = r"<img\b[^>]*>"
+_PREVIEW_IMAGE_RE = re.compile(f"{_MD_IMAGE}|{_HTML_IMAGE}", re.IGNORECASE)
+_HTML_ATTR_RE = re.compile(r"""\b(src|alt)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
+_CHECK_RE = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+(.+)$")
+_BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.+)$")
+_HEADING_RE = re.compile(r"^\s*#{1,6}\s+(.+)$")
+_TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_RULE_RE = re.compile(r"^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$")
+_ESCAPED_RE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|~<>$])")
+_LINK_RE = re.compile(r'\[([^\]\n]*)\]\(\s*(?:<[^>\n]*>|[^\s()<>]*)(?:\s+"[^"\n]*")?\s*\)')
+_HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>\n]*>")
+_LISTEN_STAMP_RE = re.compile(r"\[\d{1,2}(?::\d{2}){1,2}\s*-\s*\d{1,2}(?::\d{2}){1,2}\]\s*")
+
+
+def _clean_inline(text: str) -> str:
+    """`text` as plain words: no images, link targets, HTML tags, emphasis, code or math marks; whitespace collapsed."""
+    escaped: list[str] = []
+
+    def protect(match: re.Match) -> str:
+        escaped.append(match.group(1))
+        return f"{len(escaped) - 1}"
+
+    text = _ESCAPED_RE.sub(protect, text)
+    text = _PREVIEW_IMAGE_RE.sub(" ", text)
+    text = _LINK_RE.sub(r"\1", text)  # also task pills `[label](/tasks/1 "ref:task")`
+    text = re.sub(r"<br\s*/?>", " ", text, flags=re.IGNORECASE)
+    text = _HTML_TAG_RE.sub("", text)
+    text = re.sub(r"\*\*|__|~~|`+|\*", "", text)
+    text = re.sub(r"(?<!\w)_(\S(?:[^_]*\S)?)_(?!\w)", r"\1", text)
+    text = re.sub(r"\$\$?(?=\S)([^$\n]*?\S)\$\$?", r"\1", text)  # inline math, but not prices like "$5 and $10"
+    text = html.unescape(text)
+    text = re.sub("(\\d+)", lambda m: escaped[int(m.group(1))], text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _preview_image(match: re.Match) -> NotePreviewItem | None:
+    """The card image for a markdown or HTML image, or None unless it is served by the notes API."""
+    if match.group(0).startswith("!"):
+        alt, src = match.group(1), match.group(2) if match.group(2) is not None else match.group(3)
+    else:
+        attrs = {
+            m.group(1).lower(): m.group(2) if m.group(2) is not None else m.group(3)
+            for m in _HTML_ATTR_RE.finditer(match.group(0))
+        }
+        src, alt = attrs.get("src", ""), attrs.get("alt", "")
+    src = html.unescape(src.strip())
+    if not src.startswith(_PREVIEW_IMAGE_PREFIX):
+        return None
+    return NotePreviewItem(kind="image", src=src, alt=_clean_inline(alt))
+
+
+def _listen_snippet(payload: str) -> str:
+    """A listen block's transcript: its dialogue without timestamps or bold, else its full text."""
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    dialogue, full_text = data.get("dialogue"), data.get("full_text")
+    if isinstance(dialogue, str) and dialogue.strip():
+        text = _LISTEN_STAMP_RE.sub("", dialogue).replace("**", "")
+    else:
+        text = full_text if isinstance(full_text, str) else ""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _widget_label(kind: str, payload: str) -> str:
+    """A desktop widget's chip label: its JSON `title`, else the name of the widget."""
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        data = None
+    title = data.get("title") if isinstance(data, dict) else None
+    title = _clean_inline(title) if isinstance(title, str) else ""
+    return title or _PREVIEW_WIDGET_FENCES[kind]
+
+
+def _preview_blocks(content: str, title: str) -> list[NotePreviewItem | tuple[str, str]]:
+    """Every snapshot item of `content` in document order, before any budget; a listen block is `("listen", json)`."""
+    items: list[NotePreviewItem | tuple[str, str]] = []
+    paragraph: list[str] = []
+    seen_content = False  # past the first non-blank line, the only place a duplicate title heading is skipped
+
+    def flush() -> None:
+        text = _clean_inline(" ".join(paragraph))
+        paragraph.clear()
+        if text:
+            items.append(NotePreviewItem(kind="text", text=text))
+
+    def prose(line: str) -> None:
+        """A paragraph line, with any images in it split out in place."""
+        last = 0
+        for match in _PREVIEW_IMAGE_RE.finditer(line):
+            paragraph.append(line[last : match.start()])
+            image = _preview_image(match)
+            if image is not None:
+                flush()
+                items.append(image)
+            last = match.end()
+        paragraph.append(line[last:])
+
+    lines = content.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        opening = _FENCE_RE.match(line)
+        if opening:
+            flush()
+            seen_content = True
+            fence, info = opening.group(1), (opening.group(2).strip().split() or [""])[0].lower()
+            body: list[str] = []
+            while i < len(lines):
+                closing = _FENCE_RE.match(lines[i])
+                i += 1
+                marker = closing.group(1) if closing else ""
+                if marker[:1] == fence[0] and len(marker) >= len(fence) and not closing.group(2).strip():
+                    break
+                body.append(lines[i - 1])
+            if info == "listen":
+                items.append(("listen", "\n".join(body)))
+            elif info in _PREVIEW_WIDGET_FENCES:
+                items.append(NotePreviewItem(kind="widget", text=_widget_label(info, "\n".join(body))))
+            else:
+                code = [re.sub(r"\s+", " ", b).strip() for b in body if b.strip()]
+                items.extend(NotePreviewItem(kind="text", text=c) for c in code[:_CODE_PREVIEW_LINES])
+            continue
+        stripped = line.strip()
+        if not stripped or stripped == "$$" or _RULE_RE.match(line):
+            flush()
+            continue
+        first, seen_content = not seen_content, True
+        if heading := _HEADING_RE.match(line):
+            flush()
+            text = _clean_inline(heading.group(1).rstrip("#"))
+            if text and not (first and title and text.casefold() == title.strip().casefold()):
+                items.append(NotePreviewItem(kind="heading", text=text))
+        elif check := _CHECK_RE.match(line):
+            flush()
+            if text := _clean_inline(check.group(2)):
+                items.append(NotePreviewItem(kind="check", text=text, checked=check.group(1).lower() == "x"))
+        elif bullet := _BULLET_RE.match(line):
+            flush()
+            if text := _clean_inline(bullet.group(1)):
+                items.append(NotePreviewItem(kind="bullet", text=text))
+        elif stripped.startswith("|"):
+            flush()
+            if not _TABLE_SEPARATOR_RE.match(line):
+                cells = [_clean_inline(cell) for cell in stripped.strip("|").split("|")]
+                if row := " | ".join(cell for cell in cells if cell):
+                    items.append(NotePreviewItem(kind="text", text=row))
+        else:
+            prose(re.sub(r"^(?:\s*>)+\s?", "", line))  # without blockquote marks
+    flush()
+    return items
+
+
+def note_preview(content: str, *, title: str = "", max_items: int = 6, max_chars: int = 300) -> list[NotePreviewItem]:
+    """The top of a note for its mobile card, strictly in natural document order (an image further down is never
+    hoisted): headings, prose, checklist and list items, at most one notes-API image, and labelled widget chips.
+
+    A leading heading that repeats `title` is skipped. A recording (```listen) shows as a "Meeting recording" chip
+    when the note has typed notes, else as a snippet of its transcript. Stops once `max_items` / `max_chars` are
+    spent (an image costs about 2 items and 100 chars), ending an over-long item with "…"."""
+    blocks = _preview_blocks(content or "", title)
+    typed = any(isinstance(b, NotePreviewItem) and b.kind != "widget" for b in blocks)
+    preview: list[NotePreviewItem] = []
+    items_left, chars_left, image_shown = max_items, max_chars, False
+    for block in blocks:
+        if items_left <= 0 or chars_left <= 0:
+            break
+        if isinstance(block, tuple):
+            snippet = "" if typed else _listen_snippet(block[1])
+            kind = "text" if snippet else "widget"
+            block = NotePreviewItem(kind=kind, text=snippet or _MEETING_LABEL)
+        if block.kind == "image":
+            if image_shown:
+                continue
+            if items_left < _IMAGE_COST_ITEMS or chars_left < _IMAGE_COST_CHARS:
+                break  # no room for it here, and skipping it would no longer show the note in order
+            preview.append(block)
+            image_shown = True
+            items_left -= _IMAGE_COST_ITEMS
+            chars_left -= _IMAGE_COST_CHARS
+            continue
+        if len(block.text) > chars_left:
+            block = block.model_copy(update={"text": block.text[: max(chars_left - 1, 0)].rstrip() + "…"})
+        preview.append(block)
+        items_left -= 1
+        chars_left -= len(block.text)
+    return preview
 
 
 def _sort_key(name: str) -> tuple[str, str]:
