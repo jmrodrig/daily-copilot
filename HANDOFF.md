@@ -3,17 +3,15 @@
 Nero keeps this file current. When to update it and how to resume from it are in `CLAUDE.md` §1.11. Replace old content rather than appending: history belongs in git and `PROJECT_PLAN.md`.
 
 - **Last updated:** 2026-12-30, by Antigravity (Nero)
-- **Task:** `phase-25-mobile-fab-quick-meeting-notes` (Rounds 1–7) — **Complete & merged to local `main`**
-- **Branch:** `main` (merged `phase-25-mobile-fab-quick-meeting-notes` via `--no-ff`; **not pushed to remote**)
+- **Task:** `phase-26-live-transcript-task-checklists` — **Plan locked, starting implementation**
+- **Branch:** `phase-26-live-transcript-task-checklists` (branched from clean `main`; **not pushed to remote**)
+- **Plan:** [implementation_plan_phase-26-live-transcript-task-checklists.md](implementation_plan_phase-26-live-transcript-task-checklists.md)
 - **Last gate passed (`CLAUDE.md` §1.6):**
-  - Gate 1 (Local QA — Nero + Jibby + Iris): passed.
-  - Gate 2 (Visual Audit & Screenshots — Nero + Iris): passed (`r7-01-notes-cards-view.png`, `r7-02-notes-cards-360.png`, plus Rounds 1–6).
-  - Gate 3 (User Verification — Jose): approved ("Looks great. Merge").
-  - Gate 4 (Adversarial Review & Final QA — Nero): passed with zero defects (verified strict `/api/notes/image/` preview privacy filter, `<...>` path protection, `space_id` isolation, zero `/api/local-files/*` or Google Fonts CDN, zero `desktop/` edits, clean final QA: `backend` `1,070` pytest, `mobile` `typecheck`, `build`, `dist/sw.js`, and `191/191` Playwright).
-  - Gate 5 (Merge to local `main` via `--no-ff`): complete (**not pushed**).
+  - Iris UI/UX consultation completed (read-only plan review incorporated into locked plan).
+  - Dev servers (`:8000`, `:5173`, `:5174`) stopped per `CLAUDE.md` §1.3.
 
 ## Working tree note
-Clean working tree on local `main`. Dev servers (`:8000`, `:5173`, `:5174`) restarted for smoke-checking.
+On branch `phase-26-live-transcript-task-checklists` with newly locked plan and updated `HANDOFF.md`. Dev servers are stopped while Jibby and Iris implement.
 
 ## Next step
-Ready for the next phase or follow-up requested by **Jose** (e.g., live progressive meeting transcript from Round 3 Item F, one-tap checklist toggling inside Task Descriptions, or Milestone 4 Capacitor APK packaging). Never push to remote unless explicitly asked.
+Delegate backend specification to **Jibby** (`backend/` + `backend/tests/`), verify `pytest`, then delegate mobile UI specification to **Iris** (`mobile/` + `mobile/tests/` + `mobile/screenshots/`). Zero `desktop/` changes. Never push to remote unless explicitly asked.
