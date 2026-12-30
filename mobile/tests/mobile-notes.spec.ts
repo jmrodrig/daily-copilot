@@ -40,12 +40,14 @@ test.describe("notes tree", () => {
     await expect(page.getByText("draft", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("published", { exact: true }).first()).toBeVisible();
     await shot(page, "01b-tree-expanded");
+    await shot(page, "r5-02-notes-compact");
     // Persisted per space.
     await page.reload();
     await expect(page.getByText("Stability booklet — freeboard check")).toBeVisible();
-    // Row targets are at least 44px tall.
+    // Round 5: folder rows are a compact 36px.
     const box = await row(page, "Design").getByRole("button").first().boundingBox();
-    expect(box!.height).toBeGreaterThanOrEqual(44);
+    expect(box!.height).toBeGreaterThanOrEqual(35.5);
+    expect(box!.height).toBeLessThanOrEqual(37);
     expect(errors).toEqual([]);
   });
 
@@ -908,5 +910,23 @@ test.describe("phone feedback", () => {
     const first0 = await body.locator("th").first().boundingBox();
     expect(first0!.x + first0!.width).toBeLessThan(10);
     await shot(page, "18f-wide-table-scrolled");
+  });
+
+  test("round 5: a loose checklist (blank lines between items) keeps each checkbox beside its text, still inert", async ({ page }) => {
+    const mock = new Mock();
+    mock.notes[RUDDER_PATH].content = '## Checks\n\n- [x] Verify the stock **diameter**\n\n- [ ] Review with <span style="color: #ef6461">class surveyor</span>\n';
+    await boot(page, mock);
+    await openRudder(page);
+    const items = page.locator("li.task-list-item");
+    await expect(items).toHaveCount(2);
+    for (let n = 0; n < 2; n++) {
+      const cb = (await items.nth(n).locator("input[type=checkbox]").boundingBox())!;
+      const text = (await items.nth(n).locator(".task-list-content").boundingBox())!;
+      expect(Math.abs(cb.y - text.y), `item ${n}`).toBeLessThan(12);
+      expect(cb.x + cb.width, `item ${n}`).toBeLessThanOrEqual(text.x + 2);
+    }
+    const boxes = page.getByRole("checkbox", { name: "Checklist item" });
+    await boxes.nth(1).click({ force: true });
+    await expect(boxes.nth(1)).not.toBeChecked();
   });
 });

@@ -467,3 +467,91 @@ Per Jose's request on 2026-12-29 (with Google Keep screenshot showing a small sp
   - `suggest-title` disappears after replacing `"Untitled Meeting on 29 December 2026, 18:26"` (meeting note).
   - `suggest-title` disappears once `"My manual title"` is typed (manual-edit race test).
   - A note with a real title (`"Rudder stock scantlings"` in Edit mode) hides `suggest-title`, clearing its title reveals `suggest-title`, and a reopened untitled quick note (`Inbox/Quick note 2026-12-29 18-26.md` with no `frontmatter.title` and prose content) shows `suggest-title`.
+
+
+---
+
+## Feedback Round 5 — Compact Mobile Padding & Checklist Layout Fix
+
+Per Jose's screenshots on 2026-12-30 (strictly `mobile/` UI-only — zero `backend/` or `desktop/` changes).
+
+### Item A — Compact Vertical Padding & Heights (`mobile/` only)
+
+1. **Global TopBar (`mobile/src/components/Shell.tsx`):**
+   - Slim `<header>` from `minHeight: 52` to `h-11` (`44px`), `pl-3 pr-2.5`, `<AshlarMark size={24} />`.
+   - Slim Space switcher button from `h-11` (`44px`) to `h-8` (`32px`) with `px-2.5 rounded-lg`.
+
+2. **Co-Pilot Tab (`mobile/src/chat/CopilotTab.tsx`):**
+   - Context bar: `px-3 py-1.5`; context pill container & buttons `h-9` (`36px`, open/clear `w-8`, history/new-chat `h-9 w-9` with `size={19}`).
+   - `Activity` (`AGENT ACTIVITY · N STEP(S)`): container `mb-1`, toggle button `h-7` (`28px`) instead of `min-h-11` (`44px`).
+   - Message bubbles: user bubble `mb-2 py-2 px-3`, `AssistantBubble` `mb-2.5 px-3 py-2.5`, `LiveView` tool strip `mb-1.5 gap-1`. Pass `compact` to `<NoteMarkdown>` inside `AssistantBubble` and `LiveView`.
+   - Composer input row: `gap-1.5 px-3 pb-1.5 pt-2`; textarea `min-h-[36px] py-[6px] !leading-[22px] px-3 rounded-[10px]` (preserve `font-size: 16px` so mobile doesn't zoom on focus; verify 1-line `scrollHeight` stays `36px`); Attach and Send/Stop buttons `h-9 w-9` (`36px`, `rounded-[10px]`, icon `size={18}`).
+
+3. **Notes Browser (`mobile/src/notes/NotesBrowser.tsx`):**
+   - Header row: `pt-3` (down from `pt-4`); sticky search wrapper `px-4 pb-1.5 pt-2`.
+   - Search `<input>`: `h-9` (`36px`, down from `h-12`), `rounded-[10px] pl-9 pr-10 !leading-[20px]` (keeping `16px` font-size); `<Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />`; Clear button `h-9 w-9`; selected tag pills `h-7`, tag suggestion pills `h-8`.
+   - `FolderRow`: `h-9` (`36px`, down from `h-12`) on outer `div` and main `button` (`gap-2`), `⋮` actions button `h-9 w-9` (`<Dots size={16} />`).
+   - `NoteRow` and `SearchRow`: `min-h-[48px] py-1.5` (down from `min-h-[60px] py-2`), inner `gap-1`, `⋮` button `h-9 w-9` (`<Dots size={16} />`).
+
+4. **Task Detail Sheet & Shared Task Form Cells (`mobile/src/tasks/bits.tsx`, `mobile/src/tasks/TaskDetailSheet.tsx`, `mobile/src/tasks/CreateTaskSheet.tsx`):**
+   - `bits.tsx`:
+     - Slim `cell` from `h-14` (`56px`, `rounded-xl`, `text-[16px]`, `px-3`) to `h-9` (`36px`, `rounded-lg`, `px-2.5`, `text-sm`) — keep `14px`/`15px` `!leading-5` on `<input>` cells so native `<input type="date">` and text/number inputs center cleanly inside `36px` without clipping.
+     - Tighten `FieldLabel` from `mb-1` to `mb-0.5` (keep `text-xs` = `12px` per design brief minimum text floor).
+     - Allow `CustomField` to accept an optional `fullSpan?: boolean` override (`span={fullSpan || field.type === "person"}` for dropdown/person, `span={fullSpan || field.type === "text"}` for number/text/date).
+     - Export a `spanCustomFields(schema: CustomFieldDef[]): boolean[]` helper walking the custom fields in order tracking column parity (`0` or `1`); if a half-width field (`dropdown`, `number`, `date`) starts at column `0` and is either the last field or the next field is inherently full-width (`person`, `text`, `checkbox`, or unknown type), mark it `fullSpan = true` so no single half-width field (like `Job Type` before `Owner`) ever leaves an empty right half-row.
+   - `TaskDetailSheet.tsx`:
+     - Header: `px-2 pb-1.5 pt-0.5`; Back/Menu/Close buttons `h-9 w-9` (`36px`).
+     - Title & tags block: `px-4 pb-2 pt-1`, tags container `mt-1.5 gap-1.5`; tag chip `h-7` with remove `×` button `h-7 w-7` (`size={13}`); `+ Tag` button `h-7 px-2` (down from `h-11`); new tag input `h-8 px-2.5 !leading-5`; tag suggestions `h-7`.
+     - Metadata grid (`task-grid`): `gap-x-2.5 gap-y-2 px-4 pb-3` (down from `gap-3 px-4 pb-4`). Keep `ChevronDown` right offset on Priority `<select>` centered (`right-2.5`).
+     - Use `spanCustomFields(schema)` to pass `fullSpan` to each `<CustomField />`.
+     - Tighten remaining section chrome: Linked note (`py-2.5`, note pill `h-9 rounded-lg`, `Unlink` `h-9`, `+ Link note` `h-9 text-sm`), Dependencies (`py-0.5`, toggle `min-h-10`), Description (`py-2.5`, `Edit description` `h-8`), Discussion (`pb-3 pt-2.5`, comment `⋮` `h-8 w-8`). Leave `CompactRichEditor` resting height untouched (`~46px`) so `mobile-m2-feedback.spec.ts:161-163` (`>= 44 && <= 52`) stays green.
+     - Pass `compact` to `<NoteMarkdown>` for both Task Description and Discussion comments.
+   - `CreateTaskSheet.tsx`:
+     - Title `<input>` `h-10` (down from `h-14`), `create-grid` `mt-3 gap-x-2.5 gap-y-2`, `More fields` toggle `min-h-10` (down from `min-h-14`), `more-fields` `gap-x-2.5 gap-y-2`, tag chips/`+ Tag` matched to `TaskDetailSheet` (`h-7`/`h-8`), use the same `spanCustomFields(schema)` helper. Keep `Add task` / `Cancel` `Button` height (`>= 44px`).
+   - Check `NewNoteSheet.tsx` and `MeetingSetupSheet.tsx` inputs/folder buttons (`h-10` instead of `h-12`) if it does not break any existing height assertions in `mobile-fab-meeting.spec.ts` or `mobile-notes.spec.ts` (preserve `MeetingSetupSheet`'s `Start Meeting & Listen` `40px` and `Use defaults` `36px`).
+
+### Item B — Checklist Layout & Compact Markdown Fix (`mobile/src/notes/NoteMarkdown.tsx`, `mobile/src/index.css`)
+
+**Root cause (verified on Task #498):** A blank line between items makes GFM treat the checklist as a *loose list*, wrapping every item's `<input type="checkbox">` and text inside `<p>...</p>`. Because `.note-body li.task-list-item input[type="checkbox"]` set `display: grid` (block-level), the checkbox broke onto its own line *above* the text inside `<p>`. On tight lists with inline markup (`**bold**`, colored `<span>`, links, pills), `li.task-list-item { display: flex; gap: 10px; }` also split inline nodes into separate flex columns. Checked items in read-only `NoteMarkdown` also lacked `data-checked="true"` muted/strikethrough styling, and `.note-body`'s hardcoded `16px / 26px` overrode `TaskDetailSheet` and `AssistantBubble` wrapper sizing.
+
+1. **`mobile/src/notes/NoteMarkdown.tsx`:**
+   - Add optional `compact?: boolean` prop (`className={compact ? "note-body note-body-compact" : "note-body"}`).
+   - Add a `normalizeTaskLists` rehype plugin (run after `rehypeSanitize`, alongside `liftCellColors` and `inertBarePaths`):
+     - Walk every `<li>` element in the HAST tree that has class `"task-list-item"` (or whose leading non-whitespace element, or leading element of its first `<p>`, is `<input type="checkbox">`).
+     - Lift the `<input type="checkbox">` out of `<p>` (loose list) or `<li>` (tight list) as the first direct child of `<li>`, reading `checked = Boolean(input.properties?.checked)`.
+     - Trim leading whitespace from the text node immediately following the removed `<input>`, and drop any now-empty `<p>` wrapper.
+     - Split remaining children of `<li>` into `ownNodes` (all non-`ul`/`ol` nodes) and `nestedLists` (any nested `ul`/`ol` elements).
+     - Set `li.properties["data-checked"] = checked ? "true" : "false"`, keep `"task-list-item"` in `className`, and set `li.children` to:
+       1. the lifted `<input type="checkbox">`
+       2. `<div class="task-list-body">` containing `<div class="task-list-content">...ownNodes...</div>` followed by `...nestedLists`.
+     - Recurse into nested lists so nested task items are normalized identically.
+     - Keep the existing `components.input` override so checkboxes remain inert (`readOnly`, `tabIndex={-1}`, `aria-label="Checklist item"`, `onClick={(e) => e.preventDefault()}`) in read-only viewers.
+
+2. **`mobile/src/index.css`:**
+   - Add `.note-body.note-body-compact { font-size: 14px; line-height: 21px; }` and `.note-body.note-body-compact > * + * { margin-top: 8px; }`.
+   - Update checklist CSS:
+     - `.note-body li.task-list-item, .note-body li[data-checked] { display: flex; align-items: flex-start; gap: 8px; min-height: 22px; }`
+     - `.note-body li.task-list-item input[type="checkbox"], .note-body li[data-checked] input[type="checkbox"]`: `width: 18px; height: 18px; margin-top: 4px;` (and in `.note-body.note-body-compact`, `margin-top: 2px;` so the checkbox vertically centers against `21px` line height), with `::after` checkmark `width: 9px; height: 5px;`.
+     - `.note-body li.task-list-item > .task-list-body { flex: 1; min-width: 0; }`
+     - `.note-body li.task-list-item > .task-list-body > .task-list-content > p { margin: 0; }`
+     - `.note-body li.task-list-item > .task-list-body > .task-list-content > p + p { margin-top: 6px; }`
+     - `.note-body li.task-list-item > .task-list-body > ul, .note-body li.task-list-item > .task-list-body > ol { margin-top: 4px; padding-left: 4px; }`
+     - `.note-body li.task-list-item[data-checked="true"] > .task-list-body > .task-list-content { color: #97a5ae; text-decoration: line-through; }` (so checked items are muted & struck through WITHOUT striking through nested unchecked sub-lists).
+     - Scope TipTap editor checked styling to `.note-body ul[data-type="taskList"] li[data-checked="true"] > div { color: #97a5ae; text-decoration: line-through; }` (so it doesn't bleed into `.task-list-body`).
+     - Remove the old broken `.note-body li.task-list-item p { display: inline; }` rule.
+
+### Playwright Tests & Screenshots (`mobile/` only)
+- Update existing height assertions that explicitly checked the old bloated sizes:
+  - `mobile/tests/mobile-notes.spec.ts:48` (folder row compact `~36px`, search input `~36px`)
+  - `mobile/tests/mobile-chat.spec.ts:31-35, 708-711` (context pill/buttons & composer attach/send compact `~36px`, composer textarea resting `<= 38px` while still `fontSize === "16px"`, TopBar `44px` & space switcher `32px`, `agent-activity` toggle `<= 30px`)
+  - `mobile/tests/mobile-task-sheet.spec.ts:30, 131` (task-grid cells compact `~36px`, tag remove `×` compact `~28px`)
+- Add regression tests:
+  - In `mobile/tests/mobile-task-sheet.spec.ts`: test a Task #498-style loose checklist (blank line between checked items + inline colored `<span>` + nested unchecked sub-item + tight item with **bold** and link) verifying every checkbox sits horizontally left of its text (`Math.abs(cb.y - text.y) < 12` and `cb.x + cb.width <= text.x + 2`), checked items have muted strikethrough on `.task-list-content` only (nested unchecked sub-item NOT struck through), AND test an unpaired half-width custom field (like `Job Type` before full-width `Owner`) spans full width.
+  - In `mobile/tests/mobile-notes.spec.ts`: verify loose checklists in published notes also render checkbox inline beside text (still inert on click).
+- Capture/refresh screenshots covering all 4 screens Jose showed:
+  - `r5-01-copilot-compact.png` (Co-Pilot with TopBar space switcher, user bubble, collapsed `AGENT ACTIVITY · 1 STEP`, assistant response, compact composer)
+  - `r5-02-notes-compact.png` (Notes tab with compact search bar and dense folder tree)
+  - `r5-03-task-detail-compact.png` (Task detail sheet showing compact `36px` fields, tight `+ Tag`, and full-width unpaired `Job Type` / `Owner`)
+  - `r5-04-task-checklist-fixed.png` (Task detail description with Task #498-style loose checklist rendering inline checkboxes + strikethrough + trailing colored span)
+- Restore any unrelated regenerated screenshots (`git checkout -- mobile/screenshots/<unrelated>.png`).
+- Run `npm run typecheck`, `npm run build`, and full `npx playwright test` in `mobile/`.

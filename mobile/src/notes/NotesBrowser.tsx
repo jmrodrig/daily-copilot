@@ -127,7 +127,7 @@ const NotesBrowser = forwardRef<
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" hidden={hidden} {...(inert ? ({ inert: "" } as object) : {})}>
       <div ref={scroller} className="scroll-y min-h-0 flex-1" data-testid="notes-scroll">
-        <div className="chrome flex items-end justify-between gap-3 px-4 pt-4">
+        <div className="chrome flex items-end justify-between gap-3 px-4 pt-3">
           <div>
             <div className="text-xs font-semibold tracking-[0.06em] text-text-muted">KNOWLEDGE BASE</div>
             <h1 className="text-[20px] font-semibold leading-[26px] text-text-primary">Notes</h1>
@@ -152,9 +152,9 @@ const NotesBrowser = forwardRef<
           )}
         </div>
 
-        <div className="sticky top-0 z-10 space-y-2 bg-background px-4 pb-2 pt-3">
+        <div className="sticky top-0 z-10 space-y-2 bg-background px-4 pb-1.5 pt-2">
           <div className="relative">
-            <Search size={18} className="pointer-events-none absolute left-3 top-[13px] text-text-muted" />
+            <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
             <input
               type="search"
               value={rawQuery}
@@ -167,7 +167,7 @@ const NotesBrowser = forwardRef<
               onFocus={() => setSearchFocused(true)}
               onBlur={() => setSearchFocused(false)}
               placeholder="Search notes or #tags…"
-              className="h-12 w-full appearance-none rounded-xl border border-border-light bg-surface-raised pl-10 pr-12 text-text-primary placeholder:text-text-muted [&::-webkit-search-cancel-button]:hidden"
+              className="h-9 w-full appearance-none rounded-[10px] border border-border-light bg-surface-raised pl-9 pr-10 !leading-[20px] text-text-primary placeholder:text-text-muted [&::-webkit-search-cancel-button]:hidden"
             />
             {(rawQuery || tags.length > 0) && (
               <button
@@ -178,9 +178,9 @@ const NotesBrowser = forwardRef<
                   setQuery("");
                   setTags([]);
                 }}
-                className="absolute right-0 top-0 flex h-12 w-12 items-center justify-center text-text-muted"
+                className="absolute right-0 top-0 flex h-9 w-9 items-center justify-center text-text-muted"
               >
-                <Close size={18} />
+                <Close size={16} />
               </button>
             )}
           </div>
@@ -193,7 +193,7 @@ const NotesBrowser = forwardRef<
                   type="button"
                   onClick={() => setTags((cur) => cur.filter((x) => x !== t))}
                   aria-label={`Remove tag ${t}`}
-                  className="flex h-8 items-center gap-1.5 rounded-full border border-accent/60 bg-accent/10 pl-3 pr-2 font-mono text-xs text-accent"
+                  className="flex h-7 items-center gap-1.5 rounded-full border border-accent/60 bg-accent/10 pl-3 pr-2 font-mono text-xs text-accent"
                 >
                   #{t}
                   <Close size={14} />
@@ -211,12 +211,12 @@ const NotesBrowser = forwardRef<
                   role="option"
                   aria-selected={false}
                   onClick={() => addTag(t)}
-                  className="flex h-9 flex-none items-center rounded-full border border-border-light bg-surface-raised px-3 font-mono text-xs text-text-secondary"
+                  className="flex h-8 flex-none items-center rounded-full border border-border-light bg-surface-raised px-3 font-mono text-xs text-text-secondary"
                 >
                   #{t}
                 </button>
               ))}
-              {!suggestions.length && <span className="flex h-9 items-center text-sm text-text-muted">{tagError ? "Couldn't load tags" : allTags.length ? "No matching tags" : "Loading tags…"}</span>}
+              {!suggestions.length && <span className="flex h-8 items-center text-sm text-text-muted">{tagError ? "Couldn't load tags" : allTags.length ? "No matching tags" : "Loading tags…"}</span>}
             </div>
           )}
         </div>
@@ -383,12 +383,12 @@ function TreeView({
 function FolderRow({ folder, open, color, onToggle, onActions }: { folder: FolderNode; open: boolean; color: string | null; onToggle: () => void; onActions: () => void }) {
   const press = useLongPress(onActions);
   return (
-    <div className="chrome flex h-12 items-center" role="treeitem" aria-expanded={open}>
+    <div className="chrome flex h-9 items-center" role="treeitem" aria-expanded={open}>
       <button
         type="button"
         {...press}
         onClick={press.guard(onToggle)}
-        className="flex h-12 min-w-0 flex-1 items-center gap-2.5 text-left"
+        className="flex h-9 min-w-0 flex-1 items-center gap-2 text-left"
         aria-label={`${folder.name}, ${countNotes(folder)} notes`}
       >
         {open ? <ChevronDown size={16} className="flex-none text-text-muted" /> : <ChevronRight size={16} className="flex-none text-text-muted" />}
@@ -401,8 +401,8 @@ function FolderRow({ folder, open, color, onToggle, onActions }: { folder: Folde
         )}
         <span className="ml-auto flex-none font-mono text-xs text-text-muted">{countNotes(folder)}</span>
       </button>
-      <button type="button" aria-label={`Actions for ${folder.name}`} onClick={onActions} className="flex h-11 w-11 flex-none items-center justify-center text-text-secondary">
-        <Dots size={18} />
+      <button type="button" aria-label={`Actions for ${folder.name}`} onClick={onActions} className="flex h-9 w-9 flex-none items-center justify-center text-text-secondary">
+        <Dots size={16} />
       </button>
     </div>
   );
@@ -416,10 +416,10 @@ function NoteRow({ note, project, projects, onOpen, onActions }: { note: NoteSum
   const press = useLongPress(onActions);
   const color = project ? projectColor(project, projects) : null;
   return (
-    <div className="chrome flex min-h-[60px] items-center border-b border-border" role="treeitem">
-      <button type="button" {...press} onClick={press.guard(onOpen)} className="flex min-h-[60px] min-w-0 flex-1 items-center gap-2.5 py-2 text-left">
+    <div className="chrome flex min-h-[48px] items-center border-b border-border" role="treeitem">
+      <button type="button" {...press} onClick={press.guard(onOpen)} className="flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 py-1.5 text-left">
         <Doc size={18} className="flex-none text-text-muted" />
-        <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="truncate text-sm font-medium text-text-primary">{note.title}</span>
           <span className="flex gap-1.5">
             {project && color && <Pill color={color}>{project}</Pill>}
@@ -428,8 +428,8 @@ function NoteRow({ note, project, projects, onOpen, onActions }: { note: NoteSum
         </span>
         <ChevronRight size={16} className="flex-none text-text-muted" />
       </button>
-      <button type="button" aria-label={`Actions for ${note.title}`} onClick={onActions} className="flex h-11 w-11 flex-none items-center justify-center text-text-secondary">
-        <Dots size={18} />
+      <button type="button" aria-label={`Actions for ${note.title}`} onClick={onActions} className="flex h-9 w-9 flex-none items-center justify-center text-text-secondary">
+        <Dots size={16} />
       </button>
     </div>
   );
@@ -568,7 +568,7 @@ function SearchResults({
 function SearchRow({ note, folder, color, needle, onOpen, onLong }: { note: NoteRecent; folder: string; color: string | null; needle: string; onOpen: () => void; onLong: () => void }) {
   const press = useLongPress(onLong);
   return (
-    <button type="button" {...press} onClick={press.guard(onOpen)} className="chrome flex min-h-[60px] w-full items-center gap-2.5 py-2 text-left">
+    <button type="button" {...press} onClick={press.guard(onOpen)} className="chrome flex min-h-[48px] w-full items-center gap-2.5 py-1.5 text-left">
       <Doc size={18} className="flex-none text-text-muted" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-sm font-medium text-text-primary">

@@ -49,7 +49,7 @@ export function MeetingIndicator({ status, label, onClick, testId }: { status: E
   );
 }
 
-/** Top app bar (52px; the status-bar inset is the shell's padding above it): the mark with the connection status, and the space switcher. */
+/** Top app bar (44px; the status-bar inset is the shell's padding above it): the mark with the connection status, and the space switcher. */
 export function TopBar({ onOpenRecording }: { onOpenRecording?: (path: string) => void } = {}) {
   const { space, spaces } = useSpace();
   const state = useConnection();
@@ -58,9 +58,9 @@ export function TopBar({ onOpenRecording }: { onOpenRecording?: (path: string) =
   const voice = useVoice();
   const meeting = voice.status !== "idle" && voice.session ? voice.session.notePath : null;
   return (
-    <header className="chrome flex flex-none items-center gap-2 border-b border-border bg-surface-panel pl-3.5 pr-3" style={{ minHeight: 52 }}>
+    <header className="chrome flex h-11 flex-none items-center gap-2 border-b border-border bg-surface-panel pl-3 pr-2.5">
       <div className="flex flex-none items-center gap-2" aria-label={`Connection: ${s.label}`} data-testid="connection-status" data-state={state}>
-        <AshlarMark size={28} />
+        <AshlarMark size={24} />
         <span className="flex items-center gap-1.5 font-mono text-xs" style={{ color: s.color }}>
           <StatusDot state={state} />
           {s.label}
@@ -71,7 +71,7 @@ export function TopBar({ onOpenRecording }: { onOpenRecording?: (path: string) =
         aria-label="Switch space"
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
-        className="ml-2 flex h-11 min-w-0 flex-1 items-center gap-2 rounded-[10px] border border-border-light bg-surface-raised px-3 text-left text-sm font-medium text-text-primary"
+        className="ml-2 flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-light bg-surface-raised px-2.5 text-left text-sm font-medium text-text-primary"
       >
         <span className="min-w-0 flex-1 truncate">{space?.name ?? (spaces.length ? "Choose space" : "Loading…")}</span>
         <span className="font-mono text-xs text-text-muted">SPACE</span>

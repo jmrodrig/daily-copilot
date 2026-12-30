@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 import Sheet, { SheetRow } from "../components/Sheet";
 import { ChevronDown, ChevronLeft, ChevronRight, Close, Doc, Dots, Plus, Trash, Warning, Edit as EditIcon } from "../components/icons";
-import { Avatar, AvatarCluster, cell, CustomField, DueDate, Field, StatusChip } from "./bits";
+import { Avatar, AvatarCluster, cell, CustomField, DueDate, Field, spanCustomFields, StatusChip } from "./bits";
 import { Spinner, useToast } from "../components/ui";
 import { isNetworkError, message } from "../lib/api";
 import { useConnection } from "../lib/connection";
@@ -241,6 +241,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
   };
 
   const schema = space?.custom_fields_schema ?? [];
+  const fullSpans = spanCustomFields(schema);
   const startAfterDue = !!dates.start && !!dates.due && dates.start > dates.due;
   const commitDates = (next: { start: string; due: string }) => {
     setDates(next);
@@ -317,20 +318,20 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
     );
 
   const header = (
-    <div className="px-2 pb-2 pt-1">
+    <div className="px-2 pb-1.5 pt-0.5">
       <div className="flex items-center">
         {depth > 1 && (
-          <button type="button" aria-label="Back to the previous task" onClick={() => void flush().then(onPop, () => toast("Save the changes first (Retry).", "error"))} className="flex h-11 w-11 flex-none items-center justify-center text-text-primary">
+          <button type="button" aria-label="Back to the previous task" onClick={() => void flush().then(onPop, () => toast("Save the changes first (Retry).", "error"))} className="flex h-9 w-9 flex-none items-center justify-center text-text-primary">
             <ChevronLeft size={22} />
           </button>
         )}
         <div className={`min-w-0 flex-1 truncate font-mono text-xs tracking-[0.08em] text-text-muted ${depth > 1 ? "" : "pl-2"}`} data-testid="task-sheet-title">
           TASK #{id} · {space?.name ?? ""}
         </div>
-        <button type="button" aria-label="Task menu" aria-haspopup="dialog" onClick={() => setPicker({ kind: "menu" })} className="flex h-11 w-11 flex-none items-center justify-center text-text-secondary">
+        <button type="button" aria-label="Task menu" aria-haspopup="dialog" onClick={() => setPicker({ kind: "menu" })} className="flex h-9 w-9 flex-none items-center justify-center text-text-secondary">
           <Dots size={20} />
         </button>
-        <button type="button" aria-label="Close task" onClick={() => void closeAll()} className="flex h-11 w-11 flex-none items-center justify-center text-text-primary">
+        <button type="button" aria-label="Close task" onClick={() => void closeAll()} className="flex h-9 w-9 flex-none items-center justify-center text-text-primary">
           <Close size={22} />
         </button>
       </div>
@@ -389,7 +390,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
       )}
       {task && (
         <fieldset disabled={offline} className="m-0 min-w-0 border-0 p-0">
-          <div className="px-4 pb-3 pt-1">
+          <div className="px-4 pb-2 pt-1">
             <textarea
               ref={titleRef}
               rows={1}
@@ -412,17 +413,17 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
               }}
               className="block w-full resize-none overflow-hidden bg-transparent !text-[20px] font-semibold !leading-[26px] text-text-primary outline-none"
             />
-            <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="task-tags">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="task-tags">
               {task.tags.map((t) => (
-                <span key={t} className="inline-flex h-9 items-center rounded-full border border-border-light pl-3 font-mono text-xs text-text-secondary">
+                <span key={t} className="inline-flex h-7 items-center rounded-full border border-border-light pl-3 font-mono text-xs text-text-secondary">
                   #{t}
-                  <button type="button" aria-label={`Remove tag ${t}`} onClick={() => queue({ tags: task.tags.filter((x) => x !== t) }, true)} className="-my-1 flex h-11 w-10 items-center justify-center text-text-muted">
-                    <Close size={14} />
+                  <button type="button" aria-label={`Remove tag ${t}`} onClick={() => queue({ tags: task.tags.filter((x) => x !== t) }, true)} className="flex h-7 w-7 items-center justify-center text-text-muted">
+                    <Close size={13} />
                   </button>
                 </span>
               ))}
               {tagInput === null ? (
-                <button type="button" onClick={() => setTagInput("")} className="flex h-11 items-center gap-1 rounded-full px-3 font-mono text-xs text-accent">
+                <button type="button" onClick={() => setTagInput("")} className="flex h-7 items-center gap-1 rounded-full px-2 font-mono text-xs text-accent">
                   <Plus size={14} /> Tag
                 </button>
               ) : (
@@ -441,14 +442,14 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
                     } else if (e.key === "Escape") setTagInput(null);
                   }}
                   onBlur={() => setTimeout(() => setTagInput((cur) => (cur !== null && cleanTag(cur) ? (addTag(cur), null) : null)), 120)}
-                  className="h-11 w-32 rounded-lg border border-border-light bg-surface-panel px-3 font-mono text-text-primary"
+                  className="h-8 w-32 rounded-lg border border-border-light bg-surface-panel px-2.5 font-mono !leading-5 text-text-primary"
                 />
               )}
             </div>
             {tagInput !== null && tagSuggestions.length > 0 && (
               <div className="no-scrollbar -mx-4 mt-1 flex gap-2 overflow-x-auto px-4" role="listbox" aria-label="Tag suggestions">
                 {tagSuggestions.map((t) => (
-                  <button key={t} type="button" role="option" aria-selected={false} onPointerDown={(e) => e.preventDefault()} onClick={() => addTag(t)} className="flex h-11 flex-none items-center rounded-full border border-border-light bg-surface-raised px-3 font-mono text-xs text-text-secondary">
+                  <button key={t} type="button" role="option" aria-selected={false} onPointerDown={(e) => e.preventDefault()} onClick={() => addTag(t)} className="flex h-7 flex-none items-center rounded-full border border-border-light bg-surface-raised px-3 font-mono text-xs text-text-secondary">
                     #{t}
                   </button>
                 ))}
@@ -456,7 +457,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3 px-4 pb-4" data-testid="task-grid">
+          <div className="grid grid-cols-2 gap-x-2.5 gap-y-2 px-4 pb-3" data-testid="task-grid">
             <Field label="Status">
               <button type="button" className={cell} aria-label={`Status: ${STATUS_LABELS[task.status]}`} aria-haspopup="dialog" onClick={() => setPicker({ kind: "status" })}>
                 <span className="min-w-0 flex-1 truncate">{STATUS_LABELS[task.status]}</span>
@@ -465,14 +466,14 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
             </Field>
             <Field label="Priority" htmlFor="t-priority">
               <div className="relative">
-                <select id="t-priority" value={task.priority} onChange={(e) => queue({ priority: e.target.value as TaskItem["priority"] }, true)} className={`${cell} appearance-none pr-9`}>
+                <select id="t-priority" value={task.priority} onChange={(e) => queue({ priority: e.target.value as TaskItem["priority"] }, true)} className={`${cell} appearance-none pr-8`}>
                   {PRIORITIES.map((p) => (
                     <option key={p} value={p}>
                       {PRIORITY_LABELS[p]}
                     </option>
                   ))}
                 </select>
-                <ChevronDown size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-text-muted" />
+                <ChevronDown size={16} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted" />
               </div>
             </Field>
             <Field label="Start date" htmlFor="t-start">
@@ -512,13 +513,13 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
                 <ChevronDown size={16} className="flex-none text-text-muted" />
               </button>
             </Field>
-            {schema.map((f) => (
-              <CustomField key={f.id} field={f} value={task.custom_fields[f.id]} onSet={(v, now) => fieldPatch(f, v, now)} onFlush={() => void flush().catch(() => {})} onPick={() => setPicker({ kind: "field", field: f })} />
+            {schema.map((f, i) => (
+              <CustomField key={f.id} fullSpan={fullSpans[i]} field={f} value={task.custom_fields[f.id]} onSet={(v, now) => fieldPatch(f, v, now)} onFlush={() => void flush().catch(() => {})} onPick={() => setPicker({ kind: "field", field: f })} />
             ))}
           </div>
 
-          <section className="border-t border-border px-4 py-3" aria-label="Linked note">
-            <h3 className="mb-2 font-mono text-xs uppercase tracking-[0.08em] text-text-muted">Linked note</h3>
+          <section className="border-t border-border px-4 py-2.5" aria-label="Linked note">
+            <h3 className="mb-1.5 font-mono text-xs uppercase tracking-[0.08em] text-text-muted">Linked note</h3>
             {task.note_path ? (
               <div className="flex items-center gap-2">
                 <button
@@ -529,7 +530,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
                       () => toast("Save the changes first (Retry), then open the note.", "error"),
                     )
                   }
-                  className="flex h-12 min-w-0 flex-1 items-center gap-2 rounded-xl border border-border-light bg-surface-panel px-3 text-left"
+                  className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-light bg-surface-panel px-2.5 text-left"
                   aria-label={`Open note ${task.note_path}`}
                   title={task.note_path}
                 >
@@ -537,19 +538,19 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
                   <span className="min-w-0 flex-1 truncate font-mono text-xs text-text-primary">{midTruncate(task.note_path)}</span>
                   <ChevronRight size={16} className="flex-none text-text-muted" />
                 </button>
-                <button type="button" onClick={() => queue({ note_path: null }, true)} className="h-11 flex-none px-3 text-sm font-medium text-text-secondary">
+                <button type="button" onClick={() => queue({ note_path: null }, true)} className="h-9 flex-none px-3 text-sm font-medium text-text-secondary">
                   Unlink
                 </button>
               </div>
             ) : (
-              <button type="button" onClick={() => setPicker({ kind: "note" })} className="flex h-11 items-center gap-2 text-[16px] font-medium text-accent">
+              <button type="button" onClick={() => setPicker({ kind: "note" })} className="flex h-9 items-center gap-2 text-sm font-medium text-accent">
                 <Plus size={16} /> Link note
               </button>
             )}
           </section>
 
-          <section className="border-t border-border px-4 py-1" aria-label="Dependencies">
-            <button type="button" aria-expanded={depsOpen} onClick={() => setDepsOpen((o) => !o)} className="flex min-h-12 w-full items-center gap-2 text-left">
+          <section className="border-t border-border px-4 py-0.5" aria-label="Dependencies">
+            <button type="button" aria-expanded={depsOpen} onClick={() => setDepsOpen((o) => !o)} className="flex min-h-10 w-full items-center gap-2 text-left">
               <h3 className="font-mono text-xs uppercase tracking-[0.08em] text-text-muted">Dependencies</h3>
               <span className="min-w-0 flex-1 truncate text-right font-mono text-xs text-text-secondary" data-testid="dep-summary">
                 {deps ? `${deps.blocked_by.length} blocked by · ${deps.blocks.length} blocks` : "…"}
@@ -564,11 +565,11 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
             )}
           </section>
 
-          <section className="border-t border-border px-4 py-3" aria-label="Description">
-            <div className="mb-2 flex items-center">
+          <section className="border-t border-border px-4 py-2.5" aria-label="Description">
+            <div className="mb-1.5 flex items-center">
               <h3 className="flex-1 font-mono text-xs uppercase tracking-[0.08em] text-text-muted">Description</h3>
               {descEdit === null && (
-                <button type="button" onClick={() => setDescEdit(task.description)} className="-my-2 flex h-11 items-center gap-1 px-2 text-sm font-medium text-accent">
+                <button type="button" onClick={() => setDescEdit(task.description)} className="-my-1 flex h-8 items-center gap-1 px-2 text-sm font-medium text-accent">
                   <EditIcon size={16} /> Edit description
                 </button>
               )}
@@ -587,16 +588,16 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
                 </div>
               </div>
             ) : task.description.trim() ? (
-              <div className="!text-[14px] !leading-[22px]" data-testid="task-description">
-                <NoteMarkdown content={task.description} handlers={{ onOpenTask: (n) => void openTaskHere(n), onOpenNote: (p) => onOpenNote(p), onOpenImage: (src, alt) => setImage({ src, alt }) }} />
+              <div data-testid="task-description">
+                <NoteMarkdown content={task.description} handlers={{ onOpenTask: (n) => void openTaskHere(n), onOpenNote: (p) => onOpenNote(p), onOpenImage: (src, alt) => setImage({ src, alt }) }} compact />
               </div>
             ) : (
               <p className="text-sm text-text-muted">No description.</p>
             )}
           </section>
 
-          <section className="border-t border-border px-4 pb-4 pt-3" aria-label="Discussion">
-            <h3 className="mb-2 font-mono text-xs uppercase tracking-[0.08em] text-text-muted">Discussion · {task.comments.length}</h3>
+          <section className="border-t border-border px-4 pb-3 pt-2.5" aria-label="Discussion">
+            <h3 className="mb-1.5 font-mono text-xs uppercase tracking-[0.08em] text-text-muted">Discussion · {task.comments.length}</h3>
             {!task.comments.length && <p className="text-sm text-text-muted">No comments yet.</p>}
             <ul className="space-y-3">
               {task.comments.map((c) => (
@@ -606,7 +607,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
                     <div className="flex items-center gap-2">
                       <span className="min-w-0 truncate text-sm font-medium text-text-primary">{c.author ?? "Anonymous"}</span>
                       <span className="flex-1 font-mono text-xs text-text-muted">{stamp(c.created_at)}{c.updated_at ? " · edited" : ""}</span>
-                      <button type="button" aria-label="Comment actions" onClick={() => setPicker({ kind: "comment-menu", id: c.id })} className="-my-2 -mr-2 flex h-11 w-11 flex-none items-center justify-center text-text-muted">
+                      <button type="button" aria-label="Comment actions" onClick={() => setPicker({ kind: "comment-menu", id: c.id })} className="-my-1 -mr-2 flex h-8 w-8 flex-none items-center justify-center text-text-muted">
                         <Dots size={18} />
                       </button>
                     </div>
@@ -628,7 +629,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
                       </div>
                     ) : (
                       <div className="!text-[14px] !leading-[22px]">
-                        <NoteMarkdown content={c.text} handlers={{ onOpenTask: (n) => void openTaskHere(n), onOpenNote: (p) => onOpenNote(p), onOpenImage: (src, alt) => setImage({ src, alt }) }} />
+                        <NoteMarkdown content={c.text} handlers={{ onOpenTask: (n) => void openTaskHere(n), onOpenNote: (p) => onOpenNote(p), onOpenImage: (src, alt) => setImage({ src, alt }) }} compact />
                       </div>
                     )}
                   </div>

@@ -617,30 +617,30 @@ export default function CopilotTab({
   return (
     <div hidden={hidden} className="flex min-h-0 flex-1 flex-col" data-testid="copilot-tab" aria-label="Co-Pilot">
       {/* Context, history, new chat. Access mode, model and effort sit under the message box. */}
-      <div className="chrome flex-none border-b border-border bg-background px-4 py-2">
+      <div className="chrome flex-none border-b border-border bg-background px-3 py-1.5">
         <div className="flex items-center gap-1.5">
-          <div className="flex h-11 min-w-0 flex-1 items-center rounded-[10px] border border-border-strong bg-accent/10">
-            <button type="button" aria-label={contextNote ? `Context: ${noteStem(contextNote)}. Change` : "Choose a note for context"} onClick={() => setSheet("context")} className={`flex h-11 min-w-0 flex-1 items-center gap-2 pl-3 text-left ${contextNote ? "pr-1" : "pr-3"}`} data-testid="context-pill">
+          <div className="flex h-9 min-w-0 flex-1 items-center rounded-[10px] border border-border-strong bg-accent/10">
+            <button type="button" aria-label={contextNote ? `Context: ${noteStem(contextNote)}. Change` : "Choose a note for context"} onClick={() => setSheet("context")} className={`flex h-9 min-w-0 flex-1 items-center gap-2 pl-3 text-left ${contextNote ? "pr-1" : "pr-3"}`} data-testid="context-pill">
               {contextNote && <span className="flex-none font-mono text-xs text-text-muted">Context:</span>}
               <span className={`min-w-0 flex-1 truncate text-sm ${contextNote ? "font-medium text-text-primary" : "text-text-muted"}`}>{contextNote ? noteStem(contextNote) : "No note context"}</span>
               {!contextNote && <ChevronDown size={16} className="flex-none text-text-muted" />}
             </button>
             {contextNote && (
               <>
-                <button type="button" aria-label={`Open ${noteStem(contextNote)}`} data-testid="open-context-note" onClick={() => onOpenNote(contextNote)} className="flex h-11 w-9 flex-none items-center justify-center text-text-muted active:text-text-primary">
+                <button type="button" aria-label={`Open ${noteStem(contextNote)}`} data-testid="open-context-note" onClick={() => onOpenNote(contextNote)} className="flex h-9 w-8 flex-none items-center justify-center text-text-muted active:text-text-primary">
                   <ExternalLink size={16} />
                 </button>
-                <button type="button" aria-label="Clear note context" onClick={() => changeContext(null)} className="flex h-11 w-10 flex-none items-center justify-center text-text-muted active:text-text-primary">
+                <button type="button" aria-label="Clear note context" onClick={() => changeContext(null)} className="flex h-9 w-8 flex-none items-center justify-center text-text-muted active:text-text-primary">
                   <Close size={16} />
                 </button>
               </>
             )}
           </div>
-          <button type="button" aria-label="Chat history" aria-haspopup="dialog" onClick={() => setSheet("history")} className="flex h-11 w-11 flex-none items-center justify-center rounded-xl text-text-secondary active:bg-surface-active">
-            <Clock size={22} />
+          <button type="button" aria-label="Chat history" aria-haspopup="dialog" onClick={() => setSheet("history")} className="flex h-9 w-9 flex-none items-center justify-center rounded-xl text-text-secondary active:bg-surface-active">
+            <Clock size={19} />
           </button>
-          <button type="button" aria-label="New chat" onClick={() => newChat()} className="flex h-11 w-11 flex-none items-center justify-center rounded-xl text-text-secondary active:bg-surface-active">
-            <Plus size={22} />
+          <button type="button" aria-label="New chat" onClick={() => newChat()} className="flex h-9 w-9 flex-none items-center justify-center rounded-xl text-text-secondary active:bg-surface-active">
+            <Plus size={19} />
           </button>
         </div>
       </div>
@@ -725,10 +725,10 @@ export default function CopilotTab({
             ))}
           </div>
         )}
-        <div className="flex items-end gap-2 px-3 pb-2 pt-2.5">
+        <div className="flex items-end gap-1.5 px-3 pb-1.5 pt-2">
           <div className="relative flex-none">
-            <button type="button" aria-label="Attach documents, pictures or media" aria-haspopup="menu" aria-expanded={attachOpen} onClick={() => setAttachOpen((v) => !v)} className="flex h-11 w-11 items-center justify-center rounded-xl border border-border-light bg-surface-raised text-text-secondary">
-              <Paperclip size={20} />
+            <button type="button" aria-label="Attach documents, pictures or media" aria-haspopup="menu" aria-expanded={attachOpen} onClick={() => setAttachOpen((v) => !v)} className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-border-light bg-surface-raised text-text-secondary">
+              <Paperclip size={18} />
             </button>
             {attachOpen && (
               <>
@@ -795,16 +795,16 @@ export default function CopilotTab({
                 send();
               }
             }}
-            className="block max-h-[140px] min-h-[44px] min-w-0 flex-1 resize-none rounded-xl border bg-surface-raised px-3.5 py-[9px] text-text-primary placeholder:text-text-muted"
+            className="block max-h-[140px] min-h-[36px] min-w-0 flex-1 resize-none rounded-[10px] border bg-surface-raised px-3 py-[6px] !leading-[22px] text-text-primary placeholder:text-text-muted"
             style={{ borderColor: slash !== null ? "#34434D" : "#2F3E48", fontFamily: slash !== null ? '"IBM Plex Mono", monospace' : undefined, color: slash !== null ? "#F6C96A" : undefined }}
           />
           {sending ? (
-            <button type="button" aria-label="Stop" onClick={stop} className="flex h-11 w-11 flex-none items-center justify-center rounded-xl border border-border-strong bg-surface-active text-text-primary">
+            <button type="button" aria-label="Stop" onClick={stop} className="flex h-9 w-9 flex-none items-center justify-center rounded-[10px] border border-border-strong bg-surface-active text-text-primary">
               <Stop size={18} />
             </button>
           ) : (
-            <button type="button" aria-label="Send" disabled={!canSend} onClick={send} className={`flex h-11 w-11 flex-none items-center justify-center rounded-xl ${canSend ? "bg-accent text-text-onAccent" : "border border-border-light bg-surface-active text-text-muted"}`}>
-              <Send size={20} />
+            <button type="button" aria-label="Send" disabled={!canSend} onClick={send} className={`flex h-9 w-9 flex-none items-center justify-center rounded-[10px] ${canSend ? "bg-accent text-text-onAccent" : "border border-border-light bg-surface-active text-text-muted"}`}>
+              <Send size={18} />
             </button>
           )}
         </div>
@@ -932,14 +932,14 @@ function ToolPill({ label, status }: { label: string; status: "running" | "ok" |
 function Activity({ calls }: { calls: { name: string; arguments: Record<string, unknown>; ok: boolean }[] }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="mb-2" data-testid="agent-activity">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="flex min-h-11 items-center gap-1.5 font-mono text-xs text-text-muted">
+    <div className="mb-1" data-testid="agent-activity">
+      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="flex h-7 items-center gap-1.5 font-mono text-xs text-text-muted">
         <Wrench size={14} />
         AGENT ACTIVITY · {calls.length} STEP{calls.length === 1 ? "" : "S"}
         <ChevronDown size={14} className={`transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
-        <div className="mt-0.5 flex flex-col items-start gap-1.5">
+        <div className="mt-0.5 flex flex-col items-start gap-1">
           {calls.map((c, i) => (
             <ToolPill key={i} label={describeToolCall(c.name, c.arguments)} status={c.ok ? "ok" : "error"} />
           ))}
@@ -950,7 +950,7 @@ function Activity({ calls }: { calls: { name: string; arguments: Record<string, 
 }
 
 const AssistantBubble = ({ children }: { children: ReactNode }) => (
-  <div className="mb-3 select-text break-words rounded-[14px] rounded-bl-[4px] border border-border bg-surface-raised p-3 text-[14px] leading-[21px] text-text-secondary [&_.note-body>:first-child]:mt-0 [&_.note-body>:last-child]:mb-0" data-testid="assistant-bubble">
+  <div className="mb-2.5 select-text break-words rounded-[14px] rounded-bl-[4px] border border-border bg-surface-raised px-3 py-2.5 text-[14px] leading-[21px] text-text-secondary [&_.note-body>:first-child]:mt-0 [&_.note-body>:last-child]:mb-0" data-testid="assistant-bubble">
     {children}
   </div>
 );
@@ -958,7 +958,7 @@ const AssistantBubble = ({ children }: { children: ReactNode }) => (
 function EntryView({ entry, handlers, onOpenNote, onImage, onApprove, onReject }: { entry: ChatEntry; handlers: MdHandlers; onOpenNote: (path: string) => void; onImage: (src: string, alt: string | null) => void; onApprove: (e: Edit) => void; onReject: (e: Edit) => void }) {
   if (entry.role === "user") {
     return (
-      <div className="mb-3 ml-auto w-fit max-w-[88%] select-text rounded-[14px] rounded-br-[4px] border border-border-strong bg-surface-active px-3 py-2.5 text-[14px] leading-5 text-text-primary" data-testid="user-bubble">
+      <div className="mb-2 ml-auto w-fit max-w-[88%] select-text rounded-[14px] rounded-br-[4px] border border-border-strong bg-surface-active px-3 py-2 text-[14px] leading-5 text-text-primary" data-testid="user-bubble">
         {entry.attachments && entry.attachments.length > 0 && <AttachmentStrip attachments={entry.attachments} onImage={onImage} />}
         {entry.prompt ? (
           <>
@@ -979,7 +979,7 @@ function EntryView({ entry, handlers, onOpenNote, onImage, onApprove, onReject }
       {(entry.toolCalls?.length ?? 0) > 0 && <Activity calls={entry.toolCalls} />}
       {entry.content.trim() && (
         <AssistantBubble>
-          <NoteMarkdown content={entry.content} handlers={handlers} />
+          <NoteMarkdown content={entry.content} handlers={handlers} compact />
         </AssistantBubble>
       )}
       {entry.written?.length > 0 && (
@@ -1006,7 +1006,7 @@ function LiveView({ live, handlers }: { live: LiveProgress; handlers: MdHandlers
   const thought = live.thoughtSubject || live.thoughtText;
   return (
     <div data-testid="live-turn" aria-busy="true">
-      <div className="mb-2 flex flex-col items-start gap-1.5">
+      <div className="mb-1.5 flex flex-col items-start gap-1">
         {live.tools.map((t, i) => (
           <ToolPill key={`${t.id}-${i}`} label={describeToolCall(t.name, t.arguments)} status={t.status} />
         ))}
@@ -1019,7 +1019,7 @@ function LiveView({ live, handlers }: { live: LiveProgress; handlers: MdHandlers
       </div>
       {live.streamingText.trim() && (
         <AssistantBubble>
-          <NoteMarkdown content={live.streamingText} handlers={handlers} />
+          <NoteMarkdown content={live.streamingText} handlers={handlers} compact />
         </AssistantBubble>
       )}
     </div>

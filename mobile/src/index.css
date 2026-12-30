@@ -111,6 +111,13 @@ textarea {
 .note-body > * + * {
   margin-top: 12px;
 }
+.note-body.note-body-compact {
+  font-size: 14px;
+  line-height: 21px;
+}
+.note-body.note-body-compact > * + * {
+  margin-top: 8px;
+}
 .note-body h1 {
   font-size: 22px;
   line-height: 28px;
@@ -205,16 +212,16 @@ textarea {
 .note-body li[data-checked] {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  min-height: 28px;
+  gap: 8px;
+  min-height: 22px;
 }
 .note-body li.task-list-item input[type="checkbox"],
 .note-body li[data-checked] input[type="checkbox"] {
   appearance: none;
   flex: none;
-  width: 20px;
-  height: 20px;
-  margin-top: 3px;
+  width: 18px;
+  height: 18px;
+  margin-top: 4px;
   border: 1.5px solid #5d6e79;
   border-radius: 5px;
   background: transparent;
@@ -229,7 +236,7 @@ textarea {
 .note-body li.task-list-item input[type="checkbox"]:checked::after,
 .note-body li[data-checked] input[type="checkbox"]:checked::after {
   content: "";
-  width: 10px;
+  width: 9px;
   height: 5px;
   border-left: 2px solid #10161a;
   border-bottom: 2px solid #10161a;
@@ -248,12 +255,32 @@ textarea {
   flex: 1;
   min-width: 0;
 }
-.note-body li[data-checked][data-checked="true"] > div {
+.note-body.note-body-compact li.task-list-item input[type="checkbox"],
+.note-body.note-body-compact li[data-checked] input[type="checkbox"] {
+  margin-top: 2px;
+}
+.note-body ul[data-type="taskList"] li[data-checked="true"] > div {
   color: #97a5ae;
   text-decoration: line-through;
 }
-.note-body li.task-list-item p {
-  display: inline;
+.note-body li.task-list-item > .task-list-body {
+  flex: 1;
+  min-width: 0;
+}
+.note-body li.task-list-item > .task-list-body > .task-list-content > p {
+  margin: 0;
+}
+.note-body li.task-list-item > .task-list-body > .task-list-content > p + p {
+  margin-top: 6px;
+}
+.note-body li.task-list-item > .task-list-body > ul,
+.note-body li.task-list-item > .task-list-body > ol {
+  margin-top: 4px;
+  padding-left: 4px;
+}
+.note-body li.task-list-item[data-checked="true"] > .task-list-body > .task-list-content {
+  color: #97a5ae;
+  text-decoration: line-through;
 }
 
 /* Tables scroll sideways inside their wrapper as a whole (no sticky column: a long one would cover the rest). */

@@ -26,8 +26,8 @@ test.describe("task detail sheet", () => {
     const h = (await sheet.boundingBox())!.height;
     expect(h).toBeGreaterThan(844 * 0.85);
     expect(h).toBeLessThan(844 * 0.95);
-    // Every field opens at 56px or more.
-    for (const b of await sheet.getByTestId("task-grid").locator("button, select, input[type=date]").all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    // Round 5: every field cell is a compact 36px.
+    for (const b of await sheet.getByTestId("task-grid").locator("button, select, input[type=date]").all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(35.5);
     await shot(page, "m2-14a-detail-top");
     await sheet.getByRole("region", { name: "Linked note" }).scrollIntoViewIfNeeded();
     await sheet.getByRole("button", { name: /Dependencies/ }).click();
@@ -128,7 +128,7 @@ test.describe("task detail sheet", () => {
     await expect(sheet.getByTestId("task-tags")).toContainText("#sea-trials");
     expect(patches(mock, 20).at(-1)).toEqual({ tags: ["trials", "sea-trials"] });
     const x = sheet.getByRole("button", { name: "Remove tag trials" });
-    expect((await x.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await x.boundingBox())!.height).toBeGreaterThanOrEqual(27.5);
     await x.click();
     await expect(sheet.getByTestId("task-tags")).not.toContainText("#trials");
     expect(patches(mock, 20).at(-1)).toEqual({ tags: ["sea-trials"] });
@@ -475,5 +475,53 @@ test.describe("notes and tasks together", () => {
     await page.getByTestId("note-body").getByRole("button", { name: "Chase class approval" }).click();
     await expect(dialog(page, "Task 23").getByLabel("Title")).toHaveValue("Chase class approval of the fire plan");
     await expect(dialog(page, "Task 23").getByLabel("Priority")).toBeEnabled();
+  });
+
+  test("round 5: a Task #498-style loose checklist renders inline checkboxes with muted strikethrough only on checked items", async ({ page }) => {
+    const mock = new Mock();
+    mock.state.get(13)!.description = [
+      "- [x] Confirm **scantlings** with [the surveyor](https://example.com/s)",
+      "",
+      "- [x] Check the <span style=\"color: #ef6461\">red cells</span> in the sheet",
+      "  - [ ] Nested open item",
+      "",
+      "- [ ] Send the pack",
+    ].join("\n");
+    const { errors } = await bootTasks(page, mock);
+    const sheet = await openTask(page, "Confirm rudder bearing size", "Task 13");
+    const desc = sheet.getByTestId("task-description");
+    await desc.scrollIntoViewIfNeeded();
+    const items = desc.locator("li.task-list-item");
+    await expect(items).toHaveCount(4);
+    for (let n = 0; n < 4; n++) {
+      const li = items.nth(n);
+      const cb = (await li.locator(":scope > input[type=checkbox]").boundingBox())!;
+      const text = (await li.locator(":scope > .task-list-body > .task-list-content").boundingBox())!;
+      expect(Math.abs(cb.y - text.y), `item ${n}`).toBeLessThan(12);
+      expect(cb.x + cb.width, `item ${n}`).toBeLessThanOrEqual(text.x + 2);
+    }
+    const deco = (n: number) => items.nth(n).locator(":scope > .task-list-body > .task-list-content").evaluate((el) => getComputedStyle(el).textDecorationLine);
+    expect(await deco(0)).toContain("line-through");
+    expect(await deco(1)).toContain("line-through");
+    expect(await deco(2)).not.toContain("line-through"); // the nested open item
+    expect(await deco(3)).not.toContain("line-through");
+    await shot(page, "r5-04-task-checklist-fixed");
+    expect(errors).toEqual([]);
+  });
+
+  test("round 5: a half-width custom field with no partner takes the full row (Job Type before Owner)", async ({ page }) => {
+    const mock = new Mock();
+    mock.state.spaces[0].custom_fields_schema = [
+      { id: "jobtype", name: "Job Type", type: "dropdown", options: ["Design", "Survey"], colors: {}, show_inline: false },
+      { id: "owner", name: "Owner", type: "person", options: [], colors: {}, show_inline: false },
+    ] as typeof mock.state.spaces[0]["custom_fields_schema"];
+    await bootTasks(page, mock);
+    const sheet = await openTask(page, "Confirm rudder bearing size", "Task 13");
+    const grid = (await sheet.getByTestId("task-grid").boundingBox())!;
+    const job = (await sheet.getByRole("button", { name: /^Job Type:/ }).boundingBox())!;
+    const owner = (await sheet.getByRole("button", { name: /^Owner:/ }).boundingBox())!;
+    expect(job.width).toBeGreaterThan(grid.width * 0.8);
+    expect(owner.width).toBeGreaterThan(grid.width * 0.8);
+    await shot(page, "r5-03-task-detail-compact");
   });
 });

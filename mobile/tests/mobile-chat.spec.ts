@@ -30,9 +30,15 @@ test.describe("Co-Pilot tab", () => {
 
     for (const el of [page.getByTestId("context-pill"), page.getByRole("button", { name: "Chat history" }), page.getByRole("button", { name: "New chat" }), page.getByRole("button", { name: "Attach documents, pictures or media" }), sendButton(page)]) {
       const box = (await el.boundingBox())!;
-      expect(box.height, await el.innerText().catch(() => "")).toBeGreaterThanOrEqual(43.5);
-      expect(box.width).toBeGreaterThanOrEqual(43.5);
+      expect(box.height, await el.innerText().catch(() => "")).toBeGreaterThanOrEqual(35.5);
+      expect(box.height).toBeLessThanOrEqual(36.5);
+      expect(box.width).toBeGreaterThanOrEqual(35.5);
     }
+    // Round 5: the TopBar is 44px with a 32px space switcher; the composer input rests at 36px with a 16px font.
+    expect((await page.locator("header.chrome").first().boundingBox())!.height).toBeCloseTo(44, 0);
+    expect((await page.getByRole("button", { name: "Switch space" }).boundingBox())!.height).toBeCloseTo(32, 0);
+    expect((await composer(page).boundingBox())!.height).toBeLessThanOrEqual(38);
+    expect(await composer(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
     // Item A: the settings are a compact row inside the composer, below the input row.
     const comp = (await page.getByTestId("composer").boundingBox())!;
     const inputBox = (await composer(page).boundingBox())!;
@@ -207,6 +213,8 @@ test.describe("Co-Pilot tab", () => {
     const activity = page.getByTestId("agent-activity").getByRole("button");
     await expect(activity).toContainText("AGENT ACTIVITY · 2 STEPS");
     await expect(activity).toHaveAttribute("aria-expanded", "false");
+    expect((await activity.boundingBox())!.height).toBeLessThanOrEqual(30);
+    await shot(page, "r5-01-copilot-compact");
     await expect(page.getByTestId("tool-pill")).toHaveCount(0);
     await activity.click();
     await expect(page.getByTestId("tool-pill")).toHaveCount(2);
@@ -705,10 +713,10 @@ test.describe("Co-Pilot tab", () => {
     const o = (await open.boundingBox())!;
     const c = (await clear.boundingBox())!;
     const pill = (await page.getByTestId("context-pill").boundingBox())!;
-    expect(o.height).toBeGreaterThanOrEqual(43.5);
+    expect(o.height).toBeGreaterThanOrEqual(35.5);
     expect(o.x + o.width).toBeLessThanOrEqual(c.x + 0.5);
     expect(o.x).toBeGreaterThanOrEqual(pill.x + pill.width - 0.5);
-    expect(c.height).toBeGreaterThanOrEqual(43.5);
+    expect(c.height).toBeGreaterThanOrEqual(35.5);
     await expect(page.getByTestId("context-pill")).toContainText("Rudder stock scantlings");
     await shot(page, "m3-15-chat-context-open-btn");
     await open.click();
