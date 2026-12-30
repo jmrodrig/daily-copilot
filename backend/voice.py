@@ -23,6 +23,7 @@ backend starts, and its tests run, without them.
 from __future__ import annotations
 
 import datetime
+import io
 import json
 import logging
 import os
@@ -986,6 +987,96 @@ def transcribe_audio(path: Path, progress: Callable[[str], None] | None = None) 
         "dialogue": dialogue,
         "full_text": full_text,
     }
+
+
+# --- Live (progressive) transcription --------------------------------------------------------------------------
+# While a browser records a meeting it also sends a few seconds at a time (a 16 kHz mono WAV, cut at a pause), each
+# transcribed at once for a live preview. Nothing is written: the full recording is still uploaded and transcribed
+# (and diarized) when it's stopped, and replaces the preview.
+
+# The tail of the transcript so far, given to Whisper as context for the next chunk.
+MAX_LIVE_PROMPT_CHARS = 300
+# Less audio than this isn't worth loading the model for.
+LIVE_MIN_AUDIO_SECONDS = 0.2
+
+
+def _to_target_rate(mono: np.ndarray, src_rate: int) -> np.ndarray:
+    """Mono float samples resampled (linearly) to TARGET_RATE."""
+    if src_rate == TARGET_RATE or not len(mono):
+        return mono
+    length = int(len(mono) * TARGET_RATE / src_rate)
+    if length <= 0:
+        return np.empty(0, dtype=np.float32)
+    return np.interp(np.linspace(0, len(mono), length, endpoint=False), np.arange(len(mono)), mono)
+
+
+def _decode_audio_bytes(raw: bytes, suffix: str) -> np.ndarray:
+    """Audio bytes (a WAV, or anything FFmpeg reads) decoded in memory as 16 kHz mono float32 samples (-1..1)."""
+    if suffix.lower() == ".wav":
+        try:
+            with wave.open(io.BytesIO(raw), "rb") as wav:
+                width, rate, channels = wav.getsampwidth(), wav.getframerate(), wav.getnchannels()
+                frames = wav.readframes(wav.getnframes())
+        except (wave.Error, EOFError, ValueError):
+            width = rate = channels = 0  # not a plain PCM WAV (float, extensible...): FFmpeg may still read it
+        if width == 2 and rate > 0 and channels > 0:
+            return resample_and_downmix(frames, rate, channels, TARGET_RATE).astype(np.float32) / 32768.0
+        if width == 1 and rate > 0 and channels > 0:
+            data = (np.frombuffer(frames, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+            if channels > 1:
+                count = len(data) // channels
+                data = data[: count * channels].reshape((count, channels)).mean(axis=1)
+            return np.asarray(_to_target_rate(data, rate), dtype=np.float32)
+    try:
+        import av  # noqa: PLC0415 - only needed for browser recordings
+
+        with av.open(io.BytesIO(raw)) as container:
+            if not container.streams.audio:
+                raise VoiceError("The audio chunk has no audio stream")
+            stream = container.streams.audio[0]
+            resampler = av.AudioResampler(format="flt", layout="mono", rate=TARGET_RATE)
+            chunks = [out.to_ndarray().reshape(-1) for frame in container.decode(stream) for out in resampler.resample(frame)]
+            chunks += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
+    except VoiceError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - corrupt or unsupported audio
+        raise VoiceError(f"Could not read the audio chunk ({exc})") from exc
+    if not chunks:
+        return np.empty(0, dtype=np.float32)
+    return np.concatenate(chunks).astype(np.float32)
+
+
+def transcribe_chunk(
+    raw: bytes, suffix: str = ".wav", *, offset_seconds: float = 0.0, previous_text: str = ""
+) -> dict[str, Any]:
+    """A few seconds of a recording in progress, transcribed quickly for a live preview: its segments, timed from the
+    start of the recording (`offset_seconds` is where the chunk starts in it). Writes nothing and leaves SESSION be."""
+    samples = _decode_audio_bytes(raw, suffix)
+    if len(samples) < int(TARGET_RATE * LIVE_MIN_AUDIO_SECONDS):
+        return {"segments": [], "text": ""}
+    prompt = re.sub(r"\s+", " ", previous_text or "").strip()[-MAX_LIVE_PROMPT_CHARS:] or None
+    settings = get_settings()
+    language = settings.whisper_language if settings.whisper_language not in ("", "auto") else None
+    base = max(0.0, float(offset_seconds))
+    segments: list[dict[str, Any]] = []
+    with _TRANSCRIBE_LOCK:
+        model = get_whisper_model()
+        generated, _info = model.transcribe(
+            samples,
+            beam_size=1,
+            language=language,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 350},
+            condition_on_previous_text=False,
+            initial_prompt=prompt,
+            no_speech_threshold=0.6,
+            log_prob_threshold=-1.0,
+        )
+        for seg in generated:  # a generator: the decoding happens here, under the lock
+            text = (seg.text or "").strip()
+            if text:
+                segments.append({"start": round(base + float(seg.start), 2), "end": round(base + float(seg.end), 2), "text": text})
+    return {"segments": segments, "text": " ".join(s["text"] for s in segments)}
 
 
 # --- Contacts and voiceprints ----------------------------------------------------------------------------------

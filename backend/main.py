@@ -2804,6 +2804,8 @@ VOICE_SOURCE = "voice"
 # An hour of compressed audio is tens of MB; a long WAV can be hundreds.
 MAX_VOICE_BYTES = 1024 * 1024 * 1024
 _VOICE_UPLOAD_SUFFIXES = {".wav", ".m4a", ".mp3", ".mp4", ".aac", ".ogg", ".oga", ".opus", ".webm", ".flac", ".3gp"}
+# A live-transcript chunk is a few seconds of 16 kHz mono WAV (~32 KB a second): anything this big isn't one.
+MAX_VOICE_CHUNK_BYTES = 5 * 1024 * 1024
 _AUDIO_MEDIA_TYPES = {".wav": "audio/wav", ".m4a": "audio/mp4", ".mp4": "audio/mp4", ".mp3": "audio/mpeg", ".webm": "audio/webm", ".ogg": "audio/ogg"}
 
 
@@ -2901,6 +2903,38 @@ def stop_recording() -> schemas.VoiceResult:
     note_path = owner.get("note_path")
     written = _write_listen_block(owner.get("space_id"), note_path, owner["widget_id"], lambda _old: block)
     return schemas.VoiceResult.model_validate({**block, "note_updated": written is not None, "note_path": note_path})
+
+
+@app.post("/api/voice/transcribe-chunk")
+async def transcribe_chunk(
+    file: UploadFile = File(...),
+    offset_seconds: float = Form(0.0, ge=0.0),
+    previous_text: str = Form("", max_length=500),
+) -> schemas.VoiceChunkResult:
+    """A few seconds of a meeting being recorded in the browser, transcribed for its live preview. Stateless and
+    read-only: nothing is saved (no recording, note or DB row) and the recording session is left alone; the full
+    recording is still uploaded to `POST /api/voice/transcribe` when it's stopped."""
+    suffix = Path(file.filename or "").suffix.lower() or ".wav"
+    if suffix not in _VOICE_UPLOAD_SUFFIXES:
+        raise HTTPException(status_code=400, detail=f"Not an audio file: {file.filename}")
+    buffer = bytearray()
+    while chunk := await file.read(256 * 1024):
+        buffer += chunk
+        if len(buffer) > MAX_VOICE_CHUNK_BYTES:
+            raise HTTPException(status_code=413, detail=f"Live chunks are limited to {MAX_VOICE_CHUNK_BYTES // (1024 * 1024)} MB")
+    if not buffer:
+        return schemas.VoiceChunkResult(segments=[], text="")
+    raw = bytes(buffer)
+    try:
+        result = await anyio.to_thread.run_sync(
+            lambda: voice.transcribe_chunk(raw, suffix, offset_seconds=offset_seconds, previous_text=previous_text)
+        )
+    except voice.VoiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - a model that won't load or download, say
+        logging.getLogger(__name__).warning("Could not transcribe a live chunk: %s", exc)
+        raise HTTPException(status_code=500, detail="Could not transcribe the live chunk") from exc
+    return schemas.VoiceChunkResult.model_validate(result)
 
 
 @app.post("/api/voice/transcribe")
