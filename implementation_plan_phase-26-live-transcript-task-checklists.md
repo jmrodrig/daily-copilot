@@ -203,3 +203,58 @@
 4. **Live Progressive Transcript — Offline Resilience:** Start another short meeting, temporarily toggle airplane mode / disconnect Tailscale for ~10s while speaking, and verify the quiet muted `"Offline · live text paused. Recording continues."` row appears without interrupting the recording or showing a red error. Reconnect, stop, and confirm the full recording uploads and transcribes cleanly.
 5. **One-Tap Checklist Toggling in Task Descriptions:** Open a task on Mobile that has a checklist in its Description (including nested items, inline formatting, or a task/note pill). Verify the compact `done/total` counter appears beside `DESCRIPTION`. Tap an unchecked checkbox once and confirm it flips immediately with strikethrough and updates `done/total` (turn brass when all checked), reload to verify persistence, and confirm tapping a pill or link inside a checklist item opens it without toggling the checkbox.
 6. **Offline & Inert Checklists:** Verify checklists inside Task Discussion comments and Published Notes remain inert when tapped, and that disconnecting (offline · read only) dims and disables Task Description checkboxes.
+
+
+---
+
+## Feedback Round 1 — Full-Width Comment Body/Editor & Unified Comment Composer
+
+Per Jose's screenshot on 2026-12-31 (strictly `mobile/`, `mobile/tests/`, `mobile/screenshots/` — zero `backend/` or `desktop/` changes):
+
+### Item A — Flush-left comment body & edit-comment box (`mobile/src/tasks/TaskDetailSheet.tsx`)
+- Change Discussion comment `<li key={c.id} data-testid="comment">` from `<li className="flex gap-3">` (which pushed body & editor `40px` right past the avatar column) to a vertical stack `<li className="space-y-1.5">`:
+  - Row 1 (author header): `<div className="flex items-center gap-2">` containing `<Avatar name={c.author ?? "?"} person={people.find((p) => p.name === c.author)} size={24} />`, author name, timestamp / `· edited`, and `Comment actions` (`⋮`) button.
+  - Row 2 (comment body or edit-comment editor): direct child of `<li>`, aligned flush left under the avatar & author name at 100% width.
+
+### Item B — Unified toolbar + `Cancel` / `Post` row (`mobile/src/notes/EditorToolbar.tsx`, `mobile/src/notes/CompactRichEditor.tsx`, `mobile/src/tasks/TaskDetailSheet.tsx`)
+1. **`mobile/src/notes/EditorToolbar.tsx`:**
+   - Remove `SubmitAction`, `submitAction` prop, `attachInStrip`, the inline `Send` icon button, and unused `Send` import (keep `Spinner` if used by NotePicker/TaskRefPicker).
+   - With `hideHeading`, `EditorToolbar` now always renders the exact same toolbar for new comment, edit comment, and status-change comment: `Undo | Redo | Bold | Italic | Strikethrough | Bullet list | Numbered list | Checklist | Text colour` in the strip, with `Attach` pinned on the right behind `border-l border-border`.
+2. **`mobile/src/notes/CompactRichEditor.tsx`:**
+   - Remove `submitAction` prop, `resting-send` icon, `pr-12` resting padding, and unused `Send` / `SubmitAction` imports.
+   - Add `blur: () => void` to `CompactHandle` (`editorRef.current?.commands.blur()`).
+3. **`mobile/src/tasks/TaskDetailSheet.tsx`:**
+   - Extend `SaveButton` with optional `label?: string` (default `"Save"`) and `ariaLabel?: string` so `Edit description` (`Save`), `Edit comment` (`Save`), and `Add a comment` (`Post`, `aria-label="Post comment"`) share the exact same brass-tinted pill component & `44px` tap target.
+   - Add `composing` state + `commentRef` + `composerWrap` ref + `blurTimer` ref (cleaned up on unmount) for the footer comment composer:
+     - `const commentActive = !offline && (composing || !!comment.trim() || !!commentError);`
+     - Wrap footer composer in `<div ref={composerWrap} className="pb-1" onFocus={...} onBlur={...}>`:
+       - `onFocus`: clears `blurTimer`; if `!offline`, `setComposing(true)`.
+       - `onBlur`: after `150ms`, if `!commentRef.current.trim()` AND focus is outside `composerWrap.current` AND not inside a portaled toolbar dialog (`[role="dialog"][aria-label="Attach"],[role="dialog"][aria-label="Web link"],[role="dialog"][aria-label="Reference a note"],[role="dialog"][aria-label="Reference a task"],[role="dialog"][aria-label="Text colour"]`), `setComposing(false)`. While text is typed, keep `commentActive` open until `Cancel` or `Post`.
+     - Pass `toolbar={commentActive ? "always" : "focus"}` and `hideHeading` (no `submitAction`) to `<CompactRichEditor />`.
+     - When `commentActive`, render directly below `<CompactRichEditor />`:
+       ```tsx
+       <div className="mt-1.5 flex items-center justify-end gap-2">
+         <CancelButton onClick={cancelComment} />
+         <SaveButton
+           label={commentBusy ? "Posting…" : "Post"}
+           ariaLabel="Post comment"
+           disabled={!comment.trim() || offline || commentBusy}
+           onClick={() => void post()}
+         />
+       </div>
+       ```
+     - `cancelComment()`: clears `blurTimer`, `setComment("")`, `setCommentError(null)`, `composer.current?.clear()`, `composer.current?.blur()`, `setComposing(false)`.
+     - `post()`: on success, clears `comment`, calls `composer.current?.clear()`, calls `composer.current?.blur()`, and sets `setComposing(false)` so the box returns to the resting 1-line state. On failure, keeps `comment`, `commentError`, and `composing = true`.
+
+### Playwright Tests & Screenshots (`mobile/tests/` & `mobile/screenshots/`)
+- Update `mobile/tests/mobile-m2-feedback.spec.ts` (remove obsolete `resting-send` check at line 164; verify `Post comment` posts, clears, and collapses composer back to resting 1-line without needing an extra blur).
+- Update `mobile/tests/mobile-m2-feedback2.spec.ts` (`round 2 · C) the comment composer`): verify resting 1-line full-width composer (`<= 52px`, no `resting-send`, no `Cancel`/`Post`), identical toolbar button order (`Undo`, `Redo`, `Bold`, `Italic`, `Strikethrough`, `Bullet list`, `Numbered list`, `Checklist`, `Text colour` + pinned right `Attach`, zero `Text style`), right-aligned `Cancel` & brass-tinted `Post` (`aria-label="Post comment"`), `Cancel` discards typed text and collapses back to resting with zero POST, and `Post` submits & collapses cleanly.
+- Add Round 1 assertions in `mobile/tests/mobile-phase26.spec.ts`:
+  - Comment body (`[data-testid="comment"] [data-testid="note-body"]`) and edit-comment editor (`[data-testid="comment"] [data-testid="compact-editor"]`) align flush left with `[data-testid="comment"]` (`Math.abs(child.x - li.x) <= 2`).
+  - New-comment toolbar button `aria-label` list equals edit-comment toolbar button `aria-label` list identically (`toEqual`).
+  - New-comment `Cancel` discards typed text, clears box, closes toolbar & action row, and sends zero POST.
+- Capture 3 screenshots in `mobile/screenshots/` (390×844):
+  - `phase26-r1-comment-edit-fullwidth.png`
+  - `phase26-r1-comment-new-unified.png`
+  - `phase26-r1-comment-resting.png`
+- Restore any unrelated regenerated screenshots to `HEAD`. Run `npm run typecheck`, `npm run build`, and full `npx playwright test`.

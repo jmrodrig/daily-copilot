@@ -227,3 +227,44 @@ test.describe("phase 26: one-tap task checklists", () => {
     await expect(viewer.locator("input[type=checkbox].task-check-interactive")).toHaveCount(0);
   });
 });
+
+test.describe("phase 26 · feedback round 1: comment layout and unified composer", () => {
+  test("comment body and edit box sit flush left; new/edit toolbars match; Cancel discards with no POST", async ({ page }) => {
+    const { mock } = await bootTasks(page);
+    await row(page, "Book the class survey").locator("button").nth(1).click();
+    const sheet = dialog(page, "Task 14");
+    await expect(sheet.getByLabel("Title")).toBeVisible();
+    await sheet.getByRole("region", { name: "Discussion" }).scrollIntoViewIfNeeded();
+    const li = sheet.getByTestId("comment").first();
+    const flush = async (child: Locator) => {
+      const l = (await li.boundingBox())!;
+      const c = (await child.boundingBox())!;
+      expect(Math.abs(c.x - l.x)).toBeLessThanOrEqual(2);
+      expect(c.width).toBeGreaterThan(l.width - 4);
+    };
+    await flush(li.getByTestId("note-body"));
+    await sheet.getByRole("button", { name: "Comment actions" }).first().click();
+    await dialog(page, "Comment actions").getByRole("button", { name: "Edit comment" }).click();
+    const edit = li.getByTestId("compact-editor");
+    await expect(edit.getByRole("toolbar", { name: "Formatting" })).toBeVisible();
+    await flush(edit);
+    await sheet.getByRole("button", { name: "Cancel", exact: true }).scrollIntoViewIfNeeded();
+    await shot(page, "phase26-r1-comment-edit-fullwidth");
+    const labels = (loc: Locator) => loc.getByTestId("editor-toolbar").getByRole("button").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
+    const editLabels = await labels(edit);
+    await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
+
+    const composer = sheet.getByTestId("compact-editor").last();
+    const box = sheet.getByLabel("Add a comment");
+    await shot(page, "phase26-r1-comment-resting");
+    await box.click();
+    await box.pressSequentially("Draft that will be cancelled");
+    expect(await labels(composer)).toEqual(editLabels);
+    await shot(page, "phase26-r1-comment-new-unified");
+    await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(box).toHaveText("");
+    await expect(composer.getByRole("toolbar")).toHaveCount(0);
+    await expect(sheet.getByRole("button", { name: "Post comment" })).toHaveCount(0);
+    expect(calls(mock, "POST", /\/api\/tasks\/14\/comments/)).toHaveLength(0);
+  });
+});

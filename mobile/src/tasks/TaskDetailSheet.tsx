@@ -197,6 +197,12 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
   const [descEdit, setDescEdit] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState<string | null>(null);
   const [comment, setComment] = useState("");
+  const commentRef = useRef("");
+  commentRef.current = comment;
+  const [composing, setComposing] = useState(false);
+  const composerWrap = useRef<HTMLDivElement>(null);
+  const blurTimer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(blurTimer.current), []);
   const [commentBusy, setCommentBusy] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [editingComment, setEditingComment] = useState<{ id: string; text: string } | null>(null);
@@ -289,6 +295,8 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
       if (taskRef.current) setTask({ ...taskRef.current, comments: updated.comments });
       setComment("");
       composer.current?.clear();
+      composer.current?.blur();
+      setComposing(false);
       announceTaskChange({ id, task: taskRef.current ?? undefined, source: "sheet" });
     } catch (err) {
       setCommentError(isNetworkError(err) ? "Couldn't post: no connection. Your comment is kept." : `Couldn't post: ${message(err)}`);
@@ -296,6 +304,17 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
       setCommentBusy(false);
     }
   };
+
+  const cancelComment = () => {
+    clearTimeout(blurTimer.current);
+    setComment("");
+    setCommentError(null);
+    composer.current?.clear();
+    composer.current?.blur();
+    setComposing(false);
+  };
+  const commentActive = !offline && (composing || !!comment.trim() || !!commentError);
+  const COMPOSER_DIALOGS = '[role="dialog"][aria-label="Attach"],[role="dialog"][aria-label="Web link"],[role="dialog"][aria-label="Reference a note"],[role="dialog"][aria-label="Reference a task"],[role="dialog"][aria-label="Text colour"]';
 
   const withComments = async (run: () => Promise<TaskItem>) => {
     const updated = await run();
@@ -363,7 +382,23 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
 
   // Not a <form>: the editor's toolbar has a form of its own (the web-link box), and forms can't nest.
   const footer = task ? (
-    <div className="pb-1">
+    <div
+      ref={composerWrap}
+      className="pb-1"
+      onFocus={() => {
+        clearTimeout(blurTimer.current);
+        if (!offline) setComposing(true);
+      }}
+      onBlur={() => {
+        clearTimeout(blurTimer.current);
+        blurTimer.current = setTimeout(() => {
+          if (commentRef.current.trim()) return;
+          const active = document.activeElement;
+          if (active && (composerWrap.current?.contains(active) || active.closest(COMPOSER_DIALOGS))) return;
+          setComposing(false);
+        }, 150);
+      }}
+    >
       {commentError && (
         <p role="alert" className="mb-1 text-sm text-danger">
           {commentError}
@@ -373,14 +408,19 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
         ref={composer}
         spaceId={spaceId}
         size="comment"
-        toolbar="focus"
+        toolbar={commentActive ? "always" : "focus"}
         label="Add a comment"
         placeholder="Add a comment…"
         disabled={offline}
         onChange={setComment}
         hideHeading
-        submitAction={{ label: "Post comment", disabled: !comment.trim() || offline, busy: commentBusy, onSubmit: () => void post() }}
       />
+      {commentActive && (
+        <div className="mt-1.5 flex items-center justify-end gap-2">
+          <CancelButton onClick={cancelComment} />
+          <SaveButton label={commentBusy ? "Posting…" : "Post"} ariaLabel="Post comment" disabled={!comment.trim() || offline || commentBusy} onClick={() => void post()} />
+        </div>
+      )}
     </div>
   ) : undefined;
 
@@ -622,11 +662,10 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
             {!task.comments.length && <p className="text-sm text-text-muted">No comments yet.</p>}
             <ul className="space-y-3">
               {task.comments.map((c) => (
-                <li key={c.id} className="flex gap-3" data-testid="comment">
-                  <Avatar name={c.author ?? "?"} person={people.find((p) => p.name === c.author)} size={28} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="min-w-0 truncate text-sm font-medium text-text-primary">{c.author ?? "Anonymous"}</span>
+                <li key={c.id} className="space-y-1.5" data-testid="comment">
+                  <div className="flex items-center gap-2">
+                    <Avatar name={c.author ?? "?"} person={people.find((p) => p.name === c.author)} size={24} />
+                    <span className="min-w-0 truncate text-sm font-medium text-text-primary">{c.author ?? "Anonymous"}</span>
                       <span className="flex-1 font-mono text-xs text-text-muted">{stamp(c.created_at)}{c.updated_at ? " · edited" : ""}</span>
                       <button type="button" aria-label="Comment actions" onClick={() => setPicker({ kind: "comment-menu", id: c.id })} className="-my-1 -mr-2 flex h-8 w-8 flex-none items-center justify-center text-text-muted">
                         <Dots size={18} />
@@ -653,7 +692,6 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
                         <NoteMarkdown content={c.text} handlers={{ onOpenTask: (n) => void openTaskHere(n), onOpenNote: (p) => onOpenNote(p), onOpenImage: (src, alt) => setImage({ src, alt }) }} compact />
                       </div>
                     )}
-                  </div>
                 </li>
               ))}
             </ul>
@@ -866,10 +904,10 @@ function CancelButton({ onClick }: { onClick: () => void }) {
     </button>
   );
 }
-function SaveButton({ onClick, disabled = false }: { onClick: () => void; disabled?: boolean }) {
+function SaveButton({ onClick, disabled = false, label = "Save", ariaLabel }: { onClick: () => void; disabled?: boolean; label?: string; ariaLabel?: string }) {
   return (
-    <button type="button" disabled={disabled} onClick={onClick} className="group -my-1 flex h-11 items-center disabled:opacity-40">
-      <span className="flex h-8 items-center rounded-lg border border-accent/50 bg-accent/15 px-3.5 text-sm font-medium text-accent group-active:bg-accent/30">Save</span>
+    <button type="button" aria-label={ariaLabel} disabled={disabled} onClick={onClick} className="group -my-1 flex h-11 items-center disabled:opacity-40">
+      <span className="flex h-8 items-center rounded-lg border border-accent/50 bg-accent/15 px-3.5 text-sm font-medium text-accent group-active:bg-accent/30">{label}</span>
     </button>
   );
 }

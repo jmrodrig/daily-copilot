@@ -161,7 +161,7 @@ test.describe("A) rich text editing", () => {
     const rest = (await composer.boundingBox())!.height;
     expect(rest).toBeLessThanOrEqual(52);
     expect(rest).toBeGreaterThanOrEqual(44);
-    await expect(composer.getByTestId("resting-send")).toBeVisible();
+    await expect(composer.getByTestId("resting-send")).toHaveCount(0);
     await shot(page, "m2f-a2-composer-resting");
     await box.click();
     await expect(composer.getByRole("toolbar", { name: "Formatting" })).toBeVisible();
@@ -172,9 +172,10 @@ test.describe("A) rich text editing", () => {
     await sheet.getByRole("button", { name: "Post comment" }).click();
     await expect(sheet.getByTestId("comment")).toHaveCount(1);
     await expect(box).toHaveText("");
-    // Send does not take focus from the box (so the keyboard stays up); the bar goes once the empty box is left.
-    await box.blur();
+    // Post returns the composer to its resting one line without an extra blur.
     await expect(composer.getByRole("toolbar")).toHaveCount(0);
+    await expect(sheet.getByRole("button", { name: "Post comment" })).toHaveCount(0);
+    expect((await composer.boundingBox())!.height).toBeLessThanOrEqual(52);
     const sent = calls(mock, "POST", /\/api\/tasks\/12\/comments/).at(-1)!.body as { text: string };
     expect(sent.text).toContain('(https://example.com/plates "ref:url")');
     await expect(sheet.getByTestId("comment").locator(".reference-pill.url")).toBeVisible();
