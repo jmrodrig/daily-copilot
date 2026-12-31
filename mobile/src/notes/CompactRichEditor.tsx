@@ -101,7 +101,7 @@ const CompactRichEditor = forwardRef<CompactHandle, Props>(function CompactRichE
     editable: !disabled,
     editorProps: {
       attributes: {
-        class: "note-body compact-body",
+        class: "note-body note-body-compact compact-body",
         role: "textbox",
         "aria-multiline": "true",
         "aria-label": label,

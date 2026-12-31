@@ -37,6 +37,7 @@ function TbButton({
   children,
   buttonRef,
   expanded,
+  compact = false,
 }: {
   label: string;
   onClick: () => void;
@@ -45,6 +46,7 @@ function TbButton({
   children: ReactNode;
   buttonRef?: (el: HTMLButtonElement | null) => void;
   expanded?: boolean;
+  compact?: boolean;
 }) {
   return (
     <button
@@ -59,7 +61,7 @@ function TbButton({
       onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
-      className={`flex h-11 min-w-11 flex-none items-center justify-center rounded-lg px-1 text-[16px] font-semibold disabled:opacity-35 ${
+      className={`flex flex-none items-center justify-center rounded-lg px-1 font-semibold disabled:opacity-35 ${compact ? "h-9 min-w-9 text-[14px]" : "h-11 min-w-11 text-[16px]"} ${
         active ? "bg-accent/15 text-accent" : "text-text-secondary"
       }`}
     >
@@ -168,8 +170,8 @@ export default function EditorToolbar({
   // Inside a sheet's scrolling body a popover would be clipped by it: an embedded toolbar floats it over everything.
   const popover = (node: ReactNode) => (embedded ? createPortal(node, document.body) : node);
   const attachButton = (
-    <TbButton label="Attach" expanded={open?.kind === "attach" || open?.kind === "link" || open?.kind === "note" || open?.kind === "task"} buttonRef={(el) => (anchors.current.attach = el)} onClick={() => toggle("attach")}>
-      <Paperclip size={20} />
+    <TbButton compact={embedded} label="Attach" expanded={open?.kind === "attach" || open?.kind === "link" || open?.kind === "note" || open?.kind === "task"} buttonRef={(el) => (anchors.current.attach = el)} onClick={() => toggle("attach")}>
+      <Paperclip size={embedded ? 18 : 20} />
     </TbButton>
   );
   const heading = state.h1 ? "H1" : state.h2 ? "H2" : state.h3 ? "H3" : "H";
@@ -288,38 +290,38 @@ export default function EditorToolbar({
 
       <div className="flex items-stretch">
         <div className="relative min-w-0 flex-1">
-          <div ref={strip} onScroll={measure} className="no-scrollbar flex items-center gap-0.5 overflow-x-auto px-1.5 py-1" role="toolbar" aria-label="Formatting">
-            <TbButton label="Undo" onClick={() => chain().undo().run()} disabled={!state.canUndo}>
-              <Undo size={20} />
+          <div ref={strip} onScroll={measure} className={`no-scrollbar flex items-center gap-0.5 overflow-x-auto ${embedded ? "px-1 py-0.5" : "px-1.5 py-1"}`} role="toolbar" aria-label="Formatting">
+            <TbButton compact={embedded} label="Undo" onClick={() => chain().undo().run()} disabled={!state.canUndo}>
+              <Undo size={embedded ? 18 : 20} />
             </TbButton>
-            <TbButton label="Redo" onClick={() => chain().redo().run()} disabled={!state.canRedo}>
-              <Redo size={20} />
+            <TbButton compact={embedded} label="Redo" onClick={() => chain().redo().run()} disabled={!state.canRedo}>
+              <Redo size={embedded ? 18 : 20} />
             </TbButton>
-            <span className="mx-1 h-6 w-px flex-none bg-border-light" aria-hidden="true" />
+            <span className={`mx-1 ${embedded ? "h-5" : "h-6"} w-px flex-none bg-border-light`} aria-hidden="true" />
             {!hideHeading && (
-              <TbButton label="Text style" active={heading !== "H"} expanded={open?.kind === "heading"} buttonRef={(el) => (anchors.current.heading = el)} onClick={() => toggle("heading")}>
+              <TbButton compact={embedded} label="Text style" active={heading !== "H"} expanded={open?.kind === "heading"} buttonRef={(el) => (anchors.current.heading = el)} onClick={() => toggle("heading")}>
                 <span className="font-mono text-sm">{heading}</span>
               </TbButton>
             )}
-            <TbButton label="Bold" active={state.bold} onClick={() => chain().toggleBold().run()}>
+            <TbButton compact={embedded} label="Bold" active={state.bold} onClick={() => chain().toggleBold().run()}>
               <span className="font-bold">B</span>
             </TbButton>
-            <TbButton label="Italic" active={state.italic} onClick={() => chain().toggleItalic().run()}>
+            <TbButton compact={embedded} label="Italic" active={state.italic} onClick={() => chain().toggleItalic().run()}>
               <span className="italic">I</span>
             </TbButton>
-            <TbButton label="Strikethrough" active={state.strike} onClick={() => chain().toggleStrike().run()}>
+            <TbButton compact={embedded} label="Strikethrough" active={state.strike} onClick={() => chain().toggleStrike().run()}>
               <span className="line-through">S</span>
             </TbButton>
-            <TbButton label="Bullet list" active={state.bullet} onClick={() => chain().toggleBulletList().run()}>
-              <BulletList size={20} />
+            <TbButton compact={embedded} label="Bullet list" active={state.bullet} onClick={() => chain().toggleBulletList().run()}>
+              <BulletList size={embedded ? 18 : 20} />
             </TbButton>
-            <TbButton label="Numbered list" active={state.ordered} onClick={() => chain().toggleOrderedList().run()}>
-              <NumberedList size={20} />
+            <TbButton compact={embedded} label="Numbered list" active={state.ordered} onClick={() => chain().toggleOrderedList().run()}>
+              <NumberedList size={embedded ? 18 : 20} />
             </TbButton>
-            <TbButton label="Checklist" active={state.task} onClick={() => chain().toggleTaskList().run()}>
-              <Checklist size={20} />
+            <TbButton compact={embedded} label="Checklist" active={state.task} onClick={() => chain().toggleTaskList().run()}>
+              <Checklist size={embedded ? 18 : 20} />
             </TbButton>
-            <TbButton label="Text colour" active={!!state.color} expanded={open?.kind === "color"} buttonRef={(el) => (anchors.current.color = el)} onClick={() => toggle("color")}>
+            <TbButton compact={embedded} label="Text colour" active={!!state.color} expanded={open?.kind === "color"} buttonRef={(el) => (anchors.current.color = el)} onClick={() => toggle("color")}>
               <span className="flex flex-col items-center leading-none">
                 <span>A</span>
                 <span className="mt-0.5 block h-[3px] w-4 rounded-full" style={{ background: state.color ?? "#5d6e79" }} />
@@ -329,7 +331,7 @@ export default function EditorToolbar({
           {fade.left && <span className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-surface-panel to-transparent" aria-hidden="true" />}
           {fade.right && <span className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-surface-panel to-transparent" aria-hidden="true" data-testid="toolbar-fade" />}
         </div>
-        <div className="flex flex-none items-center border-l border-border px-1.5 py-1">{attachButton}</div>
+        <div className={`flex flex-none items-center border-l border-border ${embedded ? "px-1 py-0.5" : "px-1.5 py-1"}`}>{attachButton}</div>
       </div>
 
       <input ref={camera} type="file" accept="image/*" capture="environment" className="hidden" data-testid="camera-input" onChange={(e) => takeFiles(e.target, onFiles)} />

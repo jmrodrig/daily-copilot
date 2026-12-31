@@ -96,9 +96,9 @@ test.describe("A) rich text editing", () => {
     await expect(card.getByRole("toolbar", { name: "Formatting" })).toBeVisible();
     // The editor card is a compact one: not the note editor's 40vh.
     const h = (await box.boundingBox())!.height;
-    expect(h).toBeGreaterThanOrEqual(100);
+    expect(h).toBeGreaterThanOrEqual(72);
     expect(h).toBeLessThan(844 * 0.4);
-    expect(await box.evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
+    expect(await box.evaluate((el) => getComputedStyle(el).fontSize)).toBe("14px");
 
     await box.pressSequentially("Sea trial plan: ");
     await card.getByRole("button", { name: "Bold" }).click();
@@ -159,8 +159,8 @@ test.describe("A) rich text editing", () => {
     const composer = sheet.getByTestId("compact-editor").last();
     await expect(composer.getByRole("toolbar")).toHaveCount(0);
     const rest = (await composer.boundingBox())!.height;
-    expect(rest).toBeLessThanOrEqual(52);
-    expect(rest).toBeGreaterThanOrEqual(44);
+    expect(rest).toBeLessThanOrEqual(46);
+    expect(rest).toBeGreaterThanOrEqual(36);
     await expect(composer.getByTestId("resting-send")).toHaveCount(0);
     await shot(page, "m2f-a2-composer-resting");
     await box.click();

@@ -268,3 +268,52 @@ test.describe("phase 26 · feedback round 1: comment layout and unified composer
     expect(calls(mock, "POST", /\/api\/tasks\/14\/comments/)).toHaveLength(0);
   });
 });
+
+test.describe("phase 26 · feedback round 2: compact editing parity", () => {
+  test("editing a description, edit comment and new comment match the saved compact typography and spacing", async ({ page }) => {
+    const mock = new Mock();
+    const sheet = await openChecklistTask(page, mock);
+    const saved = sheet.getByTestId("task-description");
+    await saved.scrollIntoViewIfNeeded();
+    const gap = async (root: Locator) => {
+      const box = root.locator("input[type=checkbox]").first();
+      const text = root.locator("li[data-checked]").first();
+      const b = (await box.boundingBox())!;
+      const t = (await text.locator("p, div").last().boundingBox())!;
+      return t.x - (b.x + b.width);
+    };
+    const savedFont = await saved.locator("li").first().evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { fs: s.fontSize, lh: s.lineHeight };
+    });
+    expect(savedFont).toEqual({ fs: "14px", lh: "21px" });
+    const savedGap = await gap(saved);
+    await shot(page, "phase26-r2-description-saved");
+
+    await sheet.getByRole("button", { name: "Edit description" }).click();
+    const editor = sheet.getByTestId("compact-editor").first();
+    const body = editor.locator(".compact-body");
+    await expect(body).toBeVisible();
+    const st = await body.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { fs: s.fontSize, lh: s.lineHeight };
+    });
+    expect(st).toEqual({ fs: "14px", lh: "21px" });
+    expect(await editor.locator(".compact-scroll").evaluate((el) => getComputedStyle(el).padding)).toBe("8px 10px");
+    const item = await body.locator("li[data-checked]").first().evaluate((el) => getComputedStyle(el.querySelector("p")!).fontSize);
+    expect(item).toBe("14px");
+    expect(Math.abs((await gap(body)) - savedGap)).toBeLessThanOrEqual(2);
+    const tb = await editor.getByTestId("editor-toolbar").getByRole("button", { name: "Bold" }).boundingBox();
+    expect(tb!.height).toBe(36);
+    await editor.scrollIntoViewIfNeeded();
+    await shot(page, "phase26-r2-description-edit-compact");
+
+    const comment = sheet.getByTestId("compact-editor").last();
+    await sheet.getByLabel("Add a comment").scrollIntoViewIfNeeded();
+    const cs = await comment.locator(".compact-body").evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { fs: s.fontSize, lh: s.lineHeight };
+    });
+    expect(cs).toEqual({ fs: "14px", lh: "21px" });
+  });
+});

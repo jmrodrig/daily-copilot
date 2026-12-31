@@ -258,3 +258,50 @@ Per Jose's screenshot on 2026-12-31 (strictly `mobile/`, `mobile/tests/`, `mobil
   - `phase26-r1-comment-new-unified.png`
   - `phase26-r1-comment-resting.png`
 - Restore any unrelated regenerated screenshots to `HEAD`. Run `npm run typecheck`, `npm run build`, and full `npx playwright test`.
+
+
+---
+
+## Feedback Round 2 — Compact Editing Font & Padding Parity
+
+Per Jose's screenshots on 2026-12-31 (strictly `mobile/`, `mobile/tests/`, `mobile/screenshots/` — zero `backend/` or `desktop/` changes):
+
+Match `CompactRichEditor` editing typography, checklist spacing, and box padding to saved `<NoteMarkdown compact />` (`14px / 21px`, `8px` checkbox-to-text gap, `8px 10px` scroll padding, compact `36px` embedded toolbar buttons) across Task Description editing, Edit comment, and New comment — leaving the full-page Note Editor (`embedded={false}`) untouched.
+
+1. **`mobile/src/notes/CompactRichEditor.tsx`:**
+   - Update `editorProps.attributes.class` from `"note-body compact-body"` to `"note-body note-body-compact compact-body"`.
+2. **`mobile/src/index.css`:**
+   - `.compact-editor .compact-scroll { padding: 8px 10px; }`
+   - `.compact-editor .compact-body { font-size: 14px; line-height: 21px; min-height: 21px; user-select: text; -webkit-user-select: text; }`
+   - `.compact-editor[data-size="comment"] .compact-body { min-height: 21px; }`
+   - `.compact-editor[data-size="edit"] .compact-body { min-height: 60px; }`
+   - `.compact-editor[data-size="description"] .compact-body { min-height: 84px; }`
+   - `.compact-editor .compact-placeholder { left: 10px; top: 8px; font-size: 14px; line-height: 21px; }`
+   - Compact TipTap `TaskItem` checklist alignment inside `.compact-editor` only (leave full-page Note Editor's `44×44px` checkbox label untouched):
+     ```css
+     .compact-editor .compact-body li[data-checked] > label {
+       min-width: auto;
+       min-height: auto;
+       margin: -4px -2px -4px -6px;
+       padding: 4px 2px 4px 6px;
+     }
+     .compact-editor .compact-body li[data-checked] input[type="checkbox"] {
+       margin-top: 2px;
+     }
+     .compact-editor .compact-body li[data-checked] > div > p {
+       margin: 0;
+     }
+     ```
+3. **`mobile/src/notes/EditorToolbar.tsx`:**
+   - Keep full-page Note Editor (`embedded={false}`) untouched at `h-11 min-w-11` (`44px`).
+   - When `embedded={true}`: pass `compact={embedded}` into `TbButton` (`h-9 min-w-9 text-[14px]`, icons `size={18}`, divider `h-5`), and use compact `px-1 py-0.5` on the scrolling strip and right `Attach` wrapper.
+4. **Playwright Tests & Screenshots (`mobile/tests/` & `mobile/screenshots/`):**
+   - Update `mobile/tests/mobile-m2-feedback.spec.ts`:
+     - Line 99: `expect(h).toBeGreaterThanOrEqual(72)`.
+     - Line 101: `fontSize === "14px"`.
+     - Lines 162–163: resting comment composer height `>= 36 && <= 46`.
+   - Add Round 2 parity test in `mobile/tests/mobile-phase26.spec.ts`:
+     - Verify saved vs. editing description `fontSize` (`14px`), `lineHeight` (`21px`), checkbox-to-text gap within `2px`, scroll padding `8px 10px`, and embedded toolbar button height `36px`.
+     - Verify new-comment and edit-comment boxes also render at `14px` / `21px`.
+   - Capture `phase26-r2-description-saved.png` and `phase26-r2-description-edit-compact.png` (`390×844`).
+   - Restore unrelated regenerated screenshots to `HEAD`. Run `npm run typecheck`, `npm run build`, and full `npx playwright test`.

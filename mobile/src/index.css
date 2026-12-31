@@ -587,7 +587,7 @@ textarea {
 .compact-editor .compact-scroll {
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border-radius: 12px 12px 0 0;
 }
 .compact-editor[data-size="comment"] .compact-scroll {
@@ -600,32 +600,44 @@ textarea {
   max-height: 260px;
 }
 .compact-editor .compact-body {
-  font-size: 16px;
-  line-height: 24px;
-  min-height: 24px;
+  font-size: 14px;
+  line-height: 21px;
+  min-height: 21px;
   user-select: text;
   -webkit-user-select: text;
 }
 .compact-editor[data-size="comment"] .compact-body {
-  min-height: 24px;
+  min-height: 21px;
 }
 .compact-editor[data-size="edit"] .compact-body {
-  min-height: 72px;
+  min-height: 60px;
 }
 .compact-editor[data-size="description"] .compact-body {
-  min-height: 116px;
+  min-height: 84px;
 }
 .compact-editor .compact-body > * + * {
   margin-top: 8px;
 }
 .compact-editor .compact-placeholder {
   position: absolute;
-  left: 12px;
-  top: 10px;
+  left: 10px;
+  top: 8px;
   pointer-events: none;
   color: #5d6e79;
-  font-size: 16px;
-  line-height: 24px;
+  font-size: 14px;
+  line-height: 21px;
+}
+.compact-editor .compact-body li[data-checked] > label {
+  min-width: auto;
+  min-height: auto;
+  margin: -4px -2px -4px -6px;
+  padding: 4px 2px 4px 6px;
+}
+.compact-editor .compact-body li[data-checked] input[type="checkbox"] {
+  margin-top: 2px;
+}
+.compact-editor .compact-body li[data-checked] > div > p {
+  margin: 0;
 }
 .compact-editor .compact-toolbar {
   border-top: 1px solid #25323b;
