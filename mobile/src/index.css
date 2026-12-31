@@ -660,3 +660,23 @@ textarea {
   -webkit-touch-callout: default;
   cursor: text;
 }
+
+/* Task descriptions: the checkbox itself is the tap target, with a gutter reaching left so it doesn't touch the text or pills. */
+.note-body li.task-list-item > input[type="checkbox"].task-check-interactive {
+  position: relative;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 100ms ease, border-color 100ms ease, box-shadow 100ms ease;
+}
+.note-body li.task-list-item > input[type="checkbox"].task-check-interactive::before {
+  content: "";
+  position: absolute;
+  inset: -3px -6px -3px -10px;
+}
+.note-body li.task-list-item > input[type="checkbox"].task-check-interactive:active:not(:disabled) {
+  box-shadow: 0 0 0 4px rgba(242, 181, 68, 0.2);
+}
+.note-body li.task-list-item > input[type="checkbox"].task-check-offline {
+  opacity: 0.6;
+  cursor: default;
+}

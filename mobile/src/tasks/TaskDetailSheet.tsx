@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import Sheet, { SheetRow } from "../components/Sheet";
 import { ChevronDown, ChevronLeft, ChevronRight, Close, Doc, Dots, Plus, Trash, Warning, Edit as EditIcon } from "../components/icons";
@@ -32,6 +32,7 @@ import { PRIORITY_LABELS, STATUS_LABELS, type CustomFieldDef, type CustomFieldVa
 import CompactRichEditor, { type CompactHandle } from "../notes/CompactRichEditor";
 import { RefPillActionsContext } from "../notes/RefPill";
 import Lightbox from "../notes/Lightbox";
+import { countChecklistItems, toggleChecklistAtOffset } from "../notes/checklist";
 import NoteMarkdown from "../notes/NoteMarkdown";
 import { ConfirmSheet, OptionSheet, StatusMoveSheet } from "./Pickers";
 import { NotePickerSheet, TaskPickerSheet } from "./TaskPicker";
@@ -166,6 +167,17 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [setTask],
+  );
+
+  const checklist = useMemo(() => (task ? countChecklistItems(task.description) : { done: 0, total: 0 }), [task?.description]);
+  const toggleDescriptionChecklist = useCallback(
+    (offset: number, checked: boolean) => {
+      if (offline || !taskRef.current) return;
+      const current = taskRef.current.description;
+      const next = toggleChecklistAtOffset(current, offset, checked);
+      if (next !== null && next !== current) queue({ description: next }, true);
+    },
+    [offline, queue],
   );
 
   // Leaving (Back, the scrim, another task): what is still pending is sent on the way out.
@@ -568,6 +580,15 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
           <section className="border-t border-border px-4 py-2.5" aria-label="Description">
             <div className="mb-1.5 flex items-center">
               <h3 className="flex-1 font-mono text-xs uppercase tracking-[0.08em] text-text-muted">Description</h3>
+              {descEdit === null && checklist.total > 0 && (
+                <span
+                  data-testid="description-checklist-progress"
+                  aria-label={`${checklist.done} of ${checklist.total} done`}
+                  className={`mr-1 font-mono text-xs ${checklist.done === checklist.total ? "text-accent" : "text-text-muted"}`}
+                >
+                  {checklist.done}/{checklist.total}
+                </span>
+              )}
               {descEdit === null && (
                 <button type="button" onClick={() => setDescEdit(task.description)} className="-my-1 flex h-8 items-center gap-1 px-2 text-sm font-medium text-accent">
                   <EditIcon size={16} /> Edit description
@@ -589,7 +610,7 @@ function TaskBody({ id, depth, onPop, onPush, onClose, onOpenNote }: { id: numbe
               </div>
             ) : task.description.trim() ? (
               <div data-testid="task-description">
-                <NoteMarkdown content={task.description} handlers={{ onOpenTask: (n) => void openTaskHere(n), onOpenNote: (p) => onOpenNote(p), onOpenImage: (src, alt) => setImage({ src, alt }) }} compact />
+                <NoteMarkdown content={task.description} handlers={{ onOpenTask: (n) => void openTaskHere(n), onOpenNote: (p) => onOpenNote(p), onOpenImage: (src, alt) => setImage({ src, alt }), onToggleChecklist: toggleDescriptionChecklist, checklistDisabled: offline }} compact />
               </div>
             ) : (
               <p className="text-sm text-text-muted">No description.</p>

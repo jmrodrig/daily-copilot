@@ -14,6 +14,7 @@ import { apiUrl } from "../lib/platform";
 import { isHttpUrl, notePathFromHref, refKind, taskIdFromHref } from "../lib/refs";
 import { liftCellColors, NOTE_HTML_SCHEMA } from "./mobileNoteFormatting";
 import { MobileListenWidget, parseListen } from "./MobileListenWidget";
+import { canToggleChecklistAtOffset } from "./checklist";
 import { PillContent } from "./RefPill";
 import { useLongPress } from "./useLongPress";
 
@@ -24,7 +25,16 @@ export type NoteMarkdownHandlers = {
   onOpenTask: (id: number) => void;
   onOpenNote: (path: string) => void;
   onOpenImage: (src: string, alt: string | null) => void;
+  /** Task descriptions only: flips the checklist item whose markdown starts at `offset`. Absent = checklists stay inert. */
+  onToggleChecklist?: (offset: number, checked: boolean) => void;
+  checklistDisabled?: boolean;
 };
+
+/** Plain text of some hast nodes, whitespace-normalised and capped. */
+function plainText(nodes: HChild[]): string {
+  const walk = (n: HChild): string => (n.type === "text" ? n.value : n.type === "element" ? n.children.map(walk).join("") : "");
+  return nodes.map(walk).join("").replace(/\s+/g, " ").trim().slice(0, 80);
+}
 
 /**
  * react-markdown's URL filter, letting server paths through (a drive letter reads as an unknown protocol) so that they
@@ -122,6 +132,9 @@ function normalizeTaskLists() {
       while (own.length && isBlank(own[0])) own.shift();
       while (own.length && isBlank(own[own.length - 1])) own.pop();
       const checked = Boolean(input.properties?.checked);
+      const offset = typeof node.position?.start?.offset === "number" ? node.position.start.offset : null;
+      const label = plainText(own);
+      input.properties = { ...input.properties, ...(offset !== null ? { "data-task-offset": String(offset) } : {}), ...(label ? { "data-task-label": label } : {}) };
       const cls = Array.isArray(node.properties?.className) ? (node.properties.className as string[]) : [];
       node.properties = { ...node.properties, className: cls.includes("task-list-item") ? cls : [...cls, "task-list-item"], "data-checked": checked ? "true" : "false" };
       node.children = [
@@ -254,7 +267,9 @@ function TaskPillButton({ id, href, label, onOpen }: { id: number | null; href: 
   );
 }
 
-function makeComponents(h: NoteMarkdownHandlers): Components {
+type ChecklistState = { onToggle?: (offset: number, checked: boolean) => void; disabled: boolean; content: string };
+
+function makeComponents(h: NoteMarkdownHandlers, readChecklist: () => ChecklistState): Components {
   return {
     img: (props) => <NoteImage {...props} onOpen={h.onOpenImage} />,
     pre: ({ node, ...props }) => {
@@ -316,8 +331,32 @@ function makeComponents(h: NoteMarkdownHandlers): Components {
       return <span>{children}</span>;
     },
     table: ({ children }) => <ScrollTable>{children}</ScrollTable>,
-    input: ({ node: _node, ...props }) =>
-      props.type === "checkbox" ? <input type="checkbox" checked={!!props.checked} readOnly tabIndex={-1} aria-label="Checklist item" onChange={() => {}} onClick={(e) => e.preventDefault()} /> : <input {...props} />,
+    input: ({ node: _node, ...props }) => {
+      if (props.type !== "checkbox") return <input {...props} />;
+      const { onToggle, disabled, content } = readChecklist();
+      const raw = (props as Record<string, unknown>)["data-task-offset"];
+      const offset = typeof raw === "string" && raw !== "" ? Number(raw) : null;
+      const label = ((props as Record<string, unknown>)["data-task-label"] as string | undefined) || "Checklist item";
+      if (!onToggle || offset === null || !canToggleChecklistAtOffset(content, offset)) {
+        return <input type="checkbox" checked={!!props.checked} readOnly tabIndex={-1} aria-label="Checklist item" onChange={() => {}} onClick={(e) => e.preventDefault()} />;
+      }
+      if (disabled) {
+        return <input type="checkbox" checked={!!props.checked} disabled aria-disabled="true" aria-label={label} className="task-check-interactive task-check-offline" onChange={() => {}} />;
+      }
+      return (
+        <input
+          type="checkbox"
+          checked={!!props.checked}
+          tabIndex={0}
+          aria-label={label}
+          className="task-check-interactive"
+          onChange={(e) => {
+            navigator.vibrate?.(8);
+            onToggle(offset, e.target.checked);
+          }}
+        />
+      );
+    },
   };
 }
 
@@ -326,13 +365,15 @@ export default function NoteMarkdown({ content, handlers, compact }: { content: 
   const components = useRef<Components | null>(null);
   const latest = useRef(handlers);
   latest.current = handlers;
+  const contentRef = useRef(content);
+  contentRef.current = content;
   // One stable components object that calls the latest handlers, so React doesn't remount every image on each render.
   if (!components.current) {
     components.current = makeComponents({
       onOpenTask: (id) => latest.current.onOpenTask(id),
       onOpenNote: (p) => latest.current.onOpenNote(p),
       onOpenImage: (s, a) => latest.current.onOpenImage(s, a),
-    });
+    }, () => ({ onToggle: latest.current.onToggleChecklist, disabled: !!latest.current.checklistDisabled, content: contentRef.current }));
   }
   return (
     <article className={compact ? "note-body note-body-compact" : "note-body"} data-testid="note-body">
