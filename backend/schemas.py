@@ -1818,6 +1818,21 @@ class VoiceResult(BaseModel):
     note_title: str | None = None
 
 
+class VoiceLiveSegment(BaseModel):
+    """One line of a live (progressive) transcript: seconds from the start of the recording, unattributed."""
+
+    start: float
+    end: float
+    text: str
+
+
+class VoiceChunkResult(BaseModel):
+    """`POST /api/voice/transcribe-chunk`: a few seconds of a recording in progress, transcribed. Nothing is saved."""
+
+    segments: list[VoiceLiveSegment] = Field(default_factory=list)
+    text: str = ""
+
+
 class VoiceTagRequest(BaseModel):
     """`POST /api/voice/tag-participant`: name a speaker of a recording, enrolling their voiceprint."""
 

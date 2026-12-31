@@ -203,6 +203,14 @@ export class Mock {
   suggestedTitle: string | null = "Shelf and rack dimensions";
   suggestTitleDelay = 0;
   titleSuggestions: { content: string }[] = [];
+  /** POST /api/voice/transcribe-chunk: the segments each successive chunk returns (then empty), a failure switch, a delay (ms), and what was sent. */
+  liveChunks: { start: number; end: number; text: string }[][] = [];
+  liveChunkFail = false;
+  /** POST /api/voice/transcribe (the full recording): delay (ms) and failures (the next N calls). */
+  voiceDelay = 0;
+  voiceFail = 0;
+  liveChunkDelay = 0;
+  liveChunkRequests: { offsetSeconds: number; previousText: string; bytes: number }[] = [];
   voiceTags: { kind: "tag" | "untag"; body: Record<string, unknown> }[] = [];
   recentDelay = 0;
   /** GET /api/notes/references, by note path. */
@@ -389,11 +397,24 @@ export async function mockApi(page: Page, mock = new Mock()): Promise<Mock> {
       const prose = content.replace(/```(?!listen)[\s\S]*?```/g, " ").replace(/```listen[\s\S]*?```/g, "  transcript words from the recording ").replace(/\s+/g, " ").trim();
       return json(route, { title: prose.length >= 15 && prose.split(" ").length >= 3 ? mock.suggestedTitle : null });
     }
+    if (p === "/api/voice/transcribe-chunk" && method === "POST") {
+      const raw = req.postData() ?? "";
+      mock.liveChunkRequests.push({ offsetSeconds: Number(formField(raw, "offset_seconds") ?? "0"), previousText: formField(raw, "previous_text") ?? "", bytes: req.postDataBuffer()?.length ?? 0 });
+      if (mock.liveChunkDelay) await new Promise((r) => setTimeout(r, mock.liveChunkDelay));
+      if (mock.liveChunkFail) return json(route, { detail: "chunk boom" }, 503);
+      const segments = mock.liveChunks.shift() ?? [];
+      return json(route, { segments, text: segments.map((s) => s.text).join(" ") });
+    }
     if (p === "/api/voice/transcribe" && method === "POST") {
       const raw = req.postData() ?? "";
       const notePath = formField(raw, "note_path");
       const widgetId = formField(raw, "widget_id");
       const autoTitle = formField(raw, "auto_title");
+      if (mock.voiceDelay) await new Promise((r) => setTimeout(r, mock.voiceDelay));
+      if (mock.voiceFail > 0) {
+        mock.voiceFail--;
+        return json(route, { detail: "transcription boom" }, 500);
+      }
       mock.transcribed.push({ noteField: notePath, widgetId, autoTitle, noteContentAtUpload: notePath ? (mock.notes[notePath]?.content ?? null) : null });
       const block = { id: widgetId, status: "completed", source: "mic", recorded_at: "2026-12-29T10:00:00", duration: 15, audio_file: "rec_1.webm", audio_url: "/api/voice/audio/rec_1.webm", participants: VOICE_PARTICIPANTS, dialogue: VOICE_DIALOGUE, full_text: "We should check the hull framing before the survey. Agreed, stability first." };
       let finalPath = notePath;

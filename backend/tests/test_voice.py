@@ -1507,3 +1507,220 @@ def test_suggest_title_endpoint_for_too_little_content(client, suggested):
 def test_suggest_title_endpoint_validates_its_body(client, suggested):
     assert client.post("/api/notes/suggest-title", json={}).status_code == 422
     assert client.post("/api/notes/suggest-title", json={"content": "x" * 200_001}).status_code == 422
+
+
+# --- Live (progressive) transcription: voice.transcribe_chunk and POST /api/voice/transcribe-chunk ------------------
+
+
+def wav_bytes(samples: np.ndarray, rate: int, channels: int = 1, width: int = 2) -> bytes:
+    """Float samples (-1..1, interleaved when `channels` > 1) as an in-memory PCM WAV of the given sample width."""
+    import io
+
+    if width == 2:
+        frames = (np.asarray(samples, dtype=np.float32) * 32767.0).clip(-32768, 32767).astype("<i2").tobytes()
+    else:
+        frames = (np.asarray(samples, dtype=np.float32) * 127.0 + 128.0).clip(0, 255).astype(np.uint8).tobytes()
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as out:
+        out.setnchannels(channels)
+        out.setsampwidth(width)
+        out.setframerate(rate)
+        out.writeframes(frames)
+    return buffer.getvalue()
+
+
+def opus_bytes(fmt: str, seconds: float = 1.0) -> bytes:
+    """A 440 Hz tone encoded in memory by PyAV as Opus in a WebM or Ogg container, as a browser records it."""
+    import io
+
+    import av
+
+    rate = 48000
+    tone = (0.3 * np.sin(2 * np.pi * 440 * np.arange(int(rate * seconds)) / rate)).astype(np.float32)
+    buffer = io.BytesIO()
+    with av.open(buffer, "w", format=fmt) as container:
+        stream = container.add_stream("libopus", rate=rate)
+        stream.layout = "mono"
+        frame = av.AudioFrame.from_ndarray(tone.reshape(1, -1), format="flt", layout="mono")
+        frame.sample_rate = rate
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode(None):
+            container.mux(packet)
+    return buffer.getvalue()
+
+
+def test_decode_audio_bytes_reads_a_16k_mono_wav_without_resampling():
+    tone = 0.5 * np.sin(2 * np.pi * 440 * np.arange(16000) / 16000)
+    samples = voice._decode_audio_bytes(wav_bytes(tone, 16000), ".wav")
+    assert samples.dtype == np.float32 and samples.ndim == 1
+    assert len(samples) == 16000
+    assert np.allclose(samples, tone, atol=1e-3)
+
+
+def test_decode_audio_bytes_downmixes_and_resamples_a_48k_stereo_wav():
+    left = np.full(48000, 0.5, dtype=np.float32)
+    right = np.full(48000, -0.1, dtype=np.float32)
+    interleaved = np.stack([left, right], axis=1).reshape(-1)
+    samples = voice._decode_audio_bytes(wav_bytes(interleaved, 48000, channels=2), ".WAV")
+    assert samples.dtype == np.float32 and samples.ndim == 1
+    assert len(samples) == 16000
+    assert np.allclose(samples, 0.2, atol=1e-3)
+
+
+def test_decode_audio_bytes_reads_an_8_bit_wav():
+    samples = voice._decode_audio_bytes(wav_bytes(np.full(8000, 0.5, dtype=np.float32), 8000, width=1), ".wav")
+    assert samples.dtype == np.float32
+    assert len(samples) == 16000
+    assert np.allclose(samples, 0.5, atol=0.02)
+    assert samples.min() >= -1.0 and samples.max() <= 1.0
+
+
+@pytest.mark.parametrize(("fmt", "suffix"), [("webm", ".webm"), ("ogg", ".ogg")])
+def test_decode_audio_bytes_reads_browser_audio_with_pyav_in_memory(fmt, suffix):
+    samples = voice._decode_audio_bytes(opus_bytes(fmt), suffix)
+    assert samples.dtype == np.float32 and samples.ndim == 1
+    assert abs(len(samples) - 16000) < 1600  # Opus pads a little
+    assert 0.1 < float(np.abs(samples).max()) <= 1.0
+
+
+@pytest.mark.parametrize("suffix", [".wav", ".webm"])
+def test_decode_audio_bytes_refuses_corrupt_audio(suffix):
+    with pytest.raises(voice.VoiceError):
+        voice._decode_audio_bytes(b"definitely not audio" * 10, suffix)
+
+
+class FakeLiveModel:
+    """A Whisper model that returns the segments it is given, and remembers how it was called."""
+
+    def __init__(self, segments):
+        self.segments = segments
+        self.calls: list[tuple[object, dict]] = []
+
+    def transcribe(self, audio, **kwargs):
+        self.calls.append((audio, kwargs))
+        return iter(SimpleNamespace(**s) for s in self.segments), SimpleNamespace(duration=5.0)
+
+
+def test_transcribe_chunk_shorter_than_the_minimum_does_not_load_whisper(monkeypatch):
+    monkeypatch.setattr(voice, "get_whisper_model", lambda name=None: pytest.fail("Whisper isn't needed"))
+    raw = wav_bytes(np.zeros(int(16000 * 0.19), dtype=np.float32), 16000)
+    assert voice.transcribe_chunk(raw, ".wav", offset_seconds=12.0, previous_text="Hi") == {"segments": [], "text": ""}
+
+
+def test_transcribe_chunk_is_fast_offset_and_prompted_by_the_tail(monkeypatch):
+    model = FakeLiveModel(
+        [
+            {"start": 0.0, "end": 1.234, "text": " Hello there. "},
+            {"start": 1.3, "end": 1.6, "text": "   "},
+            {"start": 1.7, "end": 3.456, "text": " Frame 12 is next."},
+        ]
+    )
+    monkeypatch.setattr(voice, "get_whisper_model", lambda name=None: model)
+    previous = "start " + "word\n\n  " * 100 + "THE END"
+
+    result = voice.transcribe_chunk(
+        wav_bytes(np.zeros(16000 * 2, dtype=np.float32), 16000), ".wav", offset_seconds=60.5, previous_text=previous
+    )
+
+    assert result == {
+        "segments": [{"start": 60.5, "end": 61.73, "text": "Hello there."}, {"start": 62.2, "end": 63.96, "text": "Frame 12 is next."}],
+        "text": "Hello there. Frame 12 is next.",
+    }
+    assert len(model.calls) == 1
+    audio, kwargs = model.calls[0]
+    assert isinstance(audio, np.ndarray) and audio.dtype == np.float32 and audio.ndim == 1 and len(audio) == 32000
+    assert kwargs["beam_size"] == 1
+    assert kwargs["vad_filter"] is True
+    assert kwargs["vad_parameters"] == {"min_silence_duration_ms": 350}
+    assert kwargs["condition_on_previous_text"] is False
+    assert kwargs["no_speech_threshold"] == 0.6
+    assert kwargs["log_prob_threshold"] == -1.0
+    assert kwargs["language"] == "en"
+    prompt = kwargs["initial_prompt"]
+    assert len(prompt) == voice.MAX_LIVE_PROMPT_CHARS == 300
+    assert prompt.endswith("word word THE END") and "\n" not in prompt and "  " not in prompt
+
+
+def test_transcribe_chunk_without_previous_text_gives_no_prompt_and_clamps_a_negative_offset(monkeypatch):
+    model = FakeLiveModel([{"start": 0.5, "end": 1.0, "text": "Yes."}])
+    monkeypatch.setattr(voice, "get_whisper_model", lambda name=None: model)
+    result = voice.transcribe_chunk(wav_bytes(np.zeros(16000, dtype=np.float32), 16000), offset_seconds=-3.0, previous_text="  \n ")
+    assert result["segments"] == [{"start": 0.5, "end": 1.0, "text": "Yes."}]
+    assert model.calls[0][1]["initial_prompt"] is None
+
+
+def all_files(root: Path) -> set[Path]:
+    return {p for p in root.rglob("*") if p.is_file()} if root.exists() else set()
+
+
+def test_transcribe_chunk_endpoint_returns_offset_segments_and_writes_nothing(client, notes_dir, monkeypatch):
+    model = FakeLiveModel([{"start": 0.25, "end": 2.0, "text": " Begin now."}, {"start": 2.1, "end": 3.0, "text": "Agenda first."}])
+    monkeypatch.setattr(voice, "get_whisper_model", lambda name=None: model)
+    data_dir = main.get_settings().data_dir
+    voice.recordings_dir()
+    before_data, before_notes = all_files(data_dir), all_files(notes_dir)
+    session_before = voice.SESSION.status()
+
+    response = client.post(
+        "/api/voice/transcribe-chunk",
+        files={"file": ("chunk.wav", wav_bytes(np.zeros(16000 * 4, dtype=np.float32), 16000), "audio/wav")},
+        data={"offset_seconds": "12.5", "previous_text": "So, the frame."},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "segments": [{"start": 12.75, "end": 14.5, "text": "Begin now."}, {"start": 14.6, "end": 15.5, "text": "Agenda first."}],
+        "text": "Begin now. Agenda first.",
+    }
+    assert model.calls[0][1]["initial_prompt"] == "So, the frame."
+    assert list(voice.recordings_dir().iterdir()) == []
+    assert all_files(data_dir) == before_data
+    assert all_files(notes_dir) == before_notes
+    assert voice.SESSION.status() == session_before
+
+
+def test_transcribe_chunk_endpoint_reads_browser_webm(client, monkeypatch):
+    model = FakeLiveModel([{"start": 0.0, "end": 0.9, "text": "Beep."}])
+    monkeypatch.setattr(voice, "get_whisper_model", lambda name=None: model)
+    response = client.post("/api/voice/transcribe-chunk", files={"file": ("chunk.webm", opus_bytes("webm"), "audio/webm")})
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == "Beep."
+
+
+def test_transcribe_chunk_endpoint_with_an_empty_upload_is_empty(client, monkeypatch):
+    monkeypatch.setattr(voice, "get_whisper_model", lambda name=None: pytest.fail("Whisper isn't needed"))
+    response = client.post("/api/voice/transcribe-chunk", files={"file": ("chunk.wav", b"", "audio/wav")})
+    assert response.status_code == 200
+    assert response.json() == {"segments": [], "text": ""}
+
+
+def test_transcribe_chunk_endpoint_refuses_bad_input(client, monkeypatch):
+    monkeypatch.setattr(voice, "get_whisper_model", lambda name=None: pytest.fail("Whisper isn't needed"))
+    chunk = wav_bytes(np.zeros(16000, dtype=np.float32), 16000)
+    url = "/api/voice/transcribe-chunk"
+
+    assert client.post(url, files={"file": ("notes.txt", b"hello", "text/plain")}).status_code == 400
+    assert client.post(url, files={"file": ("chunk.wav", b"garbage" * 20, "audio/wav")}).status_code == 400
+    assert client.post(url, files={"file": ("chunk.wav", chunk, "audio/wav")}, data={"offset_seconds": "-1"}).status_code == 422
+    assert client.post(url, files={"file": ("chunk.wav", chunk, "audio/wav")}, data={"previous_text": "x" * 501}).status_code == 422
+    assert client.post(url, data={"offset_seconds": "0"}).status_code == 422
+
+
+def test_transcribe_chunk_endpoint_refuses_oversized_uploads(client, monkeypatch):
+    assert main.MAX_VOICE_CHUNK_BYTES == 5 * 1024 * 1024
+    monkeypatch.setattr(voice, "get_whisper_model", lambda name=None: pytest.fail("Whisper isn't needed"))
+    monkeypatch.setattr(main, "MAX_VOICE_CHUNK_BYTES", 1024)
+    big = wav_bytes(np.zeros(16000, dtype=np.float32), 16000)
+    response = client.post("/api/voice/transcribe-chunk", files={"file": ("chunk.wav", big, "audio/wav")})
+    assert response.status_code == 413
+
+
+def test_transcribe_chunk_endpoint_reports_a_model_failure_as_500(client, monkeypatch):
+    def broken(name=None):
+        raise RuntimeError("no model")
+
+    monkeypatch.setattr(voice, "get_whisper_model", broken)
+    chunk = wav_bytes(np.zeros(16000, dtype=np.float32), 16000)
+    response = client.post("/api/voice/transcribe-chunk", files={"file": ("chunk.wav", chunk, "audio/wav")})
+    assert response.status_code == 500

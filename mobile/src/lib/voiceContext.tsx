@@ -8,6 +8,14 @@ import { apiUrl } from "./platform";
 /** A completed recording: what a listen block holds, plus where its note ended up (auto-titling may rename it). */
 export type VoiceResult = Record<string, unknown> & { id: string; status: "completed"; note_path?: string | null; note_title?: string | null; note_updated?: boolean };
 
+/** A line of the live (unattributed) transcript. */
+export type LiveSegment = { start: number; end: number; text: string };
+export type LiveStatus = "idle" | "listening" | "transcribing" | "offline";
+
+type LiveChunk = { blob: Blob; offsetSeconds: number; durationSeconds: number };
+
+const MAX_QUEUED_CHUNKS = 3;
+
 export type VoiceStatus = "idle" | "recording" | "paused" | "processing" | "failed";
 
 export type VoiceSession = {
@@ -33,6 +41,9 @@ type VoiceContextValue = {
   interrupted: boolean;
   /** Bumps when the glowing logo is tapped on the meeting note itself: its Listen bar then expands and scrolls into view. */
   revealNonce: number;
+  /** Live, unattributed text of what has been said so far (replaced by the full transcript on Stop). */
+  liveSegments: LiveSegment[];
+  liveStatus: LiveStatus;
   /** Asks for the microphone: call inside the tap. Throws a readable message when refused. */
   acquireMic: () => Promise<ClientRecorder>;
   /** Tracks a recorder `acquireMic` returned. */
@@ -71,6 +82,8 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [interrupted, setInterrupted] = useState(false);
   const [revealNonce, setRevealNonce] = useState(0);
+  const [liveSegments, setLiveSegments] = useState<LiveSegment[]>([]);
+  const [liveStatus, setLiveStatus] = useState<LiveStatus>("idle");
 
   const recorder = useRef<ClientRecorder | null>(null);
   const sessionRef = useRef<VoiceSession | null>(null);
@@ -78,6 +91,12 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
   const blob = useRef<{ data: Blob; extension: string } | null>(null);
   const listeners = useRef(new Set<Listener>());
   const flushers = useRef(new Map<string, () => Promise<void>>());
+  const liveRef = useRef<LiveSegment[]>([]);
+  const chunkQueue = useRef<LiveChunk[]>([]);
+  const chunkAbortRef = useRef<AbortController | null>(null);
+  const chunkBusy = useRef(false);
+  // Bumped whenever the live session changes or ends, so late responses are ignored.
+  const liveGen = useRef(0);
   const wakeLock = useRef<WakeLockSentinel | null>(null);
   // Elapsed time, kept by timestamps so a throttled background tab doesn't lose seconds.
   const clock = useRef({ base: 0, since: 0 });
@@ -142,9 +161,66 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // ---- Recording -------------------------------------------------------------------------------------------------------
+  const resetLiveQueue = useCallback(() => {
+    liveGen.current += 1;
+    chunkQueue.current = [];
+    chunkAbortRef.current?.abort();
+    chunkAbortRef.current = null;
+    chunkBusy.current = false;
+  }, []);
+
+  const pumpChunks = useCallback(async () => {
+    if (chunkBusy.current) return;
+    const gen = liveGen.current;
+    const chunk = chunkQueue.current.shift();
+    if (!chunk) return;
+    chunkBusy.current = true;
+    const controller = new AbortController();
+    chunkAbortRef.current = controller;
+    setLiveStatus("transcribing");
+    try {
+      const form = new FormData();
+      form.append("file", chunk.blob, "chunk.wav");
+      form.append("offset_seconds", String(chunk.offsetSeconds));
+      form.append("previous_text", liveRef.current.map((x) => x.text).join(" ").slice(-300));
+      const res = await fetch(apiUrl("/api/voice/transcribe-chunk"), { method: "POST", body: form, signal: controller.signal });
+      if (gen !== liveGen.current) return;
+      if (!res.ok) throw new Error(`chunk ${res.status}`);
+      const data = (await res.json()) as { segments?: LiveSegment[] };
+      if (gen !== liveGen.current) return;
+      const fresh = (data.segments ?? []).filter((x) => x.text && x.text.trim());
+      if (fresh.length) {
+        liveRef.current = [...liveRef.current, ...fresh];
+        setLiveSegments(liveRef.current);
+      }
+      setLiveStatus("listening");
+    } catch (err) {
+      if (gen !== liveGen.current || (err instanceof DOMException && err.name === "AbortError")) return;
+      // Quiet: the full recording still uploads on Stop, so this never fails the meeting or flags the connection.
+      setLiveStatus("offline");
+    } finally {
+      if (gen === liveGen.current) {
+        chunkBusy.current = false;
+        if (chunkAbortRef.current === controller) chunkAbortRef.current = null;
+        if (chunkQueue.current.length) void pumpChunks();
+      }
+    }
+  }, []);
+
+  const enqueueChunk = useCallback(
+    (chunk: LiveChunk) => {
+      if (statusRef.current !== "recording" && statusRef.current !== "paused") return;
+      chunkQueue.current.push(chunk);
+      while (chunkQueue.current.length > MAX_QUEUED_CHUNKS) chunkQueue.current.shift();
+      void pumpChunks();
+    },
+    [pumpChunks],
+  );
+
   const acquireMic = useCallback(async () => {
     if (statusRef.current !== "idle") throw new Error("A recording is already running. Stop it first.");
     return startClientAudioRecording("mic", {
+      onChunk: enqueueChunk,
       onEnded: () => {
         // The microphone went away: keep what was recorded so far (Stop still sends it).
         setInterrupted(true);
@@ -154,12 +230,16 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
         }
       },
     });
-  }, []);
+  }, [enqueueChunk]);
 
   const attachSession = useCallback(
     ({ recorder: rec, ...s }: VoiceSession & { recorder: ClientRecorder }) => {
       recorder.current = rec;
       blob.current = null;
+      resetLiveQueue();
+      liveRef.current = [];
+      setLiveSegments([]);
+      setLiveStatus("listening");
       clock.current = { base: 0, since: Date.now() };
       setElapsed(0);
       setStopError(null);
@@ -168,7 +248,7 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
       setStatusBoth("recording");
       void acquireWakeLock();
     },
-    [acquireWakeLock],
+    [acquireWakeLock, resetLiveQueue],
   );
 
   const start = useCallback(
@@ -199,8 +279,12 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
     setSessionBoth(null);
     setStatusBoth("idle");
     setInterrupted(false);
+    resetLiveQueue();
+    liveRef.current = [];
+    setLiveSegments([]);
+    setLiveStatus("idle");
     releaseWakeLock();
-  }, [releaseWakeLock]);
+  }, [releaseWakeLock, resetLiveQueue]);
 
   const cancel = useCallback(() => {
     recorder.current?.cleanup();
@@ -252,6 +336,9 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
     const rec = recorder.current;
     if (!s || !rec || (statusRef.current !== "recording" && statusRef.current !== "paused")) return;
     setElapsed(seconds());
+    // Live chunks stop here; the text so far stays visible until the full transcript replaces it.
+    resetLiveQueue();
+    setLiveStatus("idle");
     setStatusBoth("processing");
     // What was typed during the meeting is saved before the transcript is written into the note.
     try {
@@ -269,7 +356,7 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
     recorder.current = null;
     releaseWakeLock();
     await send();
-  }, [releaseWakeLock, send]);
+  }, [releaseWakeLock, resetLiveQueue, send]);
 
   const retry = useCallback(async () => {
     await send();
@@ -307,6 +394,8 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
       wakeLockActive,
       interrupted,
       revealNonce,
+      liveSegments,
+      liveStatus,
       acquireMic,
       attachSession,
       start,
@@ -322,7 +411,7 @@ export function MobileVoiceProvider({ children }: { children: ReactNode }) {
       requestReveal,
       onResult,
     }),
-    [status, session, elapsed, stopError, wakeLockActive, interrupted, revealNonce, acquireMic, attachSession, start, pause, resume, stop, retry, cancel, getLevel, registerNoteFlush, markTitleEdited, retargetNote, requestReveal, onResult],
+    [status, session, elapsed, stopError, wakeLockActive, interrupted, revealNonce, liveSegments, liveStatus, acquireMic, attachSession, start, pause, resume, stop, retry, cancel, getLevel, registerNoteFlush, markTitleEdited, retargetNote, requestReveal, onResult],
   );
   const getSession = useCallback(() => sessionRef.current, []);
   const actions = useMemo<VoiceActions>(() => ({ onResult, markTitleEdited, retargetNote, getSession }), [onResult, markTitleEdited, retargetNote, getSession]);

@@ -256,36 +256,39 @@ test.describe("round 2 · B) long-press opens the task in place", () => {
 // ---- C) Post icon in the formatting bar ---------------------------------------------------------------------------------------------
 
 test.describe("round 2 · C) the comment composer", () => {
-  test("full-width composer: no H button, Attach in H's slot, Send pinned right; it posts", async ({ page }) => {
+  test("full-width composer: one resting line; unified toolbar with pinned Attach; Cancel / Post row; both collapse it", async ({ page }) => {
     const { mock } = await bootTasks(page);
     const sheet = await openTask(page, "Order the steel", "Task 12");
     const composer = sheet.getByTestId("compact-editor").last();
     const box = sheet.getByLabel("Add a comment");
-    await expect(sheet.getByRole("button", { name: "Post", exact: true })).toHaveCount(0);
-    // At rest: one full-width line with a quiet Send tucked on the right.
+    const post = sheet.getByRole("button", { name: "Post comment" });
+    const cancel = sheet.getByRole("button", { name: "Cancel", exact: true });
+    // At rest: one full-width line, no Send icon, no Cancel / Post.
     const cb = (await composer.boundingBox())!;
     const sb = (await sheet.boundingBox())!;
     expect(cb.width).toBeGreaterThan(sb.width - 36);
     expect(cb.height).toBeLessThanOrEqual(52);
-    await expect(composer.getByTestId("resting-send")).toBeVisible();
+    await expect(composer.getByTestId("resting-send")).toHaveCount(0);
+    await expect(post).toHaveCount(0);
+    await expect(cancel).toHaveCount(0);
     await shot(page, "m2f2-c1-composer-resting");
     await box.click();
     const bar = composer.getByRole("toolbar", { name: "Formatting" });
     await expect(bar).toBeVisible();
     await expect(composer.getByRole("button", { name: "Text style" })).toHaveCount(0);
-    // Attach is inside the scrolling strip, right after Undo | Redo |, where H used to be.
-    const names = await bar.getByRole("button").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
-    expect(names.slice(0, 4)).toEqual(["Undo", "Redo", "Attach", "Bold"]);
-    const send = composer.getByRole("button", { name: "Post comment" });
-    await expect(send).toBeDisabled();
-    const sendBox = (await send.boundingBox())!;
-    const cbox = (await composer.boundingBox())!;
-    expect(sendBox.x + sendBox.width).toBeGreaterThan(cbox.x + cbox.width - 16);
-    expect(sendBox.width).toBeGreaterThanOrEqual(44);
+    const names = await composer.getByTestId("editor-toolbar").getByRole("button").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
+    expect(names).toEqual(["Undo", "Redo", "Bold", "Italic", "Strikethrough", "Bullet list", "Numbered list", "Checklist", "Text colour", "Attach"]);
+    // Attach is pinned right, outside the scrolling strip.
+    await expect(bar.getByRole("button", { name: "Attach" })).toHaveCount(0);
+    // Cancel (text) + brass-tinted Post, right-aligned under the box.
+    await expect(post).toBeDisabled();
+    const pb = (await post.boundingBox())!;
+    expect(pb.x + pb.width).toBeGreaterThan(cb.x + cb.width - 16);
+    expect(pb.height).toBeGreaterThanOrEqual(44);
     await box.pressSequentially("Plates ordered.");
-    await expect(send).toBeEnabled();
+    await expect(post).toBeEnabled();
     await shot(page, "m2f2-c2-composer-focused");
-    // The Attach menu still opens from its new place and sits on screen.
+    // The Attach menu opens from its pinned place and sits on screen.
     await composer.getByRole("button", { name: "Attach" }).click();
     const menu = page.getByRole("dialog", { name: "Attach" });
     await expect(menu).toBeVisible();
@@ -296,10 +299,21 @@ test.describe("round 2 · C) the comment composer", () => {
     await shot(page, "m2f2-c3-composer-attach-menu");
     await composer.getByRole("button", { name: "Attach" }).click();
     await expect(menu).toHaveCount(0);
+    // Cancel discards and collapses with no POST.
+    await cancel.click();
+    await expect(box).toHaveText("");
+    await expect(composer.getByRole("toolbar")).toHaveCount(0);
+    await expect(post).toHaveCount(0);
+    await expect(cancel).toHaveCount(0);
+    expect(calls(mock, "POST", /\/api\/tasks\/12\/comments/)).toHaveLength(0);
+    // Post submits and collapses.
     await box.click();
-    await send.click();
+    await box.pressSequentially("Plates ordered.");
+    await post.click();
     await expect(sheet.getByTestId("comment")).toHaveCount(1);
     await expect(box).toHaveText("");
+    await expect(post).toHaveCount(0);
+    await expect(composer.getByRole("toolbar")).toHaveCount(0);
     expect(calls(mock, "POST", /\/api\/tasks\/12\/comments/).at(-1)!.body).toMatchObject({ text: "Plates ordered." });
     await expect(sheet.locator("form")).toHaveCount(0);
   });

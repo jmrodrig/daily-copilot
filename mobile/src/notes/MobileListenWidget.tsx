@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { Bolt, ChevronDown, ChevronRight, Mic, Pause, Play, Stop, Users } from "../components/icons";
 import { Spinner } from "../components/ui";
 import { apiUrl } from "../lib/platform";
-import { mmss, newWidgetId, useVoice } from "../lib/voiceContext";
+import { mmss, newWidgetId, useVoice, type LiveSegment } from "../lib/voiceContext";
 import SpeakerTagSheet from "./SpeakerTagSheet";
 
 export type ListenParticipant = {
@@ -113,6 +113,83 @@ function CollapsedBar({ status, onExpand }: { status: "recording" | "paused" | "
       <span className="flex-none whitespace-nowrap text-xs text-text-muted">{label}</span>
       <span className="h-px flex-1 bg-border-light" aria-hidden="true" />
     </button>
+  );
+}
+
+function LiveLines({ segments }: { segments: LiveSegment[] }) {
+  return (
+    <ol data-testid="live-transcript" aria-live="off" tabIndex={-1} className="listen-transcript !m-0 !list-none space-y-2 !p-0 select-text cursor-text focus:outline-none">
+      {segments.map((seg, i) => (
+        <li key={`${seg.start}-${i}`}>
+          <span className="mr-1.5 font-mono text-xs text-text-muted">{mmss(seg.start)}</span>
+          <span className="text-sm leading-5 text-text-primary">{seg.text}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** The live (unattributed) transcript under the recording controls: pins to the newest line unless scrolled up. */
+function LiveTranscriptPane({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const voice = useVoice();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [pinned, setPinned] = useState(true);
+  const pinnedRef = useRef(true);
+  const count = voice.liveSegments.length;
+  const status = voice.status === "paused" ? "Paused" : voice.liveStatus === "offline" ? "Offline · will catch up" : voice.liveStatus === "transcribing" ? "Transcribing…" : "Listening";
+
+  const scrollToEnd = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({ top: el.scrollHeight, behavior: reduce ? "auto" : "smooth" });
+  };
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+    pinnedRef.current = near;
+    setPinned(near);
+  };
+  useEffect(() => {
+    if (open && pinnedRef.current) scrollToEnd();
+  }, [count, open]);
+  const rePin = () => {
+    pinnedRef.current = true;
+    setPinned(true);
+    scrollToEnd();
+  };
+
+  return (
+    <div className="border-t border-border/60" data-testid="live-pane">
+      <div className="flex h-8 items-center gap-2 px-2.5">
+        <span className="font-mono text-xs font-medium tracking-[0.08em] text-accent">LIVE</span>
+        <span data-testid="live-status" className="min-w-0 flex-1 truncate text-xs text-text-muted">{status}</span>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label={open ? "Hide live transcript" : "Show live transcript"}
+          onClick={onToggle}
+          className="flex h-7 w-7 flex-none items-center justify-center rounded-full text-text-muted active:bg-surface-active"
+        >
+          <ChevronDown size={16} className={open ? "rotate-180" : ""} />
+        </button>
+      </div>
+      {open && (
+        <div className="relative">
+          <div ref={scrollRef} onScroll={onScroll} data-testid="live-scroll" className="max-h-[30vh] overflow-y-auto overscroll-contain px-2.5 pb-2">
+            {voice.liveStatus === "offline" && <p className="pb-1.5 text-xs text-text-muted">Offline · live text paused. Recording continues.</p>}
+            {count === 0 ? <p className="py-1 text-xs text-text-muted">Listening… text appears every few seconds</p> : <LiveLines segments={voice.liveSegments} />}
+            <p className="pt-1.5 text-xs text-text-muted">Speakers are added when you stop</p>
+          </div>
+          {!pinned && (
+            <button type="button" data-testid="live-jump-latest" onClick={rePin} className="absolute bottom-2 right-2.5 flex h-[26px] items-center rounded-full border border-border-light bg-surface-panel px-2.5 font-mono text-xs text-accent shadow-md">
+              ↓ Latest
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -255,6 +332,8 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
   const [open, setOpen] = useState(false);
   // Collapsed to a hairline while recording by default; a failure, or a tap on the glowing logo, opens it.
   const [expanded, setExpanded] = useState(false);
+  const [liveOpen, setLiveOpen] = useState(true);
+  const [failedLiveOpen, setFailedLiveOpen] = useState(false);
   const lastReveal = useRef(voice.revealNonce);
   const root = useRef<HTMLDivElement>(null);
   const raw = JSON.stringify(data);
@@ -313,6 +392,7 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
           <p className="px-2.5 pb-2 text-xs text-text-muted">
             {voice.interrupted ? "The microphone was interrupted: what was captured is kept. Tap Stop to transcribe it." : voice.wakeLockActive ? "Screen stays on while recording." : "Keep this screen open while recording: this browser can't hold the screen awake."}
           </p>
+          <LiveTranscriptPane open={liveOpen} onToggle={() => setLiveOpen((v) => !v)} />
         </>
       );
     } else {
@@ -325,6 +405,17 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
               Transcribing and working out who spoke…
             </p>
           )}
+          {active === "processing" && expanded && liveOpen && voice.liveSegments.length > 0 && (
+            <div data-testid="live-preview" className="mt-1 rounded-xl bg-surface-raised/80 opacity-75">
+              <div className="flex h-8 items-center gap-2 px-2.5">
+                <span className="font-mono text-xs font-medium tracking-[0.08em] text-accent">LIVE</span>
+                <span className="text-xs text-text-muted">· Finalizing speakers…</span>
+              </div>
+              <div className="max-h-[30vh] overflow-y-auto overscroll-contain px-2.5 pb-2">
+                <LiveLines segments={voice.liveSegments} />
+              </div>
+            </div>
+          )}
         </>
       );
     }
@@ -334,6 +425,19 @@ export function MobileListenWidget({ data, published, onChange }: { data: Listen
       <div role="alert" className="rounded-xl border border-danger/50 bg-danger/10 p-3">
         <p className="text-sm text-text-primary">The recording couldn't be transcribed.</p>
         <p className="mt-1 break-words font-mono text-xs text-text-muted">{voice.stopError}</p>
+        {voice.liveSegments.length > 0 && (
+          <div className="mt-1">
+            <button type="button" data-testid="failed-live-toggle" aria-expanded={failedLiveOpen} onClick={() => setFailedLiveOpen((v) => !v)} className="flex h-8 items-center gap-1 text-xs text-text-secondary">
+              {failedLiveOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              {failedLiveOpen ? "Hide live preview" : "Show live preview"}
+            </button>
+            {failedLiveOpen && (
+              <div className="max-h-[30vh] overflow-y-auto overscroll-contain pb-1">
+                <LiveLines segments={voice.liveSegments} />
+              </div>
+            )}
+          </div>
+        )}
         <div className="mt-2 flex gap-2">
           <button type="button" onClick={() => void voice.retry()} className="h-8 rounded-lg bg-accent px-3 text-xs font-semibold text-text-onAccent">
             Try again

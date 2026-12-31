@@ -96,9 +96,9 @@ test.describe("A) rich text editing", () => {
     await expect(card.getByRole("toolbar", { name: "Formatting" })).toBeVisible();
     // The editor card is a compact one: not the note editor's 40vh.
     const h = (await box.boundingBox())!.height;
-    expect(h).toBeGreaterThanOrEqual(100);
+    expect(h).toBeGreaterThanOrEqual(72);
     expect(h).toBeLessThan(844 * 0.4);
-    expect(await box.evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
+    expect(await box.evaluate((el) => getComputedStyle(el).fontSize)).toBe("14px");
 
     await box.pressSequentially("Sea trial plan: ");
     await card.getByRole("button", { name: "Bold" }).click();
@@ -159,9 +159,9 @@ test.describe("A) rich text editing", () => {
     const composer = sheet.getByTestId("compact-editor").last();
     await expect(composer.getByRole("toolbar")).toHaveCount(0);
     const rest = (await composer.boundingBox())!.height;
-    expect(rest).toBeLessThanOrEqual(52);
-    expect(rest).toBeGreaterThanOrEqual(44);
-    await expect(composer.getByTestId("resting-send")).toBeVisible();
+    expect(rest).toBeLessThanOrEqual(46);
+    expect(rest).toBeGreaterThanOrEqual(36);
+    await expect(composer.getByTestId("resting-send")).toHaveCount(0);
     await shot(page, "m2f-a2-composer-resting");
     await box.click();
     await expect(composer.getByRole("toolbar", { name: "Formatting" })).toBeVisible();
@@ -172,9 +172,10 @@ test.describe("A) rich text editing", () => {
     await sheet.getByRole("button", { name: "Post comment" }).click();
     await expect(sheet.getByTestId("comment")).toHaveCount(1);
     await expect(box).toHaveText("");
-    // Send does not take focus from the box (so the keyboard stays up); the bar goes once the empty box is left.
-    await box.blur();
+    // Post returns the composer to its resting one line without an extra blur.
     await expect(composer.getByRole("toolbar")).toHaveCount(0);
+    await expect(sheet.getByRole("button", { name: "Post comment" })).toHaveCount(0);
+    expect((await composer.boundingBox())!.height).toBeLessThanOrEqual(52);
     const sent = calls(mock, "POST", /\/api\/tasks\/12\/comments/).at(-1)!.body as { text: string };
     expect(sent.text).toContain('(https://example.com/plates "ref:url")');
     await expect(sheet.getByTestId("comment").locator(".reference-pill.url")).toBeVisible();
